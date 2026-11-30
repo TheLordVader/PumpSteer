@@ -15,6 +15,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.0.0-beta.6] — Temperature sensor display names
+
+- Set an optional name next to each indoor, outdoor or monitored zone sensor and its applicable weight. Settings and the sidebar share Home Assistant area and device fallbacks and distinguish duplicate names with entity IDs.
+- Names are presentation settings. Renaming a sensor preserves its identity, control settings and adaptive learning history.
+
 ## [3.0.0-beta.5] — Setup, settings and sidebar
 
 - Set up the first three inputs in one step. Task menus group additional sensors, weights, telemetry, monitored rooms, outputs and preferences. Existing entries retain their sensors, helpers and adaptive settings.
