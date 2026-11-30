@@ -4,6 +4,17 @@ from collections import deque
 from dataclasses import dataclass
 from statistics import median
 
+HOUR_SECONDS = 3600
+
+
+@dataclass(frozen=True)
+class PIStart:
+    decided: float
+    inputs: tuple[float, float, float | None] | None = None
+    room_prediction: float | None = None
+    water_prediction: float | None = None
+    awaiting_outputs: frozenset[str] = frozenset()
+
 
 @dataclass(frozen=True)
 class Hour:
@@ -22,6 +33,7 @@ class PreheatExperience:
         self.context = None
         self.start = None
         self.last = None
+        self.previous_poll = None
 
     def begin(self, now, context):
         if self.context != context or (self.last is not None and now < self.last):
@@ -30,40 +42,63 @@ class PreheatExperience:
         if self.last is not None and now - self.last > 300:
             self.start = None
         self.context = context
-        self.last = now
+        self.previous_poll, self.last = self.last, now
         while self.hours and now - self.hours[0].ended > 7 * 86400:
             self.hours.popleft()
 
-    def observe(self, now, margin, outdoor, water, plain_pi, fresh):
-        """Freeze predictions at the start. Score only fresh, completed PI hours."""
+    def observe(
+        self, now, margin, outdoor, water, plain_pi, reported_at, *, paths=(), sent=()
+    ):
+        """Compare distinct indoor reports over uninterrupted ordinary PI."""
         if not plain_pi:
             self.start = None
             return None
-        if self.start and now - self.start[0] > 3900:
-            self.start = None
-        if not fresh:
-            return None
-        change = None
-        if self.start is not None:
-            when, inputs, room_prediction, water_prediction = self.start
-            if now - when < 3600:
+        if self.start is None:
+            self.start = PIStart(now, awaiting_outputs=frozenset(paths))
+        if self.start.awaiting_outputs:
+            # Old brake/boost commands can remain on an output until its next
+            # scheduled write. Start only once each path has received plain PI.
+            pending = self.start.awaiting_outputs.difference(sent)
+            self.start = PIStart(now, awaiting_outputs=pending)
+            if pending:
                 return None
-            change = margin - inputs[0]
-            self.hours.append(
-                Hour(
-                    now,
-                    inputs,
-                    change,
-                    abs(change - room_prediction)
-                    if room_prediction is not None
-                    else None,
-                    abs(change - water_prediction)
-                    if water_prediction is not None
-                    else None,
-                )
+        start = self.start
+        # Both endpoints must belong to this PI period. A previously reported
+        # temperature may still steer Base between reports.
+        if reported_at is None or not start.decided <= reported_at <= now:
+            return None
+
+        change = None
+        if start.inputs is not None:
+            elapsed = now - start.decided
+            due = start.decided + HOUR_SECONDS
+            # The oldest constituent receipt is a watermark for the weighted
+            # room value. The poll crossing the hour can see a report received
+            # a few seconds before the deadline, since its previous poll.
+            earliest = (
+                min(due, self.previous_poll) if self.previous_poll is not None else due
             )
+            if elapsed < HOUR_SECONDS or reported_at < earliest:
+                return None
+            # Longer windows average over multiple forecast hours. Start again
+            # at the real report instead of scoring them as a one-hour outcome.
+            if elapsed < 2 * HOUR_SECONDS:
+                change = (margin - start.inputs[0]) * HOUR_SECONDS / elapsed
+                self.hours.append(
+                    Hour(
+                        now,
+                        start.inputs,
+                        change,
+                        abs(change - start.room_prediction)
+                        if start.room_prediction is not None
+                        else None,
+                        abs(change - start.water_prediction)
+                        if start.water_prediction is not None
+                        else None,
+                    )
+                )
         inputs = (margin, outdoor, water)
-        self.start = (
+        self.start = PIStart(
             now,
             inputs,
             self._matched(inputs[:2]),
@@ -73,7 +108,7 @@ class PreheatExperience:
 
     def _matched(self, inputs):
         rows = [h for h in self.hours if len(inputs) == 2 or h.inputs[2] is not None]
-        if len(rows) < 5:
+        if not rows:
             return None
         spans = []
         for i, value in enumerate(inputs):
@@ -106,12 +141,14 @@ class PreheatExperience:
         if not 0 < margin < headroom:
             return 1.0, None, "base"
         scored = [h for h in self.hours if h.inputs[0] > 0 and h.room_error is not None]
-        if len(scored) < 5:
+        # A first comparison can be accidental. Require the predictor to have
+        # been tested on separate, later, nonoverlapping intervals.
+        if len(scored) < 2:
             return 1.0, None, "base"
         rise, source = self.estimate(margin, outdoor, water)
         if source == "water":
             paired = [h for h in scored if h.water_error is not None]
-            if len(paired) < 5 or sum(h.water_error for h in paired) >= min(
+            if len(paired) < 2 or sum(h.water_error for h in paired) >= min(
                 sum(abs(h.change) for h in paired), sum(h.room_error for h in paired)
             ):
                 rise, source = self.estimate(margin, outdoor)

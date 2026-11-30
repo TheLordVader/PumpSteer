@@ -222,9 +222,14 @@ optional selections removes the annotation.
 
 Advice requires the contributing sources to report their original measurement
 time in the `measurement_time` attribute (aware ISO timestamp or epoch seconds).
-HA timestamps suffice for displaying reports. Measurements used for advice must
-be fresh at the Base decision, follow startup/configuration changes, agree within
-two minutes and belong to the current space-heating interval. Restored, future,
+HA receipt times suffice for display. When the device supplies a measurement
+time, the comparison uses that time. Two flow/return measurements must be
+within two minutes of each other for a meaningful temperature difference.
+For a decision, readings must be from the current space-heating run, after
+startup or reconfiguration and at most five minutes old. A later confirmation
+of space heating can validate earlier readings from that run. Readings after
+the latest mode confirmation have a two-minute allowance for asynchronous
+pump updates. Restored, future,
 inconsistent or missing inputs produce no suggestion. Passive advice has no output path.
 
 The report checks and bounded modifiers adapt earlier PumpSteer work at
@@ -252,17 +257,42 @@ change in the existing decision card.
   deficit may increase the relief within the same cap.
 * **Recovery** after an observed expensive brake can ease the residual price offset
   below target. Once the ramp reaches zero the signal is pure PI.
-* **Learning** uses the room deficit thirty minutes after at least fifteen
-  minutes of observed braking, followed by uninterrupted normal operation.
-  The median of up to five completed recoveries in seven days sets the maximum
-  relief from 12.5% to 25%. Interrupted cycles are discarded. The completed
-  outcomes survive restart for the same options, target, level and inertia.
-  The separate PI-hour comparison starts cold after restart.
-* Indoor and outdoor reports must be current (five minutes). Missing optional
-  water data falls back to room inputs. Bad adaptive inputs, interrupted cycles
-  and unusable configured outputs retain the ordinary Base path. After a
-  failed send, a successful Base retry precedes further adjustment. A service
-  receipt establishes only that the transport accepted the call.
+* **Learning** follows a price brake into uninterrupted normal operation. The
+  same output must accept both the brake and a normal release command.
+  Ohmigo uses its half-degree setpoint, GOS uses the temperature passed to the
+  accepted service template, and sensor-only operation uses its displayed
+  tenth of a degree. The learner records the first confirmed room deficit
+  30–60 minutes after release. Every contributing indoor sensor must have
+  reported during that half-hour. Later
+  temperatures describe a different stage of recovery. The median of the last
+  five recent outcomes (up to seven days) sets maximum relief from 12.5% to 25%.
+  Completed outcomes survive restart in the same control context. Upgrading
+  from the polling-time learner starts a new history because its stored outcomes
+  lack indoor report evidence.
+* **PI-hour experience** uses room changes between real reports during ordinary
+  PI. Each configured output must first receive ordinary PI on its own write
+  schedule. The controller observes the weighted temperature at its control
+  tick and uses the oldest contributing receipt to confirm all rooms have reported.
+  Around the one-hour mark it accepts a report received since the preceding
+  tick, or waits for the next real report. It scales the observed change to an
+  hourly rate. A window spanning two whole hours starts again at the new
+  observation because it averages several forecast hours. Confirmations of an
+  unchanged temperature can establish a zero rise. Predictions must be scored
+  on at least two later, separate windows and beat a zero-rise baseline.
+  Water-assisted predictions also have to beat the room-only forecast on
+  paired windows. This comparison starts again after restart.
+* **Sensor selection** follows Base, including its configured report ages,
+  remaining valid rooms and backup outdoor sensor. Base can keep using a valid
+  temperature between reports. Changing the contributing sources interrupts
+  the current learning episode. Panel, notification and savings-display edits
+  preserve experience. Missing pump telemetry leaves room-based adaptation available.
+* **Outputs** keep the Base ramp on restart. Adaptation waits for the configured
+  transports to be ready. Changing the Ohmigo number, GOS service or payload
+  preserves the normal write schedule. The new destination must accept a Base
+  write before adjustments resume. A failed write requires a successful Base retry. Relay
+  Guard can wait between scheduled writes after confirming the relay is on. Each
+  ACTIVE command still requires its own validated temperature write. Transport
+  acceptance and the physical receiver's reported temperature are separate checks.
 * **Return to Base** by switching off the option in the integration's settings.
   Base resumes on the next control update, with its PI and ramps intact.
   The receiver follows on the next eligible output interval. Disabling works even

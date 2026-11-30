@@ -154,11 +154,11 @@ def test_restart_then_valid_control_keeps_restored_brake(
     assert sensor._brake_ramp == pytest.approx(0.8 + 1 / sample["ramp_in_minutes"])
 
 
-def test_long_downtime_expires_adaptive_brake(monkeypatch):
+def test_long_downtime_uses_same_base_ramp_with_adaptation(monkeypatch):
     sensor, _ = _restarted(monkeypatch, _stored(0.8, 120))
     sensor._config_entry.options["adaptive_control_enabled"] = True
     sample = _cycle(sensor, monkeypatch, 71)
-    assert sensor._brake_ramp == pytest.approx(1 / sample["ramp_in_minutes"])
+    assert sensor._brake_ramp == pytest.approx(0.8 + 1 / sample["ramp_in_minutes"])
 
 
 @pytest.mark.parametrize(

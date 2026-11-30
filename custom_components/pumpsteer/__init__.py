@@ -32,6 +32,9 @@ async def _async_sync_panel(
 
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Reload only when the optional relay entity itself changes."""
+    runtime = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if isinstance(runtime, dict) and (guard := runtime.get("relay_guard")) is not None:
+        guard.output_configuration_changed()
     await _async_sync_panel(hass)
 
     runtime = hass.data.get(DOMAIN, {}).get(entry.entry_id)

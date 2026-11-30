@@ -96,8 +96,8 @@ def test_all_phases_outcomes_and_switch_off(pair):
 def test_failure_stale_inputs_and_base_safe_mode(pair, monkeypatch):
     _base, s, _states, _clock, _cats, tick = pair
     tick()
-    a, b = tick(fresh=False)
-    assert a == b and s.extra_state_attributes["adaptive_reason"] == "fallback"
+    tick(fresh=False)  # A healthy sensor can keep its value for six minutes.
+    assert s.extra_state_attributes["adaptive_reason"] == "cheaper"
     a, b = tick()
     assert s.extra_state_attributes["adaptive_reason"] == "cheaper"
     monkeypatch.setattr(s._recovery, "fraction", lambda *args: 1 / 0)
@@ -182,11 +182,16 @@ def test_sensor_only_and_pump_qualification(pair):
     assert s.extra_state_attributes["adaptive_reason"] == "brake"
 
 
+def observe_transfer(model, now, mode, shortfall, reported_at):
+    command = 1 if mode == "braking" else 0
+    model.observe(now, mode, shortfall, reported_at, {"sensor": (command, 0)})
+
+
 def test_persistence_context_expiry_and_interruption():
     e = RecoveryExperience()
     for t in range(0, 3001, 60):
         e.begin(t, "house")
-        e.observe(t, "braking" if t < 1200 else "normal", 0.6)
+        observe_transfer(e, t, "braking" if t < 1200 else "normal", 0.6, t)
     saved = e.dump()
     assert len(saved["history"]) == 1
     new = RecoveryExperience()
@@ -199,17 +204,66 @@ def test_persistence_context_expiry_and_interruption():
     assert not new.history
     for data in [
         None,
-        {"context": "house", "history": [[1, float("nan")]]},
-        {"context": "house", "history": [[99999, 1]]},
+        {"version": 2, "context": "house", "history": [[1, float("nan")]]},
+        {"version": 2, "context": "house", "history": [[99999, 1]]},
     ]:
         new.restore(data, 4000)
         assert not new.history
     for t in range(0, 1201, 60):
         new.begin(t, "house")
-        new.observe(t, "braking", 1)
+        observe_transfer(new, t, "braking", 1, t)
     new.begin(1600, "house")
-    new.observe(1600, "normal", 1)
+    observe_transfer(new, 1600, "normal", 1, 1600)
     assert new.braking_since is None and not new.history
+
+
+def test_recovery_from_short_brake_waits_for_actual_post_release_report():
+    model = RecoveryExperience()
+    # A short but real brake at a slot boundary, then continuous normal control.
+    for minute in range(46):
+        now = minute * 60
+        model.begin(now, "house")
+        received = 0 if minute < 45 else now
+        observe_transfer(
+            model, now, "braking" if minute < 5 else "normal", 0.5, received
+        )
+        if minute < 45:
+            assert not model.history
+    assert list(model.history) == [(45 * 60, 0.5)]
+
+
+@pytest.mark.parametrize("interruption", [None, "preheating", "brake_hold"])
+def test_recovery_does_not_score_a_late_or_interrupted_endpoint(interruption):
+    model = RecoveryExperience()
+    for minute in range(71):
+        now = minute * 60
+        model.begin(now, "house")
+        mode = "braking" if minute < 5 else "normal"
+        if interruption and minute == 15:
+            mode = interruption
+        # During uninterrupted recovery the next report is more than an hour
+        # after release. In the two interrupted runs it arrives at 40 minutes.
+        received = now if minute == (45 if interruption else 70) else 0
+        observe_transfer(model, now, mode, 0.5, received)
+    assert not model.history
+
+
+def test_recovery_does_not_backdate_a_weighted_room_value():
+    model = RecoveryExperience()
+    for minute in range(67):
+        now = minute * 60
+        model.begin(now, "house")
+        oldest_room_receipt = 50 * 60 if minute == 66 else 0
+        observe_transfer(
+            model, now, "braking" if minute < 5 else "normal", 0.5, oldest_room_receipt
+        )
+    assert not model.history
+
+
+def test_restore_discards_outcomes_from_poll_time_learner():
+    model = RecoveryExperience()
+    model.restore({"context": "house", "history": [[1000, 1]]}, 5000)
+    assert not model.history
 
 
 def test_price_window_cannot_cross_expensive_slot():
@@ -223,9 +277,8 @@ def test_price_window_cannot_cross_expensive_slot():
 def test_guard_and_non_price_modes_retain_base(pair):
     base, candidate, _, _, cats, tick = pair
     tick()
-    guard = SimpleNamespace(status="recovering")
-    # Supply only the status to the adaptive check; simulate dropped physical output
-    # with sensor-only fixtures for direct guard readiness in this test.
+    guard = SimpleNamespace(confirms_output=lambda _stamp, _now: False)
+    # This guard has no verified write. The guard suite exercises real receipts.
     from custom_components.pumpsteer.ohmigo import adaptive_output_ready
 
     now = candidate._ohmigo_last_push
@@ -246,6 +299,74 @@ def test_guard_and_non_price_modes_retain_base(pair):
         original == adapted
         and "adaptive_reason" not in candidate.extra_state_attributes
     )
+
+
+@pytest.mark.parametrize(
+    ("outputs", "brake", "last_brake", "expected"),
+    [
+        ("both", 4.0, 4, 0),  # Entire brake falls between GOS and Ohmigo writes.
+        ("ohmigo", 0.2, 22, 0),  # Positive raw request rounds to PI on the wire.
+        ("sensor", 0.04, 22, 0),  # The published sensor still displays PI.
+        ("gos", 0.2, 22, 1),  # GOS receives the unrounded template input.
+        ("ohmigo", 4.0, 22, 1),
+        ("sensor", 4.0, 22, 1),
+    ],
+)
+def test_recovery_requires_a_transferred_price_brake(
+    request, monkeypatch, outputs, brake, last_brake, expected
+):
+    sensor, states, clock = request.getfixturevalue("setup_sensor")
+    opts = sensor._config_entry.options
+    opts.update(
+        aggressiveness=3,
+        target_temperature=21,
+        adaptive_control_enabled=True,
+        ohmigo_interval_minutes=10,
+        modbus_interval_minutes=7,
+    )
+    if outputs not in ("both", "ohmigo"):
+        opts.pop("ohmigo_entity")
+    if outputs not in ("both", "gos"):
+        opts.pop("modbus_service")
+    states["sensor.outdoor"].state = "0"
+    categories = ["normal"] * 6
+    monkeypatch.setattr(
+        sensor, "_get_prices", AsyncMock(return_value=([2] * 6, categories, 15, 0))
+    )
+    monkeypatch.setattr(sensor, "_forecast_temps", AsyncMock(return_value=[0] * 6))
+    monkeypatch.setattr(sensor, "_pi_output", lambda *args, **kwargs: 0)
+    monkeypatch.setattr(sensor, "_brake_temp", lambda *args, **kwargs: brake)
+    start = clock[0]
+    brake_calls = []
+    for minute in range(90):
+        clock[0] = start + timedelta(minutes=minute)
+        states["sensor.outdoor"].last_reported = clock[0]
+        states["sensor.indoor"].last_reported = clock[0]
+        expensive = 2 <= minute <= last_brake
+        categories[:] = ["expensive" if expensive else "normal"] * 6
+        sensor.hass.services.calls.clear()
+        asyncio.run(sensor.async_update())
+        if expensive:
+            assert sensor.extra_state_attributes["mode"] == "braking"
+            brake_calls.extend(sensor.hass.services.calls)
+    assert len(sensor._recovery.history) == expected
+    if outputs == "both":
+        assert not brake_calls
+    if outputs == "ohmigo":
+        commands = [payload["value"] for _, _, payload in brake_calls]
+        assert commands and bool(max(commands)) == bool(expected)
+
+
+def test_one_output_cannot_release_another_outputs_brake():
+    model = RecoveryExperience()
+    model.observe(0, "braking", 0, 0, {"ohmigo": (4, 0)})
+    model.observe(60, "normal", 0, 60, {"gos": (0, 0)})
+    model.observe(120, "normal", 0, 120, {"ohmigo": (4, 0)})
+    assert model.released is None
+    model.observe(180, "normal", 0, 180, {"ohmigo": (3.5, 0)})
+    assert model.released == 180
+    model.observe(1980, "normal", 0.2, 1980, {})
+    assert list(model.history) == [(1980, 0.2)]
 
 
 def test_floor_and_signal_bound(pair):
@@ -327,3 +448,267 @@ def test_half_degree_ties_and_clipped_base(sign):
     # GOS template can accept this in-between value without quantization.
     assert bounded_price_signal(0.25, 1.25, 0.25, ohmigo=False) == 0.5
     assert bounded_price_signal(0.25, 1.25, 0.25, ohmigo=True) == 0.25
+
+
+def test_sparse_base_sources_backup_and_actual_expiry(pair):
+    base, candidate, states, clock, _categories, tick = pair
+    for sensor in (base, candidate):
+        sensor._config_entry.options.update(
+            indoor_temp_entity_2="sensor.second",
+            outdoor_temp_entity_2="sensor.backup",
+            temperature_report_max_age_minutes=60,
+            outdoor_temperature_report_max_age_minutes=40,
+        )
+    report = clock[0] - timedelta(minutes=19)
+    states["sensor.second"] = SimpleNamespace(
+        state="21.2", attributes={}, last_reported=report
+    )
+    states["sensor.backup"] = SimpleNamespace(
+        state="-3.3", attributes={}, last_reported=report
+    )
+    tick()
+    states["sensor.outdoor"].state = "unavailable"
+    for _ in range(3):
+        tick(fresh=False)
+    assert candidate.extra_state_attributes["adaptive_reason"] == "cheaper"
+    assert candidate._temperature_cycle.outdoor_entity == "sensor.backup"
+    assert candidate._temperature_cycle.indoor_report_time == report.timestamp()
+    clock[0] += timedelta(minutes=100)
+    for device in (base, candidate):
+        asyncio.run(device.async_update())
+        assert device.extra_state_attributes["mode"] == "safe_mode"
+    assert candidate._recovery.braking_since is None
+    states["sensor.outdoor"].state = "-3.3"
+    for _ in range(4):
+        tick()
+    assert candidate._temperature_cycle.coverage["indoor_coverage"] == "reduced"
+    assert candidate.extra_state_attributes["adaptive_reason"] == "cheaper"
+
+
+@pytest.mark.parametrize("second_room", [False, True])
+def test_composite_republish_alone_is_not_a_new_outcome(pair, second_room):
+    _, sensor, states, clock, _, tick = pair
+    before = clock[0]
+    if second_room:
+        sensor._config_entry.options["indoor_temp_entity_2"] = "sensor.second"
+        states["sensor.second"] = SimpleNamespace(
+            state="21", attributes={}, last_reported=before
+        )
+    states["sensor.leaf"] = SimpleNamespace(
+        state="21.2", attributes={}, last_reported=before
+    )
+    states["sensor.indoor"].attributes["source_weights"] = {"sensor.leaf": 1}
+    tick()
+    tick()
+    assert sensor._temperature_cycle.indoor_report_time == before.timestamp()
+    # A leaf update also needs to reach its published aggregate.
+    clock[0] += timedelta(seconds=10)
+    states["sensor.leaf"].last_reported = clock[0]
+    asyncio.run(sensor.async_update())
+    assert sensor._temperature_cycle.indoor_report_time is None
+    states["sensor.indoor"].last_reported = clock[0]
+    if second_room:
+        states["sensor.second"].last_reported = clock[0]
+    asyncio.run(sensor.async_update())
+    assert sensor._temperature_cycle.indoor_report_time == clock[0].timestamp()
+
+
+def test_passive_options_preserve_experience_and_control_edits_reset_it(pair):
+    _, sensor, _, clock, _, tick = pair
+    tick()
+    tick()
+    learner = sensor._recovery
+    learner.history.append((clock[0].timestamp(), 0.8))
+    sensor._config_entry.options.update(
+        show_panel=True, savings_kwh_per_c_hour=0.12, notification_level="off"
+    )
+    asyncio.run(sensor.async_options_update_listener(sensor.hass, sensor._config_entry))
+    assert sensor._recovery is learner and len(learner.history) == 1
+    sensor._config_entry.options["target_temperature"] = 19
+    asyncio.run(sensor.async_options_update_listener(sensor.hass, sensor._config_entry))
+    assert sensor._recovery is not learner and not sensor._recovery.history
+
+
+def test_valid_restored_base_ramp_is_independent_of_adaptive_switch(pair):
+    base, candidate, _states, clock, categories, tick = pair
+    categories[:] = ["expensive"] * 6
+    for sensor in (base, candidate):
+        sensor._restored_ramp_pending = True
+        old = clock[0] - timedelta(hours=2)
+        sensor._last_control_t = sensor._brake_last_t = (
+            sensor._brake_last_expensive_t
+        ) = old
+        sensor._was_braking_last_cycle = True
+        sensor._brake_ramp = 0.9
+    ordinary, enabled = tick()
+    assert ordinary == enabled
+    assert base._brake_ramp == candidate._brake_ramp >= 0.9
+
+
+@pytest.mark.parametrize(
+    ("minute", "seconds", "expected"), [(3, 65, "cheaper"), (14, 3, "fallback")]
+)
+def test_decision_uses_current_price_slot_after_await(
+    pair, monkeypatch, minute, seconds, expected
+):
+    _, sensor, _, clock, _, tick = pair
+    clock[0] = clock[0].replace(hour=0, minute=minute - 2, second=58, microsecond=0)
+    tick()  # First Base dispatch establishes transport readiness.
+
+    async def delayed_forecast():
+        clock[0] += timedelta(seconds=seconds)
+        return [0] * 6
+
+    monkeypatch.setattr(sensor, "_forecast_temps", delayed_forecast)
+    tick()
+    assert sensor.extra_state_attributes["adaptive_reason"] == expected
+
+
+def test_three_quiet_weighted_rooms_keep_regulating_without_creating_outcomes(pair):
+    base, candidate, states, clock, _, _ = pair
+    for controller in (base, candidate):
+        controller._config_entry.options.update(
+            indoor_temp_entity_2="sensor.middle",
+            indoor_temp_entity_3="sensor.lower",
+            indoor_temp_weight_1=60,
+            indoor_temp_weight_2=30,
+            indoor_temp_weight_3=10,
+            temperature_report_max_age_minutes=60,
+            ohmigo_interval_minutes=5,
+        )
+    for name, value in (
+        ("sensor.indoor", "21.2"),
+        ("sensor.middle", "21.0"),
+        ("sensor.lower", "21.1"),
+    ):
+        states[name] = SimpleNamespace(
+            state=value, attributes={}, last_reported=clock[0]
+        )
+    changed_commands = []
+    for minute in range(26):
+        clock[0] += timedelta(minutes=1)
+        states["sensor.outdoor"].last_reported = clock[0]
+        commands = []
+        for controller in (base, candidate):
+            controller.hass.services.calls.clear()
+            asyncio.run(controller.async_update())
+            commands.append(
+                [
+                    d["value"]
+                    for domain, _, d in controller.hass.services.calls
+                    if domain == "number"
+                ]
+            )
+        if minute >= 5:
+            assert candidate.extra_state_attributes["adaptive_reason"] == "cheaper"
+            assert candidate._temperature_cycle.indoor == pytest.approx(21.13)
+        if commands[0] != commands[1]:
+            changed_commands.append(minute)
+            assert 0 < commands[1][0] - commands[0][0] <= 1
+    assert any(minute >= 15 for minute in changed_commands)
+    assert not candidate._experience.hours and not candidate._recovery.history
+
+
+def test_delayed_decision_drops_expired_pump_input_but_keeps_room_control(
+    pair, monkeypatch
+):
+    _, sensor, states, clock, _, tick = pair
+    clock[0] = clock[0].replace(hour=0, minute=1, second=0, microsecond=0)
+    roles = {"space_heating": "binary_sensor.heat", "auxiliary": "sensor.aux"}
+    sensor._config_entry.options["heatpump_observations"] = roles
+    tick()
+    clock[0] += timedelta(minutes=1)
+    for entity, value, unit in (
+        ("binary_sensor.heat", "on", None),
+        ("sensor.aux", "20", "%"),
+    ):
+        states[entity] = SimpleNamespace(
+            state=value,
+            last_reported=clock[0],
+            last_changed=clock[0],
+            attributes={"measurement_time": clock[0], "unit_of_measurement": unit},
+        )
+    tick()
+    assert sensor.extra_state_attributes["adaptive_reason"] == "aux"
+
+    async def delayed_forecast():
+        clock[0] += timedelta(minutes=4)
+        return [0] * 6
+
+    # The pump data is valid when this cycle begins and expires during the await.
+    monkeypatch.setattr(sensor, "_forecast_temps", delayed_forecast)
+    tick()
+    assert sensor.extra_state_attributes["adaptive_reason"] == "cheaper"
+
+
+@pytest.mark.parametrize(
+    ("field", "replacement", "path"),
+    [
+        ("ohmigo_entity", "number.changed", "ohmigo"),
+        ("modbus_service", "changed.set_value", "gos"),
+        ("modbus_payload_template", "{{ {'value': fake_temp, 'channel': 2} }}", "gos"),
+    ],
+)
+@pytest.mark.parametrize("failed_first_attempt", [False, True])
+def test_changed_destination_receives_base_before_adaptation(
+    pair, monkeypatch, field, replacement, path, failed_first_attempt
+):
+    base, candidate, _, _, _, tick = pair
+
+    class RouteTemplate:
+        def __init__(self, text, _hass):
+            self.text = text
+
+        def async_render(self, variables):
+            data = {"value": variables["fake_temp"]}
+            if "channel" in self.text:
+                data["channel"] = 2
+            return data
+
+    from homeassistant.helpers import template
+
+    monkeypatch.setattr(template, "Template", RouteTemplate)
+    for controller in (base, candidate):
+        opts = controller._config_entry.options
+        opts["ohmigo_interval_minutes"] = opts["modbus_interval_minutes"] = 5
+        if path == "ohmigo":
+            del opts["modbus_service"]
+        else:
+            del opts["ohmigo_entity"]
+    tick()
+    for _ in range(7):
+        tick()
+    assert candidate.extra_state_attributes["adaptive_reason"] == "cheaper"
+    for controller in (base, candidate):
+        controller._config_entry.options[field] = replacement
+        asyncio.run(
+            controller.async_options_update_listener(
+                controller.hass, controller._config_entry
+            )
+        )
+    for _ in range(2):
+        assert tick() == [{}, {}]
+    if failed_first_attempt:
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                candidate.hass.services,
+                "async_call",
+                AsyncMock(side_effect=RuntimeError("test failed dispatch")),
+            )
+            assert tick() == [{}, {}]
+        assert candidate.extra_state_attributes["adaptive_reason"] == "fallback"
+    first, adapted = tick()
+    assert first and first == adapted
+    domain, service, data = candidate.hass.services.calls[-1]
+    if field == "ohmigo_entity":
+        assert data["entity_id"] == replacement
+    elif field == "modbus_service":
+        assert f"{domain}.{service}" == replacement
+    else:
+        assert data["channel"] == 2
+    assert candidate.extra_state_attributes["adaptive_reason"] == "fallback"
+    for _ in range(5):
+        first, adapted = tick()
+    assert first and adapted
+    assert candidate.extra_state_attributes["adaptive_reason"] == "cheaper"
+    assert first != adapted

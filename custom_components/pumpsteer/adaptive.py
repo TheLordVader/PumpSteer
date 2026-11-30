@@ -52,6 +52,9 @@ def cheaper_window(prices, categories, slot, minutes, prebrake_minutes=0):
     return False
 
 
+RECOVERY_SECONDS = 30 * 60
+
+
 class RecoveryExperience:
     def __init__(self):
         self.history = deque(maxlen=5)
@@ -62,6 +65,7 @@ class RecoveryExperience:
     def interrupt(self):
         self.braking_since = None
         self.released = None
+        self.brake_commands = {}
 
     def begin(self, now, context):
         if self.context != context or (self.last is not None and now < self.last):
@@ -74,21 +78,44 @@ class RecoveryExperience:
         while self.history and now - self.history[0][0] > 7 * 86400:
             self.history.popleft()
 
-    def observe(self, now, mode, shortfall):
+    def observe(self, now, mode, shortfall, reported_at, sent):
+        """A single path must have accepted both a brake and its normal release."""
         if mode == "braking":
-            if self.braking_since is None or self.released is not None:
-                self.braking_since = now
-            self.released = None
-        elif mode == "normal" and self.braking_since is not None:
-            if self.released is None:
-                if now - self.braking_since < 900:
-                    self.interrupt()
-                    return
-                self.released = now
-            if now - self.released >= 1800:
-                self.history.append((now, shortfall))
+            if self.released is not None:
                 self.interrupt()
-        else:
+            for path, (command, pi) in sent.items():
+                if command > pi:
+                    self.brake_commands[path] = command
+                else:
+                    self.brake_commands.pop(path, None)
+            if not self.brake_commands:
+                self.interrupt()
+            elif self.braking_since is None:
+                self.braking_since = now
+            return
+
+        if mode != "normal" or not self.brake_commands:
+            self.interrupt()
+            return
+        if self.released is None:
+            # A held command above PI cannot establish that this path began
+            # releasing. Compare values at the precision of the actual output.
+            if not any(
+                path in self.brake_commands
+                and (command != self.brake_commands[path] or command == pi)
+                for path, (command, pi) in sent.items()
+            ):
+                return
+            self.released = now
+        # Wait for an indoor receipt from the second half-hour of release.
+        due = self.released + RECOVERY_SECONDS
+        if (
+            reported_at is not None
+            and due <= reported_at <= now <= due + RECOVERY_SECONDS
+        ):
+            self.history.append((now, shortfall))
+            self.interrupt()
+        elif now > due + RECOVERY_SECONDS:
             self.interrupt()
 
     def fraction(self, mode, shortfall, cheaper, aux, debt, learned_boost):
@@ -115,10 +142,15 @@ class RecoveryExperience:
         return 0, "base"
 
     def dump(self):
-        return {"context": self.context, "history": list(self.history)}
+        return {"version": 2, "context": self.context, "history": list(self.history)}
 
     def restore(self, data, now):
-        if not isinstance(data, dict) or not isinstance(data.get("context"), str):
+        # Earlier snapshots used polling time and may contain a cached outcome.
+        if (
+            not isinstance(data, dict)
+            or data.get("version") != 2
+            or not isinstance(data.get("context"), str)
+        ):
             return
         items = data.get("history")
         if not isinstance(items, list) or len(items) > 5:

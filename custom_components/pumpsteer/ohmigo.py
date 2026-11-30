@@ -12,7 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
-from .const import DOMAIN
+from .const import DOMAIN, OHMIGO_RELAY_ENTITY
 from .settings import OHMIGO_DEFAULT_INTERVAL_MINUTES, OHMIGO_HYSTERESIS_C
 
 _LOGGER = logging.getLogger(__name__)
@@ -46,6 +46,26 @@ def _ohmigo_push_enabled(hass: HomeAssistant, entry_id: str) -> bool:
     return state.state == "on"
 
 
+def output_destinations(cfg):
+    """Identify what each configured service call actually addresses."""
+    destinations = {}
+    if cfg.get("ohmigo_entity"):
+        destinations["ohmigo"] = (cfg["ohmigo_entity"], cfg.get(OHMIGO_RELAY_ENTITY))
+    if cfg.get("modbus_service"):
+        destinations["gos"] = (cfg["modbus_service"], cfg.get("modbus_payload_template"))
+    return destinations
+
+
+def output_receipts(entry_id, cfg, ohmigo_stamp):
+    """Last accepted transfer per configured path, each on its own schedule."""
+    receipts = {}
+    if cfg.get("ohmigo_entity"):
+        receipts["ohmigo"] = ohmigo_stamp
+    if cfg.get("modbus_service"):
+        receipts["gos"] = _modbus_last_push_by_entry.get(entry_id)
+    return receipts
+
+
 def adaptive_output_ready(hass, entry, cfg, ohmigo_stamp, now, grace_seconds=0):
     """Check configured transport receipts and guards. Physical delivery is unknown."""
     paths = []
@@ -58,7 +78,9 @@ def adaptive_output_ready(hass, entry, cfg, ohmigo_stamp, now, grace_seconds=0):
             .get(entry.entry_id, {})
             .get("relay_guard")
         )
-        if guard is not None and guard.status != "healthy":
+        if cfg.get(OHMIGO_RELAY_ENTITY) and guard is None:
+            return False
+        if guard is not None and not guard.confirms_output(ohmigo_stamp, now):
             return False
         paths.append(
             (
@@ -228,6 +250,9 @@ async def async_push_ohmigo(
 
     runtime = getattr(hass, "data", {}).get(DOMAIN, {}).get(entry.entry_id, {})
     guard = runtime.get("relay_guard")
+    if guard is not None:
+        # A due attempt supersedes the last guarded write even if dispatch fails.
+        guard.invalidate_output_receipt()
 
     def output_check():
         # The grant belongs to this write, never to a newly configured target.
@@ -239,7 +264,9 @@ async def async_push_ohmigo(
         )
 
     context = (
-        guard.temperature_write(output_check, source_entities=temperature_sources)
+        guard.temperature_write(
+            output_check, written_at=now, source_entities=temperature_sources
+        )
         if guard is not None and temperature_check is not None
         else nullcontext(output_check if temperature_check is not None else None)
     )

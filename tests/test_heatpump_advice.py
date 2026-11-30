@@ -105,7 +105,7 @@ def test_unqualified_keeps_base(case):
     if case == "restored":
         heat.attributes["restored"] = True
     if case == "skew":
-        balance = state("-200", "DM", 121)
+        heat = state("on", age=121)
     if case == "before_mode":
         heat.last_changed = T
         balance = state("-200", "DM", 2)
@@ -140,6 +140,76 @@ def test_differences_without_extra_sensors():
     assert (d["supply_minus_return_c"], d["supply_minus_target_c"]) == (3, -4)
     d = reported(state("29", "°C", 121), state("90", "°F"))
     assert "supply_minus_target_c" not in d and "supply_minus_return_c" not in d
+
+
+@pytest.mark.parametrize("source_age", [121, 301, -1, None])
+def test_reported_differences_do_not_hide_conflicting_source_times(source_age):
+    supply = state("32", "°C")
+    supply.attributes["measurement_time"] = (
+        None if source_age is None else T - timedelta(seconds=source_age)
+    )
+    raw = evaluate(supply=supply, **{"return": state("29", "°C")})["reported"]
+    assert (raw["supply"], raw["return"]) == (32, 29)
+    assert "supply_minus_return_c" not in raw
+
+
+def test_native_ha_reports_can_display_a_difference_without_qualifying_heat():
+    states = {
+        "supply": state("32", "°C"),
+        "return": state("29", "°C", age=75),
+        "space_heating": state("on"),
+        "balance": state("-200", "DM"),
+    }
+    for item in states.values():
+        del item.attributes["measurement_time"]
+    result = evaluate(**states)
+    assert result["reported"]["supply_minus_return_c"] == 3
+    assert result["measurement_time_epoch"] == {}
+    assert result["decision"] == "base"
+
+
+@pytest.mark.parametrize(
+    ("mode_clock", "last_change", "water_clock", "expected"),
+    [
+        (0, 900, 245, True),
+        (0, 150, 245, False),
+        (0, 900, 301, False),
+        (121, 900, 0, False),
+        (50, 20, 0, False),
+    ],
+)
+def test_heat_interval_qualification_agrees_in_passive_and_active_paths(
+    request, mode_clock, last_change, water_clock, expected
+):
+    sensor, ha_states, _ = request.getfixturevalue("setup_sensor")
+    roles = {
+        "space_heating": "binary_sensor.mode",
+        "supply": "sensor.supply",
+        "return": "sensor.return",
+        "auxiliary": "binary_sensor.aux",
+        "balance": "sensor.balance",
+    }
+    states = {
+        "space_heating": state("on", age=mode_clock),
+        "supply": state("33", "°C", water_clock),
+        "return": state("29", "°C", water_clock),
+        "auxiliary": state("on", age=water_clock),
+        "balance": state("-200", "DM", water_clock),
+    }
+    heat = states["space_heating"]
+    # A cached mode sample may arrive after a newer HA mode transition.
+    heat.last_reported = T
+    heat.last_changed = T - timedelta(seconds=last_change)
+    cfg = {**roles, **CFG}
+    ha_states.update({entity: states[role] for role, entity in roles.items()})
+    sensor._advice_config = cfg
+    sensor._advice_since = T - timedelta(hours=1)
+    inputs = sensor._adaptive_pump_inputs({"heatpump_observations": cfg}, T)
+    assert inputs == ((4, True, 1) if expected else (None, False, 0))
+    for base, decision in ((BRAKE, "ease_price_brake"), (BOOST, "omit_extra_preheat")):
+        assert evaluate(base, **states)["decision"] == (
+            decision if expected else "base"
+        )
 
 
 def test_controller_observation_is_optional_and_can_be_removed(request):

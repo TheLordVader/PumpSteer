@@ -17,16 +17,21 @@ def hour(model, start, change=0.2, water=None, margin=0.2):
     for seconds in range(0, 3601, 300):
         model.begin(start + seconds, "config")
         model.observe(
-            start + seconds, margin + change * seconds / 3600, -3, water, True, True
+            start + seconds,
+            margin + change * seconds / 3600,
+            -3,
+            water,
+            True,
+            start + seconds,
         )
 
 
 def test_score_requires_previously_completed_predictions_and_falls_back():
     model = PreheatExperience()
-    for i in range(9):
+    for i in range(2):
         hour(model, i * 4800)
     assert model.boost_factor(0.2, -3, None, 0.6)[0] == 1
-    hour(model, 9 * 4800)
+    hour(model, 2 * 4800)
     assert model.boost_factor(0.2, -3, None, 0.6)[0] == pytest.approx(0.5)
     assert model.boost_factor(0.2, 7, None, 0.6)[0] == 1
     assert model.boost_factor(0, -3, None, 0.6)[0] == 1
@@ -56,13 +61,13 @@ def test_interruption_report_gap_config_and_clock():
     for i in range(13):
         t = i * 300
         m.begin(t, "config")
-        m.observe(t, 0.2, -3, None, i != 4, True)
+        m.observe(t, 0.2, -3, None, i != 4, t)
     assert not m.hours
     for i in range(13, 30):
         t = i * 300
         m.begin(t, "config")
-        m.observe(t, 0.2, -3, None, True, False)
-    assert m.start is None and not m.hours
+        m.observe(t, 0.2, -3, None, True, None)
+    assert not m.hours
     hour(m, 10000, 0)
     assert len(m.hours) == 1 and m.hours[0].change == 0
     m.begin(14000, "changed")
@@ -70,6 +75,159 @@ def test_interruption_report_gap_config_and_clock():
     hour(m, 15000)
     m.begin(14500, "config")
     assert not m.hours and m.start is None
+
+
+@pytest.mark.parametrize("rise", [0, 0.25])
+def test_sparse_real_reports_set_the_hourly_rate(rise):
+    model = PreheatExperience()
+    for minute in range(76):
+        now = minute * 60
+        model.begin(now, "house")
+        # Repeated HA polls between the two real receipts do not provide an end.
+        received = now if minute == 75 else 0
+        margin = 0.2 + rise if minute == 75 else 0.2
+        model.observe(now, margin, -3, None, True, received)
+        if minute < 75:
+            assert not model.hours
+    assert len(model.hours) == 1
+    assert model.hours[0].ended == 75 * 60
+    assert model.hours[0].change == pytest.approx(rise / 1.25)
+
+
+def test_hourly_receipts_before_the_control_poll_are_comparable():
+    model = PreheatExperience()
+    for minute in range(62):
+        now = minute * 60
+        model.begin(now, "house")
+        stamp = None if minute == 0 else 55 if minute < 61 else 3655
+        model.observe(now, 0.2, -3, None, True, stamp)
+    assert len(model.hours) == 1
+    assert model.hours[0].ended == 3660
+    assert model.hours[0].change == 0
+
+
+def test_long_gap_between_reports_reanchors_without_inventing_hours():
+    model = PreheatExperience()
+    for minute in range(181):
+        now = minute * 60
+        received = 0 if minute < 120 else 7200 if minute < 180 else now
+        model.begin(now, "house")
+        model.observe(now, 0.2 + received / 36000, -3, None, True, received)
+        if minute < 180:
+            assert not model.hours
+    assert len(model.hours) == 1
+    assert model.hours[0].change == pytest.approx(0.1)
+
+
+def test_pi_hour_starts_after_the_last_held_brake_has_been_replaced():
+    model = PreheatExperience()
+    for minute in range(76):
+        now = minute * 60
+        model.begin(now, "house")
+        writes = {0: {"gos"}, 15: {"ohmigo"}}.get(minute, set())
+        model.observe(
+            now, 0.2, -3, None, True, now, paths={"gos", "ohmigo"}, sent=writes
+        )
+        if minute < 75:
+            assert not model.hours
+    assert len(model.hours) == 1 and model.hours[0].change == 0
+
+
+def test_updates_every_55_minutes_yield_a_comparable_hourly_rate():
+    model = PreheatExperience()
+    for minute in range(111):
+        now = minute * 60
+        stamp = (minute // 55) * 55 * 60
+        model.begin(now, "house")
+        model.observe(now, stamp / 36000, -3, None, True, stamp)
+    assert len(model.hours) == 1
+    assert model.hours[0].ended == 110 * 60
+    assert model.hours[0].change == pytest.approx(0.1)
+
+
+def test_late_weighted_room_value_is_dated_at_the_observation_tick():
+    model = PreheatExperience()
+    for minute in range(121):
+        now = minute * 60
+        model.begin(now, "house")
+        # At two hours, the current weighted temperature includes a new room
+        # report, but its slowest contributor last reported 70 minutes in.
+        stamp = 70 * 60 if minute == 120 else 0
+        model.observe(now, 0.2, -3, None, True, stamp)
+    assert not model.hours
+
+
+def test_plain_pi_requires_a_starting_report_after_the_previous_mode():
+    model = PreheatExperience()
+    for minute in range(141):
+        now = minute * 60
+        model.begin(now, "house")
+        # The first PI tick still holds a real report from the preceding mode.
+        received = 0 if minute < 80 else 4800 if minute < 140 else now
+        model.observe(now, 0.2, -3, None, minute > 0, received)
+        if minute < 140:
+            assert not model.hours
+    assert len(model.hours) == 1
+
+
+def test_sensor_scores_sparse_unchanged_room_reports_only_once(request, monkeypatch):
+    sensor, states, clock = request.getfixturevalue("setup_sensor")
+    sensor._config_entry.options.update(
+        aggressiveness=3,
+        target_temperature=21,
+        adaptive_control_enabled=True,
+        temperature_report_max_age_minutes=360,
+    )
+    categories = ["normal"] * 6
+    monkeypatch.setattr(
+        sensor, "_get_prices", AsyncMock(return_value=([2] * 6, categories, 15, 0))
+    )
+    monkeypatch.setattr(sensor, "_forecast_temps", AsyncMock(return_value=[0] * 6))
+    start = clock[0]
+    # Both actual sensors can hold their unchanged state for over an hour.
+    states["sensor.indoor"].state = "20.8"
+    states["sensor.outdoor"].last_reported = start
+    for minute in range(131):
+        clock[0] = start + timedelta(minutes=minute)
+        if minute in (0, 10, 75, 130):
+            states["sensor.indoor"].last_reported = clock[0]
+        if minute == 100:
+            states["sensor.outdoor"].last_reported = clock[0]
+        categories[:] = ["expensive" if 80 <= minute < 90 else "normal"] * 6
+        asyncio.run(sensor.async_update())
+        assert sensor.extra_state_attributes["status"] == "ok"
+        assert len(sensor._experience.hours) == (0 if minute < 75 else 1)
+        assert len(sensor._recovery.history) == (0 if minute < 130 else 1)
+    assert sensor._experience.hours[0].change == 0
+    assert sensor._recovery.history[0][0] == clock[0].timestamp()
+    assert sensor._recovery.history[0][1] > 0
+
+
+def test_price_mode_without_a_brake_offset_cannot_train_recovery(request, monkeypatch):
+    sensor, states, clock = request.getfixturevalue("setup_sensor")
+    sensor._config_entry.options.update(
+        aggressiveness=3,
+        target_temperature=21,
+        adaptive_control_enabled=True,
+        brake_delta_c=0,
+    )
+    states["sensor.indoor"].state = "21"
+    categories = ["expensive"] * 6
+    monkeypatch.setattr(
+        sensor, "_get_prices", AsyncMock(return_value=([2] * 6, categories, 15, 0))
+    )
+    monkeypatch.setattr(sensor, "_forecast_temps", AsyncMock(return_value=[0] * 6))
+    for minute in range(50):
+        clock[0] += timedelta(minutes=1)
+        for key in ("sensor.indoor", "sensor.outdoor"):
+            states[key].last_reported = clock[0]
+        if minute == 10:
+            categories[:] = ["normal"] * 6
+        asyncio.run(sensor.async_update())
+        if minute < 10:
+            assert sensor.extra_state_attributes["price_offset_c"] == 0
+        assert sensor._recovery.braking_since is None
+    assert not sensor._recovery.history
 
 
 @pytest.mark.parametrize(
@@ -126,9 +284,9 @@ def test_optional_water_qualification(request, bad):
         states["sensor.flow"] = state("33", "°C", 1)
     elif bad == "new_config":
         sensor._advice_since = T
-    assert sensor._water_for_experience(T, {"heatpump_observations": cfg}) == (
-        4 if bad == "ok" else None
-    )
+    assert sensor._adaptive_pump_inputs(
+        {"heatpump_observations": cfg}, T
+    ).water_delta == (4 if bad == "ok" else None)
 
 
 def test_legacy_preheat_option_alone_keeps_base_output(request, monkeypatch):

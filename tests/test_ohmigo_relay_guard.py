@@ -1,11 +1,14 @@
 """Tests for the optional Ohmigo Active/Bypass Relay Guard."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from custom_components.pumpsteer import relay_guard
+from custom_components import pumpsteer
+from custom_components.pumpsteer import ohmigo, relay_guard
 
 ENTRY_ID = "relay-guard-test"
 RELAY_ENTITY = "switch.ohmigo_relay"
@@ -369,3 +372,163 @@ def test_implicit_temperature_sources_cover_backup_and_additional_rooms(
         subscriptions["sensor.e"](None)
         assert not valid()
     assert subscriptions == {}
+
+
+@pytest.fixture
+def guarded_output(guard_setup, monkeypatch):
+    hass, entry, manager = guard_setup
+    manager._temperature_check = None
+    manager._started = True
+    entry.options.update(ohmigo_entity="number.output", ohmigo_interval_minutes=5)
+    hass.data = {"pumpsteer": {ENTRY_ID: {"relay_guard": manager}}}
+    clock = [datetime(2026, 11, 1, tzinfo=UTC)]
+    monkeypatch.setattr(ohmigo.dt_util, "now", lambda: clock[0])
+
+    def dispatch(_):
+        if hass.services.calls[-1][0] == "switch":
+            hass.states.set(RELAY_ENTITY, "on")
+
+    hass.services.on_call = dispatch
+
+    async def push(stamp):
+        return await ohmigo.async_push_ohmigo(
+            hass, entry, -3, stamp, temperature_check=lambda: True
+        )
+
+    def ready(stamp, grace=0):
+        return ohmigo.adaptive_output_ready(
+            hass, entry, entry.options, stamp, clock[0], grace
+        )
+
+    return hass, entry, manager, clock, push, ready
+
+
+def test_idle_guard_keeps_last_verified_write_and_failed_due_write_requires_base_retry(
+    guarded_output,
+):
+    hass, _, manager, clock, push, ready = guarded_output
+
+    async def scenario():
+        hass.states.set(RELAY_ENTITY, "on")
+        assert not ready(clock[0])
+        stamp = await push(None)
+        assert ready(stamp)
+        clock[0] += timedelta(minutes=3)
+        assert await manager.async_check("periodic") == "awaiting_temperature_output"
+        assert await push(stamp) == stamp and ready(stamp)
+        assert [c[0] for c in hass.services.calls] == ["number", "switch"]
+        clock[0] += timedelta(minutes=2)
+        assert not ready(stamp) and ready(stamp, 300)
+        original = hass.services.on_call
+
+        def fail_number(_):
+            raise RuntimeError("simulated number write failure")
+
+        hass.services.on_call = fail_number
+        assert await push(stamp) == stamp
+        assert not ready(stamp, 300)
+        await manager.async_check("periodic")
+        assert not ready(stamp, 300)
+        assert [c[0] for c in hass.services.calls] == ["number", "switch", "number"]
+        hass.services.on_call = original
+        after_retry = await push(stamp)
+        assert after_retry > stamp and ready(after_retry)
+        assert not ready(stamp, 300)
+        assert [c[0] for c in hass.services.calls[-2:]] == ["number", "switch"]
+
+    _run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("entity", "lost"),
+    [
+        (GUARD_ENTITY, "off"),
+        (PUSH_ENTITY, "off"),
+        (RELAY_ENTITY, "off"),
+        (RELAY_ENTITY, None),
+    ],
+)
+def test_transient_guard_gate_loss_revokes_observation_until_next_write(
+    guarded_output, entity, lost
+):
+    hass, _, manager, clock, push, ready = guarded_output
+
+    async def scenario():
+        stamp = await push(None)
+        assert ready(stamp)
+        calls = len(hass.services.calls)
+        for value in (lost, "on"):
+            hass.states.set(entity, value)
+            if entity == GUARD_ENTITY:
+                manager.async_guard_state_changed()
+            else:
+                manager._on_watched_state_change(
+                    SimpleNamespace(data={"new_state": hass.states.get(entity)})
+                )
+        if manager._recovery_task is not None:
+            await manager._recovery_task
+        assert not ready(stamp)
+        assert len(hass.services.calls) == calls
+        clock[0] += timedelta(minutes=5)
+        assert ready(await push(stamp))
+
+    _run(scenario())
+
+
+def test_guarded_receipt_bound_to_transport_and_watchdog(guarded_output, monkeypatch):
+    hass, entry, _, clock, push, ready = guarded_output
+    monkeypatch.setattr(pumpsteer, "_async_sync_panel", AsyncMock())
+    hass.data["pumpsteer"][ENTRY_ID]["relay_entity"] = RELAY_ENTITY
+
+    async def scenario():
+        entry.options["ohmigo_interval_minutes"] = 14
+        stamp = await push(None)
+        assert ready(stamp)
+        clock[0] += timedelta(minutes=15)
+        assert not ready(stamp, 300)
+        clock[0] = stamp + timedelta(minutes=1)
+        entry.options["ohmigo_entity"] = "number.other"
+        assert not ready(stamp)
+        await pumpsteer._async_options_updated(hass, entry)
+        entry.options["ohmigo_entity"] = "number.output"
+        await pumpsteer._async_options_updated(hass, entry)
+        assert not ready(stamp)
+
+    _run(scenario())
+
+
+def test_guard_gate_flap_while_number_is_in_flight_revokes_pending_receipt(
+    guarded_output,
+):
+    hass, _, manager, clock, push, ready = guarded_output
+    original = hass.services.on_call
+
+    def interrupt(attempt):
+        original(attempt)
+        if hass.services.calls[-1][0] == "number":
+            for value in ("off", "on"):
+                hass.states.set(PUSH_ENTITY, value)
+                manager._on_watched_state_change(
+                    SimpleNamespace(data={"new_state": hass.states.get(PUSH_ENTITY)})
+                )
+
+    async def scenario():
+        stamp = await push(None)
+        assert ready(stamp)
+        clock[0] += timedelta(minutes=5)
+        hass.services.on_call = interrupt
+        stamp = await push(stamp)
+        assert not ready(stamp)
+        hass.services.on_call = original
+        clock[0] += timedelta(minutes=5)
+        assert ready(await push(stamp))
+
+    _run(scenario())
+
+
+@pytest.mark.parametrize("replacement", ["switch.replacement", ""])
+def test_old_guard_cannot_activate_previous_target_during_reload(guard_setup, replacement):
+    hass, entry, manager = guard_setup
+    entry.options["ohmigo_relay_entity"] = replacement
+    assert _run(manager.async_check("reload_pending")) == "disarmed"
+    assert not _turn_on_calls(hass)

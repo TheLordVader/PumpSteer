@@ -1,6 +1,7 @@
 """Passive advice on Base decisions. Timestamp checks and bounds from 591ee6f."""
 
-from datetime import datetime, timedelta
+from datetime import datetime
+from typing import NamedTuple
 
 from .utils import safe_float
 
@@ -14,8 +15,18 @@ ROLES = (
 )
 
 
-def number(value):
-    return None if isinstance(value, bool) else safe_float(value)
+MAX_AGE_SECONDS = 300
+MAX_SKEW_SECONDS = 120
+
+
+class PumpInputs(NamedTuple):
+    water_delta: float | None = None
+    auxiliary_active: bool = False
+    heat_deficit: float = 0.0
+
+
+def number(value, low=None, high=None):
+    return None if isinstance(value, bool) else safe_float(value, low, high)
 
 
 def valid_limits(start, full):
@@ -31,15 +42,13 @@ def report(now, state):
         not isinstance(when, datetime)
         or when.utcoffset() is None
         or state.attributes.get("restored")
-        or not timedelta(0) <= now - when <= timedelta(minutes=5)
+        or not 0 <= now.timestamp() - when.timestamp() <= MAX_AGE_SECONDS
     ):
         return None
     return when
 
 
-def measurement_time(state, when, since):
-    if when is None:
-        return None
+def _measurement_time(state, when, oldest):
     measured = state.attributes.get("measurement_time")
     try:
         if isinstance(measured, str):
@@ -49,47 +58,55 @@ def measurement_time(state, when, since):
                 return None
             measured = measured.timestamp()
         measured = number(measured)
-        if measured is not None and since.timestamp() < measured <= when.timestamp():
+        if measured is not None and oldest < measured <= when.timestamp():
             return measured
         return None
     except (ValueError, OverflowError, OSError):
         return None
 
 
-def advice(now, since, base, cfg, states):
-    """Read-only. Never supplies a control input or substitutes HA time for source time."""
-    result = {"decision": "base", "basis": "reports_only"}
+def read_observations(now, since, cfg, states):
+    """Read native HA reports and qualify source-timed inputs for this heat run."""
     ids = [cfg[k] for k in ROLES if cfg.get(k)]
-    if len(set(ids)) != len(ids):
-        return {**result, "basis": "signal_alias"}
-    times = {k: report(now, states.get(k)) for k in ROLES}
-    values = {}
+    if not all(isinstance(e, str) for e in ids) or len(set(ids)) != len(ids):
+        return {"basis": "signal_alias"}, PumpInputs()
+    reported_at = {}
+    comparison_times = {}
     qualified = {}
-    for role, when in times.items():
+    values = {}
+    oldest = now.timestamp() - MAX_AGE_SECONDS
+    for role, state in states.items():
+        when = report(now, state)
         if when is None:
             continue
-        state = states[role]
-        measured = measurement_time(state, when, max(since, now - timedelta(minutes=5)))
-        if measured is not None:
-            qualified[role] = measured
+        reported_at[role] = when.isoformat()
+        if "measurement_time" in state.attributes:
+            measured = _measurement_time(state, when, oldest)
+            if measured is not None:
+                comparison_times[role] = measured
+                if measured > since.timestamp():
+                    qualified[role] = measured
+        else:
+            # A native HA report can support a displayed difference only.
+            comparison_times[role] = when.timestamp()
         unit = state.attributes.get("unit_of_measurement")
         if role in ("auxiliary", "space_heating"):
             if state.state in ("off", "on"):
                 values[role] = state.state
             elif role == "auxiliary" and unit == "%":
-                percent = safe_float(state.state, 0, 100)
+                percent = number(state.state, 0, 100)
                 if percent is not None:
                     values["auxiliary_percent"] = percent
                     values[role] = "on" if percent > 0 else "off"
         elif role == "balance":
-            v = number(state.state)
-            if v is not None:
-                values["balance"] = v
+            value = number(state.state)
+            if value is not None:
+                values["balance"] = value
                 values["balance_unit"] = unit
         elif unit == "°C":
-            v = safe_float(state.state, -50, 110)
-            if v is not None:
-                values[role] = v
+            value = number(state.state, -50, 110)
+            if value is not None:
+                values[role] = value
     for other, field in (
         ("return", "supply_minus_return_c"),
         ("calculated_supply", "supply_minus_target_c"),
@@ -97,61 +114,79 @@ def advice(now, since, base, cfg, states):
         if (
             "supply" in values
             and other in values
-            and abs(times["supply"] - times[other]) <= timedelta(minutes=2)
+            and "supply" in comparison_times
+            and other in comparison_times
+            and abs(comparison_times["supply"] - comparison_times[other])
+            <= MAX_SKEW_SECONDS
         ):
             values[field] = round(values["supply"] - values[other], 2)
-    result["reported"] = values
-    result["reported_at"] = {k: t.isoformat() for k, t in times.items() if t}
-    result["measurement_time_epoch"] = qualified
+    details = {
+        "basis": "reports_only",
+        "reported": values,
+        "reported_at": reported_at,
+        "measurement_time_epoch": qualified,
+    }
+    heat_clock = qualified.get("space_heating")
+    changed = getattr(states.get("space_heating"), "last_changed", None)
     if (
-        base.get("status") != "ok"
-        or values.get("space_heating") != "on"
-        or "space_heating" not in qualified
+        values.get("space_heating") != "on"
+        or heat_clock is None
+        or not isinstance(changed, datetime)
+        or changed.utcoffset() is None
+        or changed.timestamp() > heat_clock
     ):
+        return details, PumpInputs()
+
+    # An exclusive mode report can confirm earlier samples from this run. For
+    # samples taken after that confirmation, retain the two-minute skew limit.
+    in_run = {
+        role
+        for role, ts in qualified.items()
+        if changed.timestamp() <= ts <= heat_clock + MAX_SKEW_SECONDS
+    }
+    water = None
+    if {"supply", "return"} <= in_run and "supply_minus_return_c" in values:
+        water = values["supply"] - values["return"]
+    aux = "auxiliary" in in_run and values.get("auxiliary") == "on"
+    debt = 0.0
+    start, full = number(cfg.get("deficit_start")), number(cfg.get("deficit_full"))
+    if (
+        "balance" in in_run
+        and "balance" in values
+        and cfg.get("balance_unit")
+        and values["balance_unit"] == cfg["balance_unit"]
+        and valid_limits(start, full)
+    ):
+        debt = max(0.0, min(1.0, (values["balance"] - start) / (full - start)))
+    return details, PumpInputs(water, aux, debt)
+
+
+def advice(now, since, base, cfg, states):
+    """Describe a passive suggestion against the current Base decision."""
+    details, inputs = read_observations(now, since, cfg, states)
+    result = {"decision": "base", **details}
+    if base.get("status") != "ok":
         return result
-
-    def during_space_heat(role):
-        changed = getattr(states["space_heating"], "last_changed", None)
-        return (
-            role in qualified
-            and isinstance(changed, datetime)
-            and changed.utcoffset() is not None
-            and changed.timestamp() <= qualified[role]
-            and abs(qualified[role] - qualified["space_heating"]) <= 120
-        )
-
     if (
         base.get("mode") == "preheating"
-        and values.get("auxiliary") == "on"
-        and during_space_heat("auxiliary")
-    ) and (number(base.get("preheat_boost_c")) or 0) > 0:
+        and inputs.auxiliary_active
+        and (number(base.get("preheat_boost_c")) or 0) > 0
+    ):
         result.update(
             decision="omit_extra_preheat",
             candidate_boost_c=0,
             basis="verified_space_heat_and_aux",
         )
+    factor = number(base.get("brake_factor"))
     if (
         base.get("mode") == "braking"
-        and during_space_heat("balance")
-        and "balance" in values
+        and inputs.heat_deficit > 0
+        and factor is not None
+        and 0 < factor <= 1
     ):
-        start, full = number(cfg.get("deficit_start")), number(cfg.get("deficit_full"))
-        factor = number(base.get("brake_factor"))
-        if (
-            valid_limits(start, full)
-            and cfg.get("balance_unit")
-            and values["balance_unit"] == cfg["balance_unit"]
-            and factor is not None
-            and 0 < factor <= 1
-        ):
-            # Original balance limiter in the configured source's signed units.
-            fraction = (values["balance"] - start) / (full - start)
-            if fraction > 0:
-                result.update(
-                    decision="ease_price_brake",
-                    basis="verified_heat_deficit",
-                    candidate_brake_factor=round(
-                        factor * (1 - min(1, fraction) * 0.5), 4
-                    ),
-                )
+        result.update(
+            decision="ease_price_brake",
+            basis="verified_heat_deficit",
+            candidate_brake_factor=round(factor * (1 - inputs.heat_deficit * 0.5), 4),
+        )
     return result

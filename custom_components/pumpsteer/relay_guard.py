@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import contextmanager, suppress
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Callable
 
 import homeassistant.util.dt as dt_util
@@ -40,6 +40,7 @@ _STATUS_RECOVERING = "recovering"
 _STATUS_FAILED = "failed"
 _STATUS_TEMPERATURE = "awaiting_temperature_output"
 _STATUS_INTERVAL = "unsafe_push_interval"
+_WATCHDOG_SECONDS = 900
 
 
 def configured_relay_entity(entry: ConfigEntry) -> str:
@@ -83,12 +84,16 @@ class OhmigoRelayGuard:
         # One command opportunity per validated, awaited number service write.
         # Never restored and never renewed by periodic/state checks alone.
         self._temperature_check: Callable[[], bool] | None = None
+        # Passive evidence only. Neither receipt is an ACTIVE command grant.
+        self._pending_receipt = None
+        self._confirmed_receipt = None
 
     @contextmanager
     def temperature_write(
         self,
         check: Callable[[], bool],
         *,
+        written_at: datetime | None = None,
         source_entities: tuple[str, ...] | None = None,
     ):
         """Latch source changes from before number dispatch through ACTIVE."""
@@ -120,10 +125,49 @@ class OhmigoRelayGuard:
             if source_entities
             else lambda: None
         )
+        if written_at is not None:
+            self._pending_receipt = (written_at, self._transport_key())
         try:
             yield valid
         finally:
+            self._pending_receipt = None
             unsubscribe()
+
+    def _transport_key(self):
+        cfg = {**self.entry.data, **self.entry.options}
+        return (
+            cfg.get("ohmigo_entity"),
+            configured_relay_entity(self.entry),
+            safe_float(
+                cfg.get("ohmigo_interval_minutes", OHMIGO_DEFAULT_INTERVAL_MINUTES)
+            ),
+        )
+
+    def invalidate_output_receipt(self) -> None:
+        """Require another successful number write and relay confirmation."""
+        self._pending_receipt = None
+        self._confirmed_receipt = None
+
+    def output_configuration_changed(self) -> None:
+        key = self._transport_key()
+        if any(
+            receipt is not None and receipt[1] != key
+            for receipt in (self._pending_receipt, self._confirmed_receipt)
+        ):
+            self.invalidate_output_receipt()
+
+    def confirms_output(self, stamp: datetime | None, now: datetime) -> bool:
+        """Read the current guarded-write receipt without authorizing any command."""
+        return (
+            self._started
+            and stamp is not None
+            and self._confirmed_receipt == (stamp, self._transport_key())
+            and configured_relay_entity(self.entry) == self.relay_entity
+            and 0 <= now.timestamp() - stamp.timestamp() < _WATCHDOG_SECONDS
+            and self._guard_armed()
+            and self._ohmigo_push_enabled()
+            and self._relay_state() == "on"
+        )
 
     async def async_temperature_written(self, check: Callable[[], bool]) -> None:
         """Allow ACTIVE only after the corresponding temperature was dispatched."""
@@ -206,6 +250,7 @@ class OhmigoRelayGuard:
         """Stop monitoring and cancel any in-flight recovery."""
         self._started = False
         self._temperature_check = None
+        self.invalidate_output_receipt()
 
         while self._unsubscribers:
             unsubscribe = self._unsubscribers.pop()
@@ -224,11 +269,15 @@ class OhmigoRelayGuard:
     @callback
     def async_guard_state_changed(self) -> None:
         """Re-evaluate immediately when the user arms/disarms the guard."""
+        if not self._guard_armed():
+            self.invalidate_output_receipt()
         self._schedule_check("guard_state")
 
     @callback
     def _on_watched_state_change(self, event) -> None:
         new_state = event.data.get("new_state")
+        if new_state is None or new_state.state != "on":
+            self.invalidate_output_receipt()
         if new_state is None:
             return
         self._schedule_check("state_change")
@@ -270,6 +319,8 @@ class OhmigoRelayGuard:
         """Evaluate the guard and recover an explicit OFF relay if eligible."""
         eligibility = self._eligibility()
         if eligibility != _STATUS_RECOVERING:
+            if eligibility != _STATUS_TEMPERATURE or self._relay_state() != "on":
+                self.invalidate_output_receipt()
             self._temperature_check = None
             self._set_status(eligibility)
             return eligibility
@@ -324,6 +375,7 @@ class OhmigoRelayGuard:
                 self._set_status(eligibility)
                 return
             if self._relay_state() == "on":
+                self._confirmed_receipt = self._pending_receipt
                 if was_active:
                     self._set_status(_STATUS_HEALTHY)
                     return
@@ -348,7 +400,8 @@ class OhmigoRelayGuard:
         )
 
     def _eligibility(self) -> str:
-        if not self._guard_armed():
+        # Options can change while HA is still unloading the previous guard.
+        if configured_relay_entity(self.entry) != self.relay_entity or not self._guard_armed():
             return _STATUS_DISARMED
         if not self._ohmigo_push_enabled():
             return _STATUS_INHIBITED

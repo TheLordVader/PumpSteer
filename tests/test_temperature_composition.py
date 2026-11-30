@@ -271,7 +271,7 @@ def test_configured_limits_on_reload_require_new_reports_even_after_grace(
     assert len(sensor.hass.services.calls) == 2
 
 
-def test_stale_secondary_blocks_only_adaptive_through_receiver(
+def test_sparse_secondary_uses_base_validation_through_receiver(
     setup_sensor, monkeypatch
 ):
     from unittest.mock import AsyncMock
@@ -308,7 +308,7 @@ def test_stale_secondary_blocks_only_adaptive_through_receiver(
     assert attrs["adaptive_reason"] == "cheaper"
     count = len(sensor.hass.services.calls)
     attrs = tick(6)
-    assert attrs["adaptive_reason"] == "fallback"
+    assert attrs["adaptive_reason"] == "cheaper"
     assert len(sensor.hass.services.calls) == count + 2
     assert attrs["temperature_sources"]["indoor_coverage"] == "complete"
     assert tick(0)["adaptive_reason"] == "cheaper"
