@@ -168,7 +168,9 @@ sys.modules["homeassistant.helpers.typing"] = typing_mod
 
 # ── helpers.area_registry ──────────────────────────────────────────────────────
 area_registry = types.ModuleType("homeassistant.helpers.area_registry")
-area_registry.async_get = lambda hass: types.SimpleNamespace(async_get_area=lambda area_id: None)
+area_registry.async_get = lambda hass: types.SimpleNamespace(
+    async_get_area=lambda area_id: None
+)
 sys.modules["homeassistant.helpers.area_registry"] = area_registry
 
 # ── helpers.device_registry ───────────────────────────────────────────────────
@@ -179,7 +181,9 @@ class DeviceInfo(dict):
     pass
 
 
-device_registry.async_get = lambda hass: types.SimpleNamespace(async_get=lambda device_id: None)
+device_registry.async_get = lambda hass: types.SimpleNamespace(
+    async_get=lambda device_id: None
+)
 device_registry.DeviceInfo = DeviceInfo
 sys.modules["homeassistant.helpers.device_registry"] = device_registry
 

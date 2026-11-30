@@ -4,6 +4,8 @@ from typing import Final, List
 _LOGGER = logging.getLogger(__name__)
 
 PUMPSTEER_VERSION: Final[str] = "3.0.0-beta.6"
+# Retain the Base startup grace before accepting already-live temperatures.
+STARTUP_REPORT_GRACE_MINUTES: Final[int] = 5
 
 # === FAKE TEMPERATURE LIMITS ===
 MIN_FAKE_TEMP: Final[float] = -20.0

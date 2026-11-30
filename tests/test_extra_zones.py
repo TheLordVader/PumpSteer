@@ -628,3 +628,25 @@ def test_invalid_high_temperature_cannot_clear_alarm():
     result, alerts = monitor.observe(state.last_reported, cfg, {"sensor.zone": state})
     assert result["1"]["alarm_active"]
     assert not any(a["event"] == "recovery" for a in alerts)
+
+
+@pytest.mark.parametrize("interval", [40, 61])
+def test_temperature_alarm_uses_report_freshness_not_trend_gap(interval):
+    monitor = ExtraZones()
+    start = datetime(2026, 10, 31, tzinfo=timezone.utc)
+    cfg = [{"entity": "sensor.room", "threshold": 5, "enabled": True}]
+    state = SimpleNamespace(
+        state="4", attributes={"unit_of_measurement": "°C"}, last_reported=start
+    )
+    temperature_alerts = []
+    for minute in range(241):
+        now = start + timedelta(minutes=minute)
+        if minute % interval == 0:
+            state.last_reported = now
+        result, alerts = monitor.observe(now, cfg, {"sensor.room": state})
+        for alert in alerts:
+            if alert["event"] == "temperature":
+                temperature_alerts.append(minute)
+                monitor.mark_sent(1)
+    assert temperature_alerts == ([40] if interval == 40 else [])
+    assert result["1"]["status"] == ("alarm" if interval == 40 else "pending")

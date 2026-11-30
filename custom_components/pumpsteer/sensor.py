@@ -51,7 +51,13 @@ from .electricity_price import (
     price_cache_transition,
 )
 from .holiday import async_update_holiday
-from .ohmigo import adaptive_output_ready, async_push_ohmigo, ohmigo_setpoint, output_destinations, output_receipts
+from .ohmigo import (
+    adaptive_output_ready,
+    async_push_ohmigo,
+    ohmigo_setpoint,
+    output_destinations,
+    output_receipts,
+)
 from .pump_log import log_event, log_mode_change
 from .savings import (
     DEFAULT_KWH_PER_C_HOUR,
@@ -274,12 +280,15 @@ class PumpSteerSensor(RestoreEntity):
             attrs["adaptive_learning"] = {
                 "pi_hours": len(pi_hours),
                 "pi_change_c_per_hour": (
-                    round(median(hour.change for hour in pi_hours), 3) if pi_hours else None
+                    round(median(hour.change for hour in pi_hours), 3)
+                    if pi_hours
+                    else None
                 ),
                 "recoveries": len(recoveries),
                 "recovery_shortfall_pct": (
                     round(100 * median(value for _, value in recoveries))
-                    if recoveries else None
+                    if recoveries
+                    else None
                 ),
             }
         return attrs
@@ -350,7 +359,9 @@ class PumpSteerSensor(RestoreEntity):
                         else {}
                     ),
                     **({"extra_temperature_zones": zones} if zones else {}),
-                    _RESTORE_LAST_CONTROL_T: last_control.isoformat() if last_control else None,
+                    _RESTORE_LAST_CONTROL_T: last_control.isoformat()
+                    if last_control
+                    else None,
                     "thermal_model": thermal,
                     _RESTORE_WAS_BRAKING: self.was_braking,
                     _RESTORE_BRAKE_RAMP: self.brake_ramp,
@@ -372,9 +383,10 @@ class PumpSteerSensor(RestoreEntity):
         )
 
     async def async_added_to_hass(self) -> None:
-        self._temperature_reported_after = dt_util.now()
+        now = dt_util.now()
+        self._temperature_reported_after = None if self.hass.is_running else now
         self._temperature_unloaded = False
-        self._zone_started_at = dt_util.now()
+        self._zone_started_at = now
         await super().async_added_to_hass()
 
         self._remove_update_listener = self._config_entry.add_update_listener(
@@ -395,7 +407,13 @@ class PumpSteerSensor(RestoreEntity):
                 self._attributes = {
                     key: value
                     for key, value in last.attributes.items()
-                    if key not in ("temperature_sources", "friendly_name", "heatpump_advice", "extra_temperature_zones")
+                    if key
+                    not in (
+                        "temperature_sources",
+                        "friendly_name",
+                        "heatpump_advice",
+                        "extra_temperature_zones",
+                    )
                     and not key.startswith(("experience_", "adaptive_"))
                 }
 
@@ -542,7 +560,8 @@ class PumpSteerSensor(RestoreEntity):
         self._adaptive_transport_ok = False
         destinations = output_destinations(self._options_snapshot)
         self._confirmed_output_destinations = {
-            path: target for path, target in self._confirmed_output_destinations.items()
+            path: target
+            for path, target in self._confirmed_output_destinations.items()
             if destinations.get(path) == target
         }
         self._recovery = RecoveryExperience()
@@ -583,12 +602,18 @@ class PumpSteerSensor(RestoreEntity):
     def _control_options(options):
         # Display, notifications and accounting do not change a heating decision.
         passive = {
-            SHOW_PANEL_OPTION, SAVINGS_KWH_OPTION, NOTIFICATION_LEVEL_OPTION,
-            NOTIFICATION_COOLDOWN_OPTION, "notify_service",
+            SHOW_PANEL_OPTION,
+            SAVINGS_KWH_OPTION,
+            NOTIFICATION_LEVEL_OPTION,
+            NOTIFICATION_COOLDOWN_OPTION,
+            "notify_service",
         }
         return {
-            key: value for key, value in options.items()
-            if key not in passive and key not in NAME_OPTIONS and not key.startswith("zone_")
+            key: value
+            for key, value in options.items()
+            if key not in passive
+            and key not in NAME_OPTIONS
+            and not key.startswith("zone_")
         }
 
     def _cfg(self) -> Dict[str, Any]:
@@ -1142,7 +1167,8 @@ class PumpSteerSensor(RestoreEntity):
         """Use the same selected, validated temperatures as this Base cycle."""
         cycle = self._temperature_cycle
         return cycle is not None and self._temperature_inputs_match(
-            cfg, {"indoor_temp_entity": cycle.indoor, "real_outdoor_entity": cycle.outdoor}
+            cfg,
+            {"indoor_temp_entity": cycle.indoor, "real_outdoor_entity": cycle.outdoor},
         )
 
     async def _temperature_interrupted(self, cfg) -> None:
@@ -1158,16 +1184,16 @@ class PumpSteerSensor(RestoreEntity):
         )
         self._attributes["temperature_input_status"] = "interrupted"
 
-    async def _push_validated_temperature(
-        self, fake_temp, cfg, expected
-    ) -> None:
+    async def _push_validated_temperature(self, fake_temp, cfg, expected) -> None:
         if not cfg.get("ohmigo_entity") and not cfg.get("modbus_service"):
             return
         interrupted = False
 
         def check():
             nonlocal interrupted
-            interrupted = interrupted or not self._temperature_inputs_match(cfg, expected)
+            interrupted = interrupted or not self._temperature_inputs_match(
+                cfg, expected
+            )
             return not interrupted
 
         if check():
@@ -1178,7 +1204,9 @@ class PumpSteerSensor(RestoreEntity):
                 self._ohmigo_last_push,
                 temperature_check=check,
                 temperature_sources=(
-                    self._temperature_cycle.guard_sources if self._temperature_cycle else None
+                    self._temperature_cycle.guard_sources
+                    if self._temperature_cycle
+                    else None
                 ),
             )
         if not check():
@@ -1510,11 +1538,15 @@ class PumpSteerSensor(RestoreEntity):
         else:
             fallback = None
         if fallback:
-            return base, {
-                **extra,
-                "adaptive_reason": "fallback",
-                "adaptive_fallback_reason": fallback,
-            }, None
+            return (
+                base,
+                {
+                    **extra,
+                    "adaptive_reason": "fallback",
+                    "adaptive_fallback_reason": fallback,
+                },
+                None,
+            )
         target, level = extra["target_temperature"], extra["aggressiveness"]
         margin = extra["indoor_temperature"] - target
         outdoor = extra["outdoor_temperature"]
@@ -1531,7 +1563,10 @@ class PumpSteerSensor(RestoreEntity):
         if self._pending_recovery is not None:
             pending, self._pending_recovery = self._pending_recovery, None
             self._recovery_snapshot = None
-            self._recovery.restore(json.loads(pending) if isinstance(pending, str) else pending, current.timestamp())
+            self._recovery.restore(
+                json.loads(pending) if isinstance(pending, str) else pending,
+                current.timestamp(),
+            )
         self._recovery.begin(current.timestamp(), context)
         self._experience.begin(current.timestamp(), context)
         water, aux, debt = self._adaptive_pump_inputs(cfg, current)
@@ -2724,7 +2759,11 @@ class PumpSteerSensor(RestoreEntity):
                 # This cycle still goes through Base validation and its single output path.
                 self._recovery.interrupt()
                 self._experience.start = None
-                extra = {**extra, "adaptive_reason": "fallback", "adaptive_fallback_reason": "error"}
+                extra = {
+                    **extra,
+                    "adaptive_reason": "fallback",
+                    "adaptive_fallback_reason": "error",
+                }
                 _LOGGER.debug("Adaptive decision unavailable", exc_info=True)
         else:
             self._recovery.interrupt()
@@ -2777,10 +2816,13 @@ class PumpSteerSensor(RestoreEntity):
 
         cfg = self._cfg()
         self._send_savings_sample(now, extra.get("price_offset_c", 0.0))
-        inputs = self._temperature_cycle or self._read_temperature_inputs(cfg, prefer_backup=False)
+        inputs = self._temperature_cycle or self._read_temperature_inputs(
+            cfg, prefer_backup=False
+        )
         before = (
             output_receipts(self._config_entry.entry_id, cfg, self._ohmigo_last_push)
-            if self._adaptive_inputs is not None else {}
+            if self._adaptive_inputs is not None
+            else {}
         )
         await self._push_validated_temperature(
             fake_temp,
@@ -2793,9 +2835,12 @@ class PumpSteerSensor(RestoreEntity):
 
         if self._adaptive_inputs is not None:
             try:
-                after = output_receipts(self._config_entry.entry_id, cfg, self._ohmigo_last_push)
+                after = output_receipts(
+                    self._config_entry.entry_id, cfg, self._ohmigo_last_push
+                )
                 written = {
-                    path for path, stamp in after.items()
+                    path
+                    for path, stamp in after.items()
                     if stamp is not None and stamp != before[path]
                 }
                 destinations = output_destinations(cfg)
@@ -2803,15 +2848,20 @@ class PumpSteerSensor(RestoreEntity):
                     # A timestamp retained for Base scheduling belongs to its old
                     # receiver until an actual dispatch advances it on this route.
                     self._confirmed_output_destinations = {
-                        path: target for path, target in destinations.items()
-                        if path in written or self._confirmed_output_destinations.get(path) == target
+                        path: target
+                        for path, target in destinations.items()
+                        if path in written
+                        or self._confirmed_output_destinations.get(path) == target
                     }
-                self._adaptive_transport_ok = self._confirmed_output_destinations == destinations and adaptive_output_ready(
-                    self.hass,
-                    self._config_entry,
-                    cfg,
-                    self._ohmigo_last_push,
-                    dt_util.now(),
+                self._adaptive_transport_ok = (
+                    self._confirmed_output_destinations == destinations
+                    and adaptive_output_ready(
+                        self.hass,
+                        self._config_entry,
+                        cfg,
+                        self._ohmigo_last_push,
+                        dt_util.now(),
+                    )
                 )
             except Exception:
                 self._adaptive_transport_ok = False

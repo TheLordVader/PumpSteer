@@ -45,6 +45,7 @@ def source_labels(hass, cfg, can_read=None):
         key: _text(cfg.get(NAME_KEYS[key])) or _ha_name(hass, entity)
         for key, entity in sensors.items()
     }
+
     # Reserve existing captions first: an alias can look exactly like a suffixed caption.
     def normalized(label):
         return " ".join(label.casefold().split())

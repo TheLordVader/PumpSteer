@@ -572,7 +572,9 @@ def test_decision_uses_current_price_slot_after_await(
     tick()
     assert sensor.extra_state_attributes["adaptive_reason"] == expected
     if expected == "fallback":
-        assert sensor.extra_state_attributes["adaptive_fallback_reason"] == "cycle_changed"
+        assert (
+            sensor.extra_state_attributes["adaptive_fallback_reason"] == "cycle_changed"
+        )
 
 
 def test_three_quiet_weighted_rooms_keep_regulating_without_creating_outcomes(pair):

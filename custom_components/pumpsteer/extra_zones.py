@@ -526,8 +526,17 @@ class ExtraZones:
                 if valid
                 else False
             )
-            if not continuous or not valid:
+            # A basic alarm needs fresh, ordered reports. Only trend
+            # estimation needs the denser report history above.
+            if not valid or (
+                zone["report"] is not None
+                and (
+                    now < zone["last"]
+                    or not timedelta(0) <= report - zone["report"] <= _MAX_AGE
+                )
+            ):
                 zone["since"] = None
+            if not continuous:
                 zone["heat_since"] = None
                 zone["samples"].clear()
             new_report = valid and report != zone["report"]

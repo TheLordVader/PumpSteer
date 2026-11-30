@@ -251,24 +251,30 @@ def test_source_change_aborts_even_when_weighted_temperature_stays_equal(
     assert sensor.extra_state_attributes["temperature_input_status"] == "interrupted"
 
 
-def test_configured_limits_on_reload_require_new_reports_even_after_grace(
-    control, monkeypatch
-):
+def test_reload_accepts_live_reports_within_configured_age(control, monkeypatch):
     from test_temperature_input_safety import _prepare_reload
 
     sensor, states, clock = control
-    sensor._config_entry.options.update(temperature_report_max_age_minutes=360)
+    sensor._config_entry.options.update(
+        temperature_report_max_age_minutes=90,
+        outdoor_temperature_report_max_age_minutes=90,
+    )
     _report(states, clock)
+    clock[0] += timedelta(minutes=80)
     _prepare_reload(sensor, monkeypatch)
     asyncio.run(sensor.async_added_to_hass())
-    assert sensor.hass.services.calls == []
-    clock[0] += timedelta(hours=1)
+    assert sensor.extra_state_attributes["mode"] == MODE_PI
+    assert len(sensor.hass.services.calls) == 2
+
+    clock[0] += timedelta(minutes=11)
     asyncio.run(sensor.async_update())
-    assert sensor.hass.services.calls == []
+    assert sensor.extra_state_attributes["mode"] == MODE_SAFE
+    assert len(sensor.hass.services.calls) == 2
+
     _report(states, clock)
     asyncio.run(sensor.async_update())
     assert sensor.extra_state_attributes["mode"] == MODE_PI
-    assert len(sensor.hass.services.calls) == 2
+    assert len(sensor.hass.services.calls) == 4
 
 
 def test_sparse_secondary_uses_base_validation_through_receiver(

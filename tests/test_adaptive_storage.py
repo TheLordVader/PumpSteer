@@ -1,14 +1,16 @@
 """The optional learner cannot prevent Base dispatch or ramp persistence."""
 
 import asyncio
-from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from homeassistant.helpers import restore_state
-from test_adaptive_base import pair  # noqa: F401
+import test_adaptive_base
 from test_safe_mode_output import setup_sensor  # noqa: F401
+
+
+pair = test_adaptive_base.pair
 
 
 def boot(sensor, monkeypatch, data):
@@ -82,7 +84,7 @@ def test_history_round_trip_is_bounded_and_deferred(pair, monkeypatch):
 
 
 def test_unreadable_ha_restore_does_not_block_first_base_output(pair, monkeypatch):
-    _, sensor, states, clock, _, _ = pair
+    _, sensor, _, _, _, _ = pair
     sensor.hass.is_running = True
     sensor._config_entry.add_update_listener = lambda f: lambda: None
     monkeypatch.setattr(sensor, "async_write_ha_state", Mock(), raising=False)
@@ -91,11 +93,6 @@ def test_unreadable_ha_restore_does_not_block_first_base_output(pair, monkeypatc
             sensor, method, AsyncMock(side_effect=OSError("read failed")), raising=False
         )
     asyncio.run(sensor.async_added_to_hass())
-    assert not sensor.hass.services.calls
-    clock[0] += timedelta(seconds=1)
-    for key in ("sensor.indoor", "sensor.outdoor"):
-        states[key].last_reported = clock[0]
-    asyncio.run(sensor.async_update())
     assert sensor.extra_state_attributes["status"] == "ok"
     assert any(domain == "number" for domain, _, _ in sensor.hass.services.calls)
 

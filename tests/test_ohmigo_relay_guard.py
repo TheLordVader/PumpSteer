@@ -527,7 +527,9 @@ def test_guard_gate_flap_while_number_is_in_flight_revokes_pending_receipt(
 
 
 @pytest.mark.parametrize("replacement", ["switch.replacement", ""])
-def test_old_guard_cannot_activate_previous_target_during_reload(guard_setup, replacement):
+def test_old_guard_cannot_activate_previous_target_during_reload(
+    guard_setup, replacement
+):
     hass, entry, manager = guard_setup
     entry.options["ohmigo_relay_entity"] = replacement
     assert _run(manager.async_check("reload_pending")) == "disarmed"

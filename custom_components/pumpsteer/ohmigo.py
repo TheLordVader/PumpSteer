@@ -52,7 +52,10 @@ def output_destinations(cfg):
     if cfg.get("ohmigo_entity"):
         destinations["ohmigo"] = (cfg["ohmigo_entity"], cfg.get(OHMIGO_RELAY_ENTITY))
     if cfg.get("modbus_service"):
-        destinations["gos"] = (cfg["modbus_service"], cfg.get("modbus_payload_template"))
+        destinations["gos"] = (
+            cfg["modbus_service"],
+            cfg.get("modbus_payload_template"),
+        )
     return destinations
 
 

@@ -401,7 +401,10 @@ class OhmigoRelayGuard:
 
     def _eligibility(self) -> str:
         # Options can change while HA is still unloading the previous guard.
-        if configured_relay_entity(self.entry) != self.relay_entity or not self._guard_armed():
+        if (
+            configured_relay_entity(self.entry) != self.relay_entity
+            or not self._guard_armed()
+        ):
             return _STATUS_DISARMED
         if not self._ohmigo_push_enabled():
             return _STATUS_INHIBITED

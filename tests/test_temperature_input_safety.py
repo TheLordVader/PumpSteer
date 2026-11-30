@@ -149,24 +149,34 @@ def _prepare_reload(sensor, monkeypatch):
     return subscriptions
 
 
-@pytest.mark.parametrize("report_age", [timedelta(0), timedelta(hours=3)])
-def test_reload_waits_for_live_unchanged_values_to_report(
-    control, monkeypatch, report_age
-):
+def test_reload_accepts_existing_live_change_only_values(control, monkeypatch):
     sensor, states, clock = control
     _report(states, clock)
     for key in ("sensor.indoor", "sensor.outdoor"):
-        states[key].last_reported = clock[0] - report_age
+        states[key].last_reported = clock[0] - timedelta(hours=3)
     subscriptions = _prepare_reload(sensor, monkeypatch)
     asyncio.run(sensor.async_added_to_hass())
     assert subscriptions == []  # HA is already running
-    assert sensor.state is None
-    assert sensor.hass.services.calls == []
-    clock[0] += timedelta(seconds=1)
-    _report(states, clock)
-    asyncio.run(sensor.async_update())
     assert sensor.extra_state_attributes["mode"] == MODE_PI
     assert len(sensor.hass.services.calls) == 2
+
+
+def test_reload_keeps_live_outdoor_passthrough_when_indoor_missing(
+    control, monkeypatch
+):
+    sensor, states, clock = control
+    _report(states, clock)
+    states["sensor.indoor"].state = "unavailable"
+    states["sensor.outdoor"].last_reported -= timedelta(hours=3)
+    _prepare_reload(sensor, monkeypatch)
+    asyncio.run(sensor.async_added_to_hass())
+    assert sensor.extra_state_attributes["mode"] == MODE_SAFE
+    assert {
+        domain: data["value"] for domain, _, data in sensor.hass.services.calls
+    } == {
+        "test_output": -3.3,
+        "number": -3.5,
+    }
 
 
 def test_reload_still_rejects_restored_values(control, monkeypatch):
@@ -187,7 +197,7 @@ def _silent_period():
     return timedelta(minutes=5)
 
 
-def test_silent_sensor_still_needs_a_post_start_report(control):
+def test_silent_sensor_can_resume_after_startup_grace(control):
     sensor, states, clock = control
     _report(states, clock)  # Last report before HA start, never repeated.
     event = SimpleNamespace(time_fired=clock[0])
@@ -199,12 +209,11 @@ def test_silent_sensor_still_needs_a_post_start_report(control):
     assert sensor.extra_state_attributes["mode"] != MODE_PI
     clock[0] += timedelta(seconds=1)
     asyncio.run(sensor.async_update())
-    assert sensor.extra_state_attributes["mode"] == MODE_SAFE
-    assert sensor.hass.services.calls == []
-    assert sensor._temperature_reported_after == event.time_fired
+    assert sensor.extra_state_attributes["mode"] == MODE_PI
+    assert len(sensor.hass.services.calls) == 2
 
 
-def test_silent_period_after_delayed_start_callback_stays_safe(control):
+def test_startup_grace_counts_from_event_even_if_callback_is_delayed(control):
     sensor, states, clock = control
     _report(states, clock)
     event = SimpleNamespace(time_fired=clock[0])
@@ -212,7 +221,7 @@ def test_silent_period_after_delayed_start_callback_stays_safe(control):
     asyncio.run(sensor._handle_ha_started(event))
     clock[0] = event.time_fired + _silent_period()
     asyncio.run(sensor.async_update())
-    assert sensor.hass.services.calls == []
+    assert len(sensor.hass.services.calls) == 2
 
 
 @pytest.mark.parametrize("value", ["unavailable", "unknown", "nan"])

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import isfinite
 
+from .settings import STARTUP_REPORT_GRACE_MINUTES
 from .utils import get_temperature, safe_float
 
 INDOOR_KEYS = ("indoor_temp_entity", "indoor_temp_entity_2", "indoor_temp_entity_3")
@@ -21,13 +22,17 @@ def uses_source_limits(cfg):
 
 def report_cutoff(cfg, now, started, *, outdoor):
     """Bound HA receipt age independently of the time of physical measurement."""
+    if started is not None and now - started >= timedelta(
+        minutes=STARTUP_REPORT_GRACE_MINUTES
+    ):
+        started = None
     default = 360
     if outdoor:
         shared = safe_float(cfg.get(INDOOR_AGE))
         default = min(120, shared) if shared is not None and shared > 0 else 120
     limit = safe_float(cfg.get(OUTDOOR_AGE if outdoor else INDOOR_AGE))
     if limit is None or limit <= 0:
-        if started is None:
+        if started is None and not uses_source_limits(cfg):
             return None
         limit = default
     try:
@@ -147,11 +152,16 @@ def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
         attrs = hass.states.get(entity).attributes
         weights = attrs.get("source_weights")
         sources = weights or attrs.get("source_temperatures_used") or {}
-        if not isinstance(sources, dict) or not all(isinstance(k, str) for k in sources):
+        if not isinstance(sources, dict) or not all(
+            isinstance(k, str) for k in sources
+        ):
             sources = {}
         if sources:
             composition = tuple(sorted(sources.items() if weights else sources))
-            components = (components, (entity, composition) if multiple else composition)
+            components = (
+                components,
+                (entity, composition) if multiple else composition,
+            )
             if weights or adaptive:
                 indoor_contributors.extend(sources)
         if adaptive:
