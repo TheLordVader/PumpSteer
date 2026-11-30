@@ -1,6 +1,6 @@
 # PumpSteer 3.0.0-beta.6 review
 
-This preview builds on [Johan's v2.3.0](https://github.com/JohanAlvedal/PumpSteer/releases/tag/v2.3.0). It includes the full integration, regression suite and development history from that release. The integration was verified against the deployed beta.6 build. The only difference in the integration directory is an anonymized Python comment. The public history also uses generic names in two test files.
+This preview builds on [Johan's v2.3.0](https://github.com/JohanAlvedal/PumpSteer/releases/tag/v2.3.0). It includes the full integration, regression suite and development history from that release. The integration was verified against the deployed beta.6 build. The public integration differs by one anonymized Python comment and a CI fix that imports the same temperature helper directly from its defining module. The public history also uses generic names in two test files.
 
 ## What changed since v2.3.0
 
@@ -29,4 +29,4 @@ Screenshots show simulated Home Assistant entities and temperatures. The Swedish
 | Sidebar with indoor weights, outdoor reserve and a monitored zone | [Swedish sidebar](panel-sv.png) |
 | Sidebar on a narrow screen | [English mobile sidebar](mobile-en.png) |
 
-[Changelog](../../CHANGELOG.md) · [Architecture](../../ARCHITECTURE.md) · [Installation](../../INSTALLATION.md) · [GPL-3.0 license](../../../LICENSE)
+[Changelog](../../CHANGELOG.md) · [Architecture](../../ARCHITECTURE.md) · [Installation](../../INSTALLATION.md) · [AGPL-3.0 license](../../../LICENSE)

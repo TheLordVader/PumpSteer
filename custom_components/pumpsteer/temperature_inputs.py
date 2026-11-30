@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 from math import isfinite
 
 from .utils import get_temperature, safe_float
-from .utils import temperature_from_state as temperature_from_state
 
 INDOOR_KEYS = ("indoor_temp_entity", "indoor_temp_entity_2", "indoor_temp_entity_3")
 INDOOR_AGE = "temperature_report_max_age_minutes"

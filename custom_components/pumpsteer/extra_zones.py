@@ -5,8 +5,7 @@ Ported from PumpSteer 81632a494063aa5b8e9fc05a6bf2cff69fcab99d (AGPL-3.0).
 
 from datetime import datetime, timedelta, timezone
 
-from .temperature_inputs import temperature_from_state
-from .utils import safe_float
+from .utils import safe_float, temperature_from_state
 
 _EVENTS = ("temperature", "forecast", "heat_shortage", "sensor_fault")
 _GAP = timedelta(minutes=35)
