@@ -86,6 +86,22 @@ def scenarios():
             for m in (0, 1, 5, 20, 60, 90, 100, 105, 110, 115, 120, 125, 180, 185)
         ],
     )
+    # Real forecast ingestion and ThermalOutlook use the hourly service response.
+    yield (
+        "weather_service",
+        price_day([(40, 44)]),
+        [
+            (m, {"hourly": temps, "room_offset": -0.5})
+            for m, temps in (
+                (0, [-5] * 24),
+                (5, [-5] * 24),
+                (10, [5, 3, 0] + [-6] * 21),
+                (15, [-3, 4, 13] + [26] * 21),
+                (20, []),
+                (25, [-5] * 24),
+            )
+        ],
+    )
     yield (
         "summer_precool_holiday",
         price_day(),
@@ -256,6 +272,8 @@ async def simulate(source, stubs, profile, restores):
 async def replay(mod, ohmigo, entity_registry, profile, restores, name, prices, steps):
     clock = START
     mod.dt_util.now = lambda: clock
+    mod.dt_util.utcnow = lambda: clock.astimezone(UTC)
+    mod.dt_util.as_utc = lambda value: value.astimezone(UTC)
     all_rows = []
     states = {}
     calls = []
@@ -277,6 +295,8 @@ async def replay(mod, ohmigo, entity_registry, profile, restores, name, prices, 
         "adaptive_braking_enabled": False,
         "thermal_intelligence_enabled": False,
     }
+    if name == "weather_service":
+        options["weather_entity"] = "weather.synthetic"
     for i, weight in enumerate(profile["weights"], 1):
         options[f"indoor_temp_weight_{i}"] = weight
     entry = SimpleNamespace(
@@ -301,7 +321,30 @@ async def replay(mod, ohmigo, entity_registry, profile, restores, name, prices, 
 
     entity_registry.async_get = lambda hass: SimpleNamespace(async_get_entity_id=lookup)
 
-    async def receive(domain, service, data, blocking=False):
+    weather_requests = []
+
+    async def receive(domain, service, data, blocking=False, **kwargs):
+        if domain == "weather":
+            assert service == "get_forecasts" and data == {"type": "hourly"}
+            assert blocking and kwargs == {
+                "return_response": True,
+                "target": {"entity_id": "weather.synthetic"},
+            }
+            weather_requests.append(clock)
+            start = clock.replace(minute=0, second=0)
+            return {
+                "weather.synthetic": {
+                    "forecast": [
+                        {
+                            "datetime": (start + timedelta(hours=i)).isoformat(),
+                            "temperature": t,
+                            "wind_speed": 2.0,
+                        }
+                        for i, t in enumerate(inputs["hourly"])
+                    ]
+                }
+            }
+
         assert (domain, service) in {
             ("number", "set_value"),
             ("synthetic", "receive"),
@@ -341,7 +384,8 @@ async def replay(mod, ohmigo, entity_registry, profile, restores, name, prices, 
         s.async_get_last_extra_data = last_extra
         s.async_get_last_state = last_state
         s.async_write_ha_state = lambda: None
-        s._forecast_temps = forecast
+        if "weather_entity" not in options:
+            s._forecast_temps = forecast
         await s.async_added_to_hass()
         return s
 
@@ -360,6 +404,7 @@ async def replay(mod, ohmigo, entity_registry, profile, restores, name, prices, 
     for minute, inputs in steps:
         clock = inputs.get("time", START + timedelta(minutes=minute))
         calls.clear()
+        weather_requests.clear()
         if any(inputs.get(k) for k in ("restart", "live_reload", "ready_start")):
             # Candidate and reference receive the exact same serialized, synthetic
             # 81632a4 HA state and extra_restore_state_data on every restart.
@@ -412,6 +457,11 @@ async def replay(mod, ohmigo, entity_registry, profile, restores, name, prices, 
                 1,
                 {
                     "today": [] if inputs.get("no_prices") else day,
+                    **(
+                        {"raw_today": stamped_prices(START.replace(hour=0), day)}
+                        if "hourly" in inputs
+                        else {}
+                    ),
                     "tomorrow": inputs.get("tomorrow", []),
                     "unit_of_measurement": "SEK/kWh",
                 },
@@ -439,6 +489,12 @@ async def replay(mod, ohmigo, entity_registry, profile, restores, name, prices, 
             ):
                 put("switch." + key, "on" if on else "off")
             await sensor.async_update()
+        if "hourly" in inputs:
+            assert weather_requests == [
+                clock,
+                clock,
+            ]  # short horizon and 24-hour outlook
+            assert sensor._forecast_available_last is bool(inputs["hourly"])
         attrs = sensor.extra_state_attributes
         all_rows.append(
             {
@@ -463,6 +519,21 @@ def verify_reference(rows):
     assert ALL_MODES == {r["mode"] for r in rows if r["mode"]}, "Missing reference mode"
     assert [r["scenario"] for r in rows if r["status"] == "error"] == ["fault"]
     index = {(r["scenario"], r["minute"]): r for r in rows}
+    for minute, mode in (
+        (0, "preheating"),
+        (5, "preheating"),
+        (10, "preheating"),
+        (15, "precool"),
+        (20, "normal"),
+        (25, "preheating"),
+    ):
+        row = index["weather_service", minute]
+        assert row["mode"] == mode and row["status"] == "ok"
+        assert [c[1] for c in row["calls"]] == ["synthetic", "number"]
+    assert [c[3]["value"] for c in index["weather_service", 5]["calls"]] == [
+        -0.99,
+        -1.0,
+    ]
     full = index["price_cycle", 35]
     assert full["brake"] == 1 and full["mode"] == "braking"
     assert [(c[1], c[3]["value"]) for c in full["calls"]] == [
