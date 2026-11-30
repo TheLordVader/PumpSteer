@@ -57,6 +57,7 @@ def pair(request, monkeypatch):
 
 def test_all_phases_outcomes_and_switch_off(pair):
     base, s, _states, _clock, cats, tick = pair
+    assert "adaptive_learning" not in s.extra_state_attributes
     tick()
     for _ in range(10):
         a, b = tick()
@@ -79,12 +80,19 @@ def test_all_phases_outcomes_and_switch_off(pair):
     assert len(s._recovery.history) == 1
     learned = s._recovery.history[0][1]
     assert learned > 0
+    assert s.extra_state_attributes["adaptive_learning"] == {
+        "pi_hours": 0,
+        "pi_change_c_per_hour": None,
+        "recoveries": 1,
+        "recovery_shortfall_pct": round(100 * learned),
+    }
     assert s._recovery.fraction("braking", 0.2, False, False, 0, 1)[0] > 0.125 * 0.2
     cats[:] = ["expensive"] * 6
     tick(20)
     assert s.extra_state_attributes["adaptive_completed_recoveries"] == 1
     s._config_entry.options["adaptive_control_enabled"] = False
     a, b = tick(20)
+    assert "adaptive_learning" not in s.extra_state_attributes
     assert (
         a == b
         and base._brake_ramp == s._brake_ramp
@@ -103,6 +111,7 @@ def test_failure_stale_inputs_and_base_safe_mode(pair, monkeypatch):
     monkeypatch.setattr(s._recovery, "fraction", lambda *args: 1 / 0)
     a, b = tick()
     assert a == b and s.extra_state_attributes["adaptive_reason"] == "fallback"
+    assert s.extra_state_attributes["adaptive_fallback_reason"] == "error"
     a, b = tick("unavailable")
     assert a == b and s.extra_state_attributes["mode"] == "safe_mode"
     assert s._recovery.braking_since is None
@@ -562,6 +571,8 @@ def test_decision_uses_current_price_slot_after_await(
     monkeypatch.setattr(sensor, "_forecast_temps", delayed_forecast)
     tick()
     assert sensor.extra_state_attributes["adaptive_reason"] == expected
+    if expected == "fallback":
+        assert sensor.extra_state_attributes["adaptive_fallback_reason"] == "cycle_changed"
 
 
 def test_three_quiet_weighted_rooms_keep_regulating_without_creating_outcomes(pair):

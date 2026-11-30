@@ -2,96 +2,230 @@
   "config": {
     "step": {
       "user": {
-        "title": "PumpSteer configuration",
+        "title": "Connect PumpSteer",
+        "description": "Choose the sensors for your home. You can connect a heat pump output and add other sources later in Configure.",
         "data": {
-          "indoor_temp_entity": "Indoor temperature sensor",
-          "real_outdoor_entity": "Outdoor temperature sensor",
-          "electricity_price_entity": "Electricity price sensor"
+          "indoor_temp_entity": "Indoor sensor",
+          "real_outdoor_entity": "Outdoor sensor",
+          "electricity_price_entity": "Electricity price today"
+        },
+        "data_description": {
+          "electricity_price_entity": "Choose the sensor that shows today’s electricity prices. It may also include tomorrow’s prices."
         }
       }
     },
     "error": {
-      "required": "This field is required",
-      "entity_not_found": "Entity not found",
-      "entity_unavailable": "Entity unavailable"
+      "required": "Choose a value.",
+      "entity_not_found": "Home Assistant cannot find this entity.",
+      "entity_unavailable": "The entity is currently unavailable."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "PumpSteer options",
+        "title": "PumpSteer settings",
+        "menu_options": {
+          "temperatures": "Temperature sensors",
+          "prices": "Electricity prices and weather",
+          "pump": "Heat pump",
+          "zones": "Monitored rooms",
+          "outputs": "Output connections",
+          "preferences": "Panel and notifications"
+        }
+      },
+      "temperatures": {
+        "title": "Temperature sensors",
+        "menu_options": {
+          "sensors": "Indoor and outdoor sensors",
+          "weights": "Indoor sensor weights",
+          "report_age": "Report age limits"
+        }
+      },
+      "sensors": {
+        "title": "Indoor and outdoor sensors",
+        "description": "Add up to two more rooms to the indoor average. A backup outdoor sensor takes over when the main sensor has no valid reading.",
         "data": {
-          "indoor_temp_entity": "Indoor temperature sensor",
-          "real_outdoor_entity": "Outdoor temperature sensor",
-          "electricity_price_entity": "Electricity price sensor",
-          "price_tomorrow_entity": "Tomorrow electricity price sensor",
-          "pid_kp": "Temperature response strength (Kp)",
-          "pid_ki": "Long-term correction strength (Ki)",
-          "pid_kd": "Rapid-change damping (Kd)",
-          "pid_integral_clamp": "Long-term correction limit",
-          "pid_output_clamp": "Maximum temperature adjustment",
-          "notify_service": "Notification service (optional, e.g. notify.mobile_app_my_phone)",
-          "preheat_boost_enabled": "Enable preheat boost",
-          "ohmigo_entity": "Ohmigo setpoint entity (optional)",
-          "ohmigo_interval_minutes": "Ohmigo push interval",
-          "modbus_service": "Generic output service",
-          "modbus_payload_template": "Generic output payload template",
-          "modbus_interval_minutes": "Generic output push interval",
-          "ohmigo_relay_entity": "Ohmigo Active/Bypass relay (optional)",
-          "notification_level": "Price notification level",
-          "notification_cooldown_minutes": "Repeat notification cooldown",
-          "savings_kwh_per_c_hour": "Estimated savings: kWh per °C and hour",
-          "show_panel": "Show PumpSteer panel in the sidebar",
-          "adaptive_control_enabled": "Adapt Base price control"
+          "indoor_temp_entity": "Indoor sensor",
+          "real_outdoor_entity": "Outdoor sensor",
+          "indoor_temp_entity_2": "Second indoor sensor",
+          "indoor_temp_entity_3": "Third indoor sensor",
+          "outdoor_temp_entity_2": "Backup outdoor sensor"
+        }
+      },
+      "weights": {
+        "title": "Indoor sensor weights",
+        "description": "Empty weights count as 1. A sensor with weight 2 contributes twice as much as one with weight 1.\n\n{sources}",
+        "data": {
+          "indoor_temp_weight_1": "Weight for the first sensor",
+          "indoor_temp_weight_2": "Weight for the second sensor",
+          "indoor_temp_weight_3": "Weight for the third sensor"
+        }
+      },
+      "report_age": {
+        "title": "Report age limits",
+        "description": "Leave empty to use the built-in limits. Allow enough time for each sensor’s normal reporting interval, including reports with unchanged temperatures.",
+        "data": {
+          "temperature_report_max_age_minutes": "Indoor report age limit",
+          "outdoor_temperature_report_max_age_minutes": "Outdoor report age limit"
+        }
+      },
+      "prices": {
+        "title": "Electricity prices and weather",
+        "description": "Choose the sensor that shows today’s electricity prices. It may also include tomorrow’s prices.",
+        "data": {
+          "electricity_price_entity": "Electricity price today",
+          "price_tomorrow_entity": "Separate sensor for tomorrow",
+          "weather_entity": "Weather forecast"
         },
         "data_description": {
-          "pid_kp": "How strongly PumpSteer reacts to current temperature error. Typical range: 2.0 to 5.0.",
-          "pid_ki": "How much PumpSteer corrects long-term drift. Typical range: 0.01 to 0.05.",
-          "pid_kd": "How much PumpSteer reacts to fast temperature changes. Keep at 0.0 unless you tune it intentionally.",
-          "pid_integral_clamp": "Limits built-up long-term correction to reduce windup. Typical range: 5.0 to 10.0.",
-          "pid_output_clamp": "Caps how many degrees PumpSteer may adjust the setpoint.",
-          "notify_service": "Leave empty to use persistent notifications in the HA sidebar instead.",
-          "preheat_boost_enabled": "When enabled, PumpSteer heats extra before expensive periods to build up thermal mass.",
-          "ohmigo_entity": "PumpSteer will push the fake outdoor temperature to this number entity after each update. Leave empty to disable. Toggle without reconfiguring using the 'Ohmigo Push' switch.",
-          "ohmigo_interval_minutes": "Minimum time between pushes to Ohmigo. Default 5 minutes. Changes below 0.2 °C are treated as unchanged, but the current setpoint is resent when the interval is due to keep the Ohmigo watchdog alive.",
-          "modbus_service": "Home Assistant service to call, for example modbus.write_register, mqtt.publish or input_number.set_value.",
-          "modbus_payload_template": "YAML payload template for the service call. The template can use the fake_temp variable.",
-          "modbus_interval_minutes": "Minimum time between Generic Output System service calls.",
-          "ohmigo_relay_entity": "Optional switch entity for the Ohmigo Active/Bypass relay. When configured, PumpSteer exposes a separate Relay Guard switch. The guard only recovers an explicit OFF state while Ohmigo Push is ON; unknown or unavailable states never cause a relay command.",
-          "notification_level": "Choose all price alerts, braking only, or none. The existing Notifications switch remains the master on/off control.",
-          "notification_cooldown_minutes": "Minimum time between repeated alerts of the same type. Choose 0 for no limit; 60 minutes is recommended. Braking and preheating have independent timers.",
-          "savings_kwh_per_c_hour": "Assumed electricity use per °C of signal offset per hour, used only for the Estimated Savings sensor. 0.07 is a rough default for a house losing ~200 W/K with COP ~3. Has no effect on control.",
-          "show_panel": "Adds a PumpSteer page to the Home Assistant sidebar. Display only; turning it off removes the page.",
-          "adaptive_control_enabled": "Experimental. Learns from completed recoveries. May reduce extra preheat and ease braking below target. Switch off to return to ordinary Base."
+          "price_tomorrow_entity": "Choose a second sensor only if tomorrow’s prices come from a different entity.",
+          "weather_entity": "Connect the weather entity used for forecast-based preheating and precooling."
+        }
+      },
+      "pump": {
+        "title": "Heat pump",
+        "menu_options": {
+          "observations": "Heat pump signals",
+          "calibration": "Heat balance calibration",
+          "adaptation": "Adaptive price control"
+        }
+      },
+      "observations": {
+        "title": "Heat pump signals",
+        "description": "Choose the signals your pump reports. Available observations appear in PumpSteer. A balance sensor also makes calibration available.",
+        "data": {
+          "supply": "Supply temperature",
+          "calculated_supply": "Target supply temperature",
+          "return": "Return temperature",
+          "balance": "Internal heat balance",
+          "space_heating": "Space heating active",
+          "auxiliary": "Auxiliary heat active"
         },
-        "sections": {
-          "heatpump_observations": {
-            "name": "Heat pump observations (optional)",
-            "description": "Choose documented signals. Space heating must exclude DHW and defrost. For deficit advice enter two verified thresholds of the same sign in the source unit. Leave them empty for display only. Advice appears on the control temperature attributes.",
-            "data": {
-              "supply": "Supply temperature",
-              "calculated_supply": "Calculated supply temperature",
-              "return": "Return temperature",
-              "balance": "Internal heat balance (raw)",
-              "space_heating": "Exclusively space heating active",
-              "auxiliary": "Auxiliary heat active",
-              "deficit_start": "Start easing at",
-              "deficit_full": "Maximum easing at",
-              "balance_unit": "Balance unit"
-            }
-          }
+        "data_description": {
+          "space_heating": "Choose a signal active exclusively during space heating. It must exclude hot water and defrost."
+        }
+      },
+      "calibration": {
+        "title": "Heat balance calibration",
+        "description": "For heat deficit advice, enter the exact unit and two verified limits from your pump. Both limits must have the same sign. The second must be farther from zero. Clear all three fields for observation only or before replacing the balance sensor.",
+        "data": {
+          "balance_unit": "Unit reported by the balance sensor",
+          "deficit_start": "Start easing at",
+          "deficit_full": "Maximum easing at"
+        }
+      },
+      "adaptation": {
+        "title": "Adaptive price control",
+        "description": "Experimental. PumpSteer learns from completed recoveries and can reduce extra preheating or ease braking below target. Switch off and save to return to ordinary Base control.",
+        "data": {
+          "adaptive_control_enabled": "Enable adaptive price control"
+        }
+      },
+      "outputs": {
+        "title": "Output connections",
+        "menu_options": {
+          "ohmigo": "Ohmigo and Relay Guard",
+          "generic_output": "Generic output"
+        }
+      },
+      "ohmigo": {
+        "title": "Ohmigo and Relay Guard",
+        "description": "Select the number entity that receives the control temperature. Remove it to disconnect this output. The Ohmigo Push switch controls sending.",
+        "data": {
+          "ohmigo_entity": "Ohmigo setpoint",
+          "ohmigo_relay_entity": "Active/Bypass relay",
+          "ohmigo_interval_minutes": "Push interval"
+        },
+        "data_description": {
+          "ohmigo_relay_entity": "Selecting the physical Active/Bypass relay exposes its Relay Guard switch.",
+          "ohmigo_interval_minutes": "Default 5 minutes. The current setpoint is resent when due to keep the Ohmigo watchdog active."
+        }
+      },
+      "generic_output": {
+        "title": "Generic output",
+        "description": "Send the control temperature through a Home Assistant action. This output works independently of Ohmigo. Clear the action to disconnect it.",
+        "data": {
+          "modbus_service": "Home Assistant action",
+          "modbus_payload_template": "YAML data template",
+          "modbus_interval_minutes": "Send interval"
+        },
+        "data_description": {
+          "modbus_service": "For example, mqtt.publish or modbus.write_register.",
+          "modbus_payload_template": "Supply the action’s YAML data. The variable fake_temp contains the control temperature.",
+          "modbus_interval_minutes": "Default 5 minutes."
+        }
+      },
+      "preferences": {
+        "title": "Panel and notifications",
+        "menu_options": {
+          "panel": "Sidebar and savings estimate",
+          "notifications": "Notifications"
+        }
+      },
+      "panel": {
+        "title": "Sidebar and savings estimate",
+        "description": "Open the sidebar panel for daily controls. Adjust the estimate below to match your home’s electricity use.",
+        "data": {
+          "show_panel": "Show PumpSteer in the sidebar",
+          "savings_kwh_per_c_hour": "Estimated kWh per degree and hour"
+        },
+        "data_description": {
+          "savings_kwh_per_c_hour": "Only used to estimate the value of shifted heating. Leave empty for 0.07."
+        }
+      },
+      "notifications": {
+        "title": "Notifications",
+        "description": "The Notifications switch controls price alerts. Individual rooms have their own alert settings.",
+        "data": {
+          "notify_service": "Notification action",
+          "notification_level": "Price alerts",
+          "notification_cooldown_minutes": "Time between repeated price alerts",
+          "zone_notify_service": "Default action for room alerts"
+        },
+        "data_description": {
+          "notify_service": "For example, notify.mobile_app_phone. Leave empty for persistent notifications in Home Assistant.",
+          "zone_notify_service": "Used for rooms without their own notification action. Leave empty to keep their alerts in PumpSteer."
+        }
+      },
+      "zones": {
+        "title": "Monitored rooms",
+        "menu_options": {
+          "zone_1": "Room 1",
+          "zone_2": "Room 2",
+          "zone_3": "Room 3",
+          "zone_4": "Room 4",
+          "add_zone": "Add a room"
+        }
+      },
+      "zone": {
+        "title": "Room {slot}",
+        "description": "Monitor this room separately from the heating control. Clearing the sensor of an existing room removes its settings.",
+        "data": {
+          "entity": "Room temperature sensor",
+          "name": "Room name",
+          "profile": "Active temperature limit",
+          "threshold": "Maintenance temperature limit",
+          "comfort_threshold": "Comfort temperature limit",
+          "climate": "Room thermostat",
+          "enabled": "Enable room alerts",
+          "alarm_delay_minutes": "Alert delay",
+          "notify_service": "Notification action"
+        },
+        "data_description": {
+          "notify_service": "Leave empty to use the default action for room alerts."
         }
       }
     },
     "error": {
-      "required": "This field is required",
-      "entity_not_found": "Entity not found",
-      "entity_unavailable": "Entity unavailable",
-      "invalid_notification_setting": "Invalid notification setting",
-      "invalid_heatpump_observations": "Use distinct sensors. Set both thresholds with increasing magnitude and the exact unit. Clear calibration when replacing the balance source."
-    },
-    "abort": {
-      "adaptive_disabled": "Adaptation is off. Other changes could not be saved. Check the sensors."
+      "required": "Choose a value.",
+      "entity_not_found": "Home Assistant cannot find this entity.",
+      "entity_unavailable": "The entity is currently unavailable.",
+      "duplicate_sensor": "Select a different sensor for each input.",
+      "clear_calibration": "Clear the heat balance calibration before changing this sensor.",
+      "invalid_calibration": "Enter a balance sensor, its exact unit and two limits with the same sign and increasing magnitude, or clear all calibration fields.",
+      "check_control_sources": "Check the configured temperature and price sensors before enabling adaptation.",
+      "positive_number": "Enter a number greater than zero.",
+      "settings_changed": "These settings changed while this form was open. Review the updated values before saving."
     }
   },
   "entity": {
@@ -104,6 +238,29 @@
       },
       "control_temperature": {
         "name": "Control temperature"
+      }
+    }
+  },
+  "selector": {
+    "notification_level": {
+      "options": {
+        "all": "All price alerts",
+        "braking_only": "Braking only",
+        "off": "Off"
+      }
+    },
+    "notification_cooldown": {
+      "options": {
+        "0": "No repeat limit",
+        "30": "30 minutes",
+        "60": "60 minutes",
+        "120": "120 minutes"
+      }
+    },
+    "zone_profile": {
+      "options": {
+        "maintenance": "Maintenance heating",
+        "comfort": "Comfort heating"
       }
     }
   }

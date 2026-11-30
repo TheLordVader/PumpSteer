@@ -16,10 +16,9 @@ nav_order: 3
 
 ---
 
-PumpSteer has two layers of configuration:
+Open **PumpSteer** in the sidebar to see the active mode, room temperature and target. Open **Settings → Devices & Services → PumpSteer → Configure** to change the installation.
 
-- **HA interface** — sliders, switches, and options you set in Home Assistant. Number/switch changes are immediate; saved integration options are picked up by the integration, and changing the configured Relay Guard relay may trigger an integration reload.
-- **`settings.py`** — advanced constants that require editing the source file and a full HA restart
+The sidebar controls use the same number and switch entities as the device page. Changes to these helpers apply immediately. Changing the Relay Guard relay can trigger an integration reload.
 
 ---
 
@@ -33,8 +32,8 @@ These are set when you first add the integration. You can change them later via
 | **Indoor temperature sensor** | ✅ | The sensor PumpSteer uses for current indoor temperature. Must be a `sensor` with `device_class: temperature`. |
 | **Outdoor temperature sensor** | ✅ | The real outdoor temperature. PumpSteer manipulates this signal before sending it to the heat pump. |
 | **Electricity price sensor** | ✅ | Today's hourly or 15-minute prices (e.g. Nordpool). PumpSteer accepts a `today` or `raw_today` list with plain numeric entries or objects containing `value` / `price`. |
-| **Tomorrow price sensor** | ✅ | Tomorrow's prices for lookahead braking and preheat. Can be the same entity when it exposes `tomorrow` or `raw_tomorrow`. |
-| **Weather entity** | Optional | A `weather` entity used for forecast-based preheat and precool. Leave empty to disable forecast features. |
+
+If the price entity also supplies tomorrow’s prices, PumpSteer reads them from that entity. In the price and weather settings you can select a separate tomorrow source and a weather forecast for forecast-based preheat and precool.
 
 Each price list must cover its complete local calendar day at a consistent interval,
 including shorter or longer days at daylight saving time changes. Invalid entries
@@ -61,7 +60,14 @@ entries. This cannot prove whether a list of 48 values is genuinely made of
 These can be changed at any time without restarting HA. They take effect on the next
 polling cycle after saving.
 
-Go to **Settings → Devices & Services → PumpSteer → Configure** to access these options.
+Choose the task you want to change. Saving a task retains the rest of the installation.
+
+- **Temperature sensors** groups indoor inputs, relative weights, the backup outdoor sensor and report age. The panel shows which sensors contributed to the last calculation.
+- **Electricity prices and weather** selects the price source and optional forecast.
+- **Heat pump** groups optional telemetry, calibration and the switch for adaptive price control. The panel explains the current decision and shows the observed experience available to the controller.
+- **Monitored rooms** configures up to four extra zones for observation and alerts.
+- **Output connections** configures how the control signal reaches a receiver.
+- **Panel and notifications** controls sidebar visibility and alerts.
 
 | Field | Description | Default |
 |---|---|---|

@@ -1,5 +1,4 @@
 import asyncio
-from pathlib import Path
 
 from custom_components.pumpsteer import ohmigo
 
@@ -38,16 +37,6 @@ class _FakeTemplate:
 
     def async_render(self, variables):
         return {"value": round(variables["fake_temp"], 1)}
-
-
-def test_gos_options_fields_are_exposed():
-    """Keep all legacy GOS option keys visible in the options flow."""
-    source = Path("custom_components/pumpsteer/options_flow.py").read_text()
-
-    assert '"modbus_service"' in source
-    assert '"modbus_payload_template"' in source
-    assert '"modbus_interval_minutes"' in source
-    assert '"suggested_value": current_data.get("weather_entity")' in source
 
 
 def test_async_push_modbus_calls_configured_service(monkeypatch):

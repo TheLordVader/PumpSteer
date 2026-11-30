@@ -15,6 +15,25 @@ const HOLIDAY_TEMP = 17;
 
 const TEXT = {
   sv: {
+    historyFailed: "Kunde inte läsa historiken från Home Assistant.", statsFailed: "Kunde inte läsa besparingsstatistiken från Home Assistant.", retry: "Försök igen", loadFailed: "Kunde inte hämta PumpSteers entiteter.",
+    overview: "Översikt", historyTab: "Historik", navigation: "Panelvyer", installation: "Installation", entry: "Anläggning",
+    comfort: "Temperatur inne", activeTarget: "Aktuellt mål", above: "över målet", below: "under målet", atTarget: "Vid målet",
+    decision: "Styrning just nu", unavailable: "Uppgift saknas", unknownMode: "Driftläge okänt",
+    noPumpSignals: "Inga extra pumpsignaler visas. PumpSteer kan styra värmen med temperaturgivarna ändå.", adaptiveOn: "Adaptiv styrning på", adaptiveOff: "Adaptiv styrning av",
+    noDecision: "Väntar på ett aktuellt styrbeslut.", daily: "Värmestyrning", moreControls: "Fler reglage",
+    signal: "Signal till pumpen", outdoor: "Utomhus", sensors: "Temperaturkällor", sourceIntro: "Värdena kommer från Home Assistant. Urvalet gäller det senaste styrbeslutet.", model: "Inlärning",
+    primary: "Ordinarie", backup: "Reserv", used: "Används", standby: "Används inte", unconfirmed: "Urval okänt",
+    usedIndoor: "innegivare används", noSources: "Uppgifter om valda källor saknas.", weight: "Vikt", weightHelp: "Rumstemperaturen är ett viktat medelvärde av de innegivare som används. Om en givare faller bort fördelas vikten mellan de övriga.", piDrift: "Typisk temperaturändring under observerade PI-timmar",
+    pumpInputs: "Signaler från värmepumpen", thermalModel: "Husets avsvalning", confidence: "Modellens tillförlitlighet",
+    sessions: "Verifierade perioder", piHours: "Observerade timmar med vanlig PI-styrning", recoveries: "Avslutade återhämtningar",
+    recoveryShortfall: "Typiskt underskott under mål, andel av komfortmarginalen",
+    adaptive: "Adaptiv styrning", baseOnly: "Base-styrning", waitingEvidence: "Väntar på inlärningsunderlag",
+    thermalHelp: "Modellen lär sig hur snabbt huset svalnar när PumpSteer bromsar värmen.",
+    tech: "Tekniska uppgifter", baseSignal: "Ordinarie Base-signal", signalChange: "Adaptiv ändring",
+    recentDecision: "Senaste styrbeslut", noRanges: "Elpriset saknas för perioden.", commandError: "Home Assistant kunde inte utföra ändringen.",
+    telemetryLabels: { supply: "Framledning", calculated_supply: "Beräknad framledning", return: "Retur", balance: "Pumpbalans", auxiliary: "Tillsats", space_heating: "Rumsvärme" },
+    yes: "På", no: "Av", planTitle: "Elpris och värmeplan", thresholds: "Prisgränser", outlookStates: { preheat: "Förvärmning kan löna sig", precool: "Risk för övervärme", idle: "Ingen särskild åtgärd" },
+    historyPoint: "Välj tidpunkt i diagrammet", temperatureDiff: "Skillnad mot ute",
     title: "PumpSteer",
     toPump: "Till värmepumpen",
     realOut: "Verklig ute",
@@ -47,7 +66,7 @@ const TEXT = {
     collecting: "Samlar data – staplarna fylls på dag för dag. Besparing uppstår bara när PumpSteer bromsar eller förvärmer.",
     estimateNote: "Uppskattning, inte mätning. Justera kWh per °C och timme under integrationens alternativ.",
     settings: "Inställningar",
-    aggressiveness: "Aggressivitet",
+    aggressiveness: "Sparnivå",
     aggrNames: ["Av – bara komfort", "Mycket försiktig", "Försiktig", "Balanserad", "Sparsam", "Max besparing"],
     preheat: "Förvärmning vid billig el",
     preheatSub: "Värm extra inför dyra perioder",
@@ -94,7 +113,7 @@ const TEXT = {
       summer_threshold: () =>
         "När den riktiga utetemperaturen är på eller över gränsen går PumpSteer i sommarläge och skickar den riktiga utetemperaturen vidare oförändrad. Ingen bromsning eller förvärmning sker.",
     },
-    ramp: "Brake Ramp Time",
+    ramp: "Bromsens ramptid",
     rampSub: "Hur mjukt bromsen går in",
     status: "Status",
     updated: "Uppdaterad",
@@ -109,7 +128,7 @@ const TEXT = {
     lowestIndoor: "Lägsta inne",
     sIndoor: "Inne",
     sTarget: "Mål",
-    sFake: "Till pumpen",
+    sFake: "Pumpsignal",
     sOutdoor: "Ute",
     noHist: "Ingen historik hittades för perioden.",
     modes: {
@@ -119,6 +138,25 @@ const TEXT = {
     },
   },
   en: {
+    historyFailed: "Could not read history from Home Assistant.", statsFailed: "Could not read savings statistics from Home Assistant.", retry: "Retry", loadFailed: "Could not load the PumpSteer entities.",
+    overview: "Overview", historyTab: "History", navigation: "Panel views", installation: "Installation", entry: "Installation",
+    comfort: "Indoor temperature", activeTarget: "Active target", above: "above target", below: "below target", atTarget: "At target",
+    decision: "Current control", unavailable: "Unavailable", unknownMode: "Mode unknown",
+    noPumpSignals: "No extra heat pump signals are shown. PumpSteer can still control heating using the temperature sensors.", adaptiveOn: "Adaptive control on", adaptiveOff: "Adaptive control off",
+    noDecision: "Waiting for a current control decision.", daily: "Heating controls", moreControls: "More controls",
+    signal: "Signal to heat pump", outdoor: "Outdoor", sensors: "Temperature sources", sourceIntro: "Values come from Home Assistant. Source selection reflects the last control decision.", model: "Learning",
+    primary: "Primary", backup: "Backup", used: "In use", standby: "Not in use", unconfirmed: "Selection unknown",
+    usedIndoor: "indoor sensors in use", noSources: "No source selection details available.", weight: "Weight", weightHelp: "Indoor temperature is the weighted average of the sensors in use. If one drops out, the remaining sensors share its weight.", piDrift: "Typical room temperature change during observed PI hours",
+    pumpInputs: "Heat pump signals", thermalModel: "House cooling", confidence: "Model confidence",
+    sessions: "Validated periods", piHours: "Observed hours under ordinary PI control", recoveries: "Completed recoveries",
+    recoveryShortfall: "Typical shortfall below target, as a share of the comfort margin",
+    adaptive: "Adaptive control", baseOnly: "Base control", waitingEvidence: "Waiting for learning data",
+    thermalHelp: "The model learns how quickly the house cools while PumpSteer brakes heating.",
+    tech: "Technical details", baseSignal: "Ordinary Base signal", signalChange: "Adaptive change",
+    recentDecision: "Last control decision", noRanges: "No prices for this period.", commandError: "Home Assistant could not apply the change.",
+    telemetryLabels: { supply: "Supply", calculated_supply: "Calculated supply", return: "Return", balance: "Pump balance", auxiliary: "Auxiliary heat", space_heating: "Space heating" },
+    yes: "On", no: "Off", planTitle: "Electricity price and heating plan", thresholds: "Price thresholds", outlookStates: { preheat: "Preheating may help", precool: "Overheating risk", idle: "No action indicated" },
+    historyPoint: "Select a point in the chart", temperatureDiff: "Difference from outdoor",
     title: "PumpSteer",
     toPump: "Sent to heat pump",
     realOut: "Real outdoor",
@@ -151,7 +189,7 @@ const TEXT = {
     collecting: "Collecting data – bars fill in day by day. Savings only accrue while PumpSteer brakes or preheats.",
     estimateNote: "An estimate, not a measurement. Tune kWh per °C and hour in the integration options.",
     settings: "Settings",
-    aggressiveness: "Aggressiveness",
+    aggressiveness: "Saving level",
     aggrNames: ["Off – comfort only", "Very gentle", "Gentle", "Balanced", "Saving", "Max saving"],
     preheat: "Preheat on cheap power",
     preheatSub: "Heat extra before expensive periods",
@@ -213,7 +251,7 @@ const TEXT = {
     lowestIndoor: "Lowest indoor",
     sIndoor: "Indoor",
     sTarget: "Target",
-    sFake: "Sent to pump",
+    sFake: "Pump signal",
     sOutdoor: "Outdoor",
     noHist: "No history found for this period.",
     modes: {
@@ -253,14 +291,24 @@ class PumpSteerPanel extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._entries = null;
+    this._entityRequest = null;
+    this._entityError = false;
+    this._refreshEntities = () => this._loadEntities();
+    this._connection = null;
     this._entryIndex = 0;
+    this._view = "overview";
+    this._expanded = new Set();
+    this._actionError = "";
     this._range = 30;
     this._stats = null;
     this._statsKey = null;
     this._statsLoading = false;
+    this._statsFailed = false;
+    this._histFailed = false;
     this._lastSig = null;
     this._raf = null;
     this._histHours = 24;
+    this._chartIndex = 0;
     this._helpOpen = new Set();
     this._confirm = null;
     this._onKey = (ev) => {
@@ -272,17 +320,41 @@ class PumpSteerPanel extends HTMLElement {
     this._hist = null;
     this._histKey = null;
     this._histLoading = false;
+    this.shadowRoot.addEventListener("toggle", (ev) => {
+      const key = ev.target.dataset?.section;
+      if (!key || !ev.target.isConnected) return;
+      if (ev.target.open) this._expanded.add(key);
+      else this._expanded.delete(key);
+    }, true);
     this.shadowRoot.addEventListener("click", (ev) => this._onClick(ev));
     this.shadowRoot.addEventListener("pointermove", (ev) => this._onHover(ev));
+    this.shadowRoot.addEventListener("pointerdown", (ev) => this._onHover(ev));
+    this.shadowRoot.addEventListener("focusin", (ev) => {
+      if (ev.target.dataset?.focus === "history-chart") this._readHistory(this._chartIndex);
+    });
+    this.shadowRoot.addEventListener("focusout", (ev) => {
+      if (ev.target.dataset?.focus === "history-chart") this._hideReadout();
+    });
+    this.shadowRoot.addEventListener("keydown", (ev) => {
+      if (ev.target.dataset?.focus !== "history-chart" || !this._hist?.rows.length) return;
+      const last = this._hist.rows.length - 1;
+      const keys = {ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, Home: -last, End: last};
+      if (!Object.hasOwn(keys, ev.key)) return;
+      ev.preventDefault();
+      this._readHistory(Math.max(0, Math.min(last, this._chartIndex + keys[ev.key])));
+    });
     this.shadowRoot.addEventListener("input", (ev) => this._onInput(ev));
     this.shadowRoot.addEventListener("change", (ev) => this._onInput(ev));
     this.addEventListener("pointerleave", () => this._onHover(null));
   }
 
   set hass(hass) {
-    const first = !this._hass;
+    const changed = !this._hass || hass.connection !== this._hass.connection;
     this._hass = hass;
-    if (first) this._loadEntities();
+    if (changed && this.isConnected) {
+      this._watchConnection(hass.connection);
+      this._loadEntities();
+    }
     this._scheduleRender();
   }
 
@@ -300,7 +372,18 @@ class PumpSteerPanel extends HTMLElement {
     this._panel = v;
   }
 
+  _watchConnection(connection) {
+    this._connection?.removeEventListener?.("ready", this._refreshEntities);
+    this._connection = connection;
+    connection?.addEventListener?.("ready", this._refreshEntities);
+  }
+
   connectedCallback() {
+    if (this._hass) {
+      this._watchConnection(this._hass.connection);
+      this._loadEntities();
+    }
+    window.addEventListener("focus", this._refreshEntities);
     window.addEventListener("keydown", this._onKey);
     this._statsTimer = setInterval(() => {
       this._statsKey = null;
@@ -310,6 +393,9 @@ class PumpSteerPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._watchConnection(null);
+    this._entityRequest = null;
+    window.removeEventListener("focus", this._refreshEntities);
     window.removeEventListener("keydown", this._onKey);
     clearInterval(this._statsTimer);
   }
@@ -324,15 +410,45 @@ class PumpSteerPanel extends HTMLElement {
   }
 
   async _loadEntities() {
+    if (!this._hass) return;
+    const connection = this._hass.connection;
+    if (this._entityRequest && this._entityRequest.connection === connection) return;
+    const request = {connection};
+    this._entityRequest = request;
     try {
-      this._entries = await this._hass.callWS({ type: "pumpsteer/entities" });
+      const entries = await this._hass.callWS({type: "pumpsteer/entities"});
+      if (this._entityRequest !== request) return;
+      const prev = this._entries?.[this._entryIndex];
+      const selected = prev?.entry_id;
+      const index = entries.findIndex((entry) => entry.entry_id === selected);
+      this._entries = entries;
+      this._entryIndex = Math.max(0, index);
+      const current = this._entries[this._entryIndex];
+      if (prev && (prev.entry_id !== current?.entry_id || prev.entities.control !== current?.entities.control || prev.entities.savings !== current?.entities.savings)) {
+        this._stats = null;
+        this._statsKey = null;
+        this._hist = null;
+        this._histKey = null;
+        this._expanded.clear();
+        this._helpOpen.clear();
+      }
+      if (this._confirm && (prev?.entry_id !== current?.entry_id || ["holiday", "holiday_start", "holiday_end"].some((key) => prev.entities[key] !== current?.entities[key]))) {
+        this._confirm = null;
+      }
+      this._entityError = false;
     } catch (err) {
+      if (this._entityRequest !== request) return;
       console.error("PumpSteer: could not load entities", err);
-      this._entries = [];
+      this._entityError = true;
+    } finally {
+      if (this._entityRequest === request) {
+        this._entityRequest = null;
+        this._lastSig = null;
+        this._scheduleRender();
+      }
     }
-    this._lastSig = null;
-    this._scheduleRender();
   }
+
 
   get _ids() {
     return this._entries?.[this._entryIndex]?.entities || {};
@@ -354,7 +470,10 @@ class PumpSteerPanel extends HTMLElement {
   _signature() {
     // Re-render only when one of our entities changed (hass updates are frequent).
     const parts = Object.values(this._ids).map((id) => this._hass.states[id]?.last_updated || "");
-    return [parts.join("|"), this._range, this._entryIndex, this._statsKey, this._narrow, !!this._stats, this._histHours, this._histKey, [...this._helpOpen].join(","), this._confirm ? this._confirm.key : ""].join("#");
+    const sources = this._entries?.[this._entryIndex]?.sources;
+    const inputIds = [...(sources?.indoor || []).map((r) => r.entity_id), ...Object.values(sources?.outdoor || {}), ...Object.values(sources?.telemetry || {})];
+    for (const id of inputIds) parts.push(this._hass.states[id]?.last_updated || "");
+    return [this._view, this._lang, this._hass.language, this._actionError, this._hass.user?.is_admin, parts.join("|"), this._range, this._entryIndex, this._statsKey, this._narrow, !!this._stats, this._histHours, this._histKey, [...this._helpOpen].join(","), this._confirm ? this._confirm.key : ""].join("#");
   }
 
   async _loadStats() {
@@ -380,18 +499,24 @@ class PumpSteerPanel extends HTMLElement {
         period,
         types: ["change"],
       });
+      if (key !== `${this._ids.savings}:${this._range}`) return;
+      this._statsFailed = false;
       this._stats = (res?.[id] || []).map((r) => ({
         start: typeof r.start === "number" ? new Date(r.start) : new Date(r.start),
         change: num(r.change) ?? 0,
       }));
     } catch (err) {
       console.error("PumpSteer: statistics failed", err);
-      this._stats = [];
+      if (key === `${this._ids.savings}:${this._range}`) {
+        this._stats = [];
+        this._statsFailed = true;
+      }
+    } finally {
+      if (key === `${this._ids.savings}:${this._range}`) this._statsKey = key;
+      this._statsLoading = false;
+      this._lastSig = null;
+      this._scheduleRender();
     }
-    this._statsKey = key;
-    this._statsLoading = false;
-    this._lastSig = null;
-    this._scheduleRender();
   }
 
   _fmt(v, digits = 1) {
@@ -425,22 +550,32 @@ class PumpSteerPanel extends HTMLElement {
     const el = ev.composedPath().find((n) => n.dataset && n.dataset.action);
     if (!el) return;
     const a = el.dataset.action;
+    if (el.disabled) return;
+    this._actionError = "";
     const hass = this._hass;
     try {
-      if (a === "aggr") {
+      if (a === "retry") {
+        await this._loadEntities();
+      } else if (a === "view") {
+        this._view = el.dataset.value;
+        this._scheduleRender();
+      } else if (a === "aggr") {
+        if (num(this._state("aggressiveness")?.state) === null) return;
         await hass.callService("number", "set_value", { entity_id: this._ids.aggressiveness, value: Number(el.dataset.value) });
       } else if (a === "step") {
         const key = el.dataset.key;
         const st = this._state(key);
         const attrs = st?.attributes || {};
         const step = num(attrs.step) ?? 0.5;
-        const cur = num(st?.state) ?? 0;
+        const cur = num(st?.state);
+        if (cur === null) return;
         let next = cur + step * Number(el.dataset.dir);
         if (num(attrs.min) !== null) next = Math.max(attrs.min, next);
         if (num(attrs.max) !== null) next = Math.min(attrs.max, next);
         await hass.callService("number", "set_value", { entity_id: this._ids[key], value: Math.round(next * 100) / 100 });
       } else if (a === "toggle") {
         const key = el.dataset.key;
+        if (!["on", "off"].includes(this._state(key)?.state)) return;
         if (key === "holiday") {
           // Holiday mode changes comfort a lot: always ask first.
           const on = this._state(key)?.state !== "on";
@@ -464,8 +599,8 @@ class PumpSteerPanel extends HTMLElement {
       } else if (a === "confirm-no") {
         this._confirm = null;
         this._scheduleRender();
-      } else if (a === "range") {
-        this._range = Number(el.dataset.value);
+      } else if (a === "range" || a === "retry-stats") {
+        if (a === "range") this._range = Number(el.dataset.value);
         this._stats = null;
         this._statsKey = null;
         this._scheduleRender();
@@ -474,13 +609,17 @@ class PumpSteerPanel extends HTMLElement {
         if (this._helpOpen.has(k)) this._helpOpen.delete(k);
         else this._helpOpen.add(k);
         this._scheduleRender();
-      } else if (a === "hist") {
-        this._histHours = Number(el.dataset.value);
+      } else if (a === "hist" || a === "retry-history") {
+        if (a === "hist") this._histHours = Number(el.dataset.value);
+        this._chartIndex = 0;
         this._hist = null;
         this._histKey = null;
         this._scheduleRender();
       } else if (a === "entry") {
+        this._chartIndex = 0;
         this._entryIndex = Number(el.dataset.value);
+        this._helpOpen.clear();
+        this._expanded.clear();
         this._stats = null;
         this._statsKey = null;
         this._hist = null;
@@ -490,6 +629,8 @@ class PumpSteerPanel extends HTMLElement {
       }
     } catch (err) {
       console.error("PumpSteer: action failed", err);
+      this._actionError = this._t.commandError;
+      this._scheduleRender();
     }
   }
 
@@ -520,10 +661,28 @@ class PumpSteerPanel extends HTMLElement {
 
   _adaptiveExplanation(a) {
     const sv = this._t === TEXT.sv;
-    if (a.adaptive_reason === "fallback")
-      return sv ? " Base används eftersom aktuellt beslutsunderlag saknas." : " Base is in use because current decision data is unavailable.";
-    if (a.adaptive_reason === "base")
-      return sv ? " Anpassningen använder ordinarie Base-signal." : " Adaptation is using the ordinary Base signal.";
+    if (a.adaptive_reason === "fallback") {
+      const reasons = {
+        cycle_changed: ["Förutsättningarna för styrbeslutet ändrades.", "The inputs for this control cycle changed."],
+        output_unconfirmed: ["Utgången har ännu inte bekräftats.", "The output path has not yet been confirmed."],
+        temperatures_changed: ["Temperaturunderlaget har ändrats.", "The selected temperature inputs changed."],
+        error: ["Den adaptiva beräkningen kunde inte slutföras.", "The adaptive calculation could not finish."],
+      };
+      const reason = reasons[a.adaptive_fallback_reason]?.[sv ? 0 : 1];
+      return reason ? (sv ? " Base används. " : " Base is in use. ") + reason :
+        (sv ? " Base används eftersom aktuellt beslutsunderlag saknas." : " Base is in use because current decision data is unavailable.");
+    }
+    if (a.adaptive_reason === "base") {
+      const explanations = {
+        signal_limit: ["Signalens gräns lämnar inget utrymme för en ändring.", "The signal limit leaves no room for an adjustment."],
+        no_price_offset: ["Det finns inget pristillägg att mildra.", "There is no price adjustment to ease."],
+        below_target: ["Rummet ligger under målet och får hela förvärmningstillägget.", "The room is below target and keeps the full preheat boost."],
+        at_target: ["Temperaturen ligger vid eller över målet under bromsningen.", "The room is at or above target during braking."],
+        no_trigger: ["Villkoren för att ändra prispåverkan är inte uppfyllda.", "Conditions for adjusting the price response are not met."],
+      };
+      return (sv ? " Ordinarie Base-signal används." : " The ordinary Base signal is in use.")
+        + " " + (explanations[a.adaptive_base_reason]?.[sv ? 0 : 1] || "");
+    }
     const reasons = sv ? {
       cheaper: "en billigare halvtimme väntas före bromsen",
       aux: "tillsatsvärmen är aktiv under rumsvärme",
@@ -542,24 +701,24 @@ class PumpSteerPanel extends HTMLElement {
     const why = reasons[a.adaptive_reason];
     if (!why || !a.adaptive_delta_c) return "";
     const delta = this._fmt(Math.abs(a.adaptive_delta_c), 2);
-    const n = Number(a.adaptive_completed_recoveries) || 0;
-    return sv ? ` Signalen ligger ${delta} °C närmare PI eftersom ${why}. Avslutade återhämtningar i minnet: ${n}.`
-              : ` The signal is ${delta} °C closer to PI because ${why}. Completed recoveries in memory: ${n}.`;
+    return sv ? ` Signalen ligger ${delta} °C närmare PI eftersom ${why}.`
+              : ` The signal is ${delta} °C closer to PI because ${why}.`;
   }
 
   _explain(mode, a) {
     const t = this._t;
     const sv = t === TEXT.sv;
-    const unit = esc((a.current_price_unit || "").split("/")[0]);
+    const unit = esc(a.current_price_unit || "");
     const price = `${this._fmt(a.current_price, 2)} ${unit}`.trim();
     const off = this._fmt(Math.abs(num(a.price_offset_c) ?? 0), 1);
     const min = num(a.minutes_until_expensive);
-    const minTxt = min !== null ? `${Math.round(min)} min` : "";
+    const minTxt = min !== null ? `${Math.round(min)} min` : "–";
+    if (!Object.hasOwn(t.modes, mode)) return t.noDecision;
     switch (mode) {
       case "braking":
         return sv
-          ? `Elpriset (${price}) ligger över dagens P80 (${this._fmt(a.p80, 2)}). PumpSteer höjer signalen till värmepumpen med ${off}° så att den drar ner. Bromsen släpper om inne går under ${this._fmt(a.comfort_floor_c)}°.`
-          : `The price (${price}) is above today's P80 (${this._fmt(a.p80, 2)}). PumpSteer raises the signal to the heat pump by ${off}° so it backs off. The brake releases if indoor drops below ${this._fmt(a.comfort_floor_c)}°.`;
+          ? `Elpriset (${price}) ligger över dagens gräns för dyr el. PumpSteer höjer signalen till värmepumpen med ${off}° så att den drar ner. Bromsen släpper om inne går under ${this._fmt(a.comfort_floor_c)}°.`
+          : `The price (${price}) is above today's high-price threshold. PumpSteer raises the signal to the heat pump by ${off}° so it backs off. The brake releases if indoor drops below ${this._fmt(a.comfort_floor_c)}°.`;
       case "pre_braking":
         return sv
           ? `En dyr period börjar om ${minTxt}. Bromsen rampas in i förväg så att den är på plats när priset stiger.`
@@ -605,9 +764,9 @@ class PumpSteerPanel extends HTMLElement {
         if ((num(a.price_offset_c) ?? 0) > 0.05) {
           return sv ? `Bromsen rampas ut mjukt efter en dyr period.` : `The brake is ramping out softly after an expensive period.`;
         }
-        return sv
-          ? `Normal drift. PumpSteer håller inne nära målet (${this._fmt(a.target_temperature)}°). Priset är ${t[a.price_category] ? t[a.price_category].toLowerCase() : "normalt"} just nu.`
-          : `Normal operation. PumpSteer holds indoor near the target (${this._fmt(a.target_temperature)}°). Price is ${t[a.price_category] ? t[a.price_category].toLowerCase() : "normal"} right now.`;
+        const kind = ["cheap", "normal", "expensive"].includes(a.price_category) ? t[a.price_category].toLowerCase() : "";
+        return (sv ? "PumpSteer reglerar rumstemperaturen mot målet." : "PumpSteer is regulating room temperature towards the target.")
+          + (kind ? (sv ? ` Elpriset är ${kind}.` : ` The electricity price is ${kind}.`) : "");
       }
     }
   }
@@ -699,11 +858,11 @@ class PumpSteerPanel extends HTMLElement {
     const attrs = sav.attributes || {};
     const cur = esc(attrs.unit_of_measurement || "");
     const ranges = [7, 30, 365]
-      .map((r) => `<button class="seg-btn ${r === this._range ? "on" : ""}" data-action="range" data-value="${r}">${r === 7 ? t.d7 : r === 30 ? t.d30 : t.year}</button>`)
+      .map((r) => `<button class="seg-btn ${r === this._range ? "on" : ""}" aria-pressed="${r === this._range}" data-action="range" data-value="${r}">${r === 7 ? t.d7 : r === 30 ? t.d30 : t.year}</button>`)
       .join("");
     const tiles = (sum, perDay) => `
       <div class="tiles">
-        <div class="tile"><div class="cap">${t.savedIn}, ${t.rangeName[this._range]}</div><div class="big" style="color:${SAVE_COLOR}">${sum}</div></div>
+        <div class="tile"><div class="cap">${t.savedIn}, ${t.rangeName[this._range]}</div><div class="big" style="color:var(--primary-text-color)">${sum}</div></div>
         <div class="tile"><div class="cap">${t.perDay}</div><div class="big">${perDay}</div></div>
         <div class="tile"><div class="cap">${t.total}</div><div class="big">${this._moneyAuto(sav.state)}</div></div>
         <div class="tile"><div class="cap">${t.shifted}</div><div class="big">${this._fmt(attrs.reduced_kwh, num(attrs.reduced_kwh) < 10 ? 1 : 0)} kWh</div></div>
@@ -711,6 +870,8 @@ class PumpSteerPanel extends HTMLElement {
     let body;
     if (!this._stats) {
       body = `<div class="muted">${t.loading}</div>`;
+    } else if (this._statsFailed) {
+      body = `<div class="muted">${t.statsFailed} <button class="btn" data-action="retry-stats">${t.retry}</button></div>`;
     } else {
       const year = this._range === 365;
       const slots = this._savingsSlots();
@@ -755,7 +916,7 @@ class PumpSteerPanel extends HTMLElement {
       const cols = `grid-template-columns:repeat(${slots.length},minmax(0,1fr))`;
       const collecting = have.length < 2 ? `<div class="small muted collecting">${t.collecting}</div>` : "";
       body = `
-        ${tiles(this._moneyAuto(sum), this._moneyAuto(sum / days))}
+        ${tiles(have.length ? this._moneyAuto(sum) : "–", have.length ? this._moneyAuto(sum / days) : "–")}
         ${collecting}
         <div class="sv-chart">
           <div class="sv-axis-unit small muted">${cur}</div>
@@ -810,15 +971,22 @@ class PumpSteerPanel extends HTMLElement {
         const stride = Math.ceil(rows.length / maxRows);
         rows = rows.filter((r, i) => i % stride === 0 || i === rows.length - 1 || r.a.mode !== rows[i - 1]?.a.mode);
       }
-      this._hist = { t0, t1, rows };
+      if (key === `${this._ids.control}:${this._histHours}`) {
+        this._hist = { t0, t1, rows };
+        this._histFailed = false;
+      }
     } catch (err) {
       console.error("PumpSteer: history failed", err);
-      this._hist = { t0, t1, rows: [] };
+      if (key === `${this._ids.control}:${this._histHours}`) {
+        this._hist = { t0, t1, rows: [] };
+        this._histFailed = true;
+      }
+    } finally {
+      if (key === `${this._ids.control}:${this._histHours}`) this._histKey = key;
+      this._histLoading = false;
+      this._lastSig = null;
+      this._scheduleRender();
     }
-    this._histKey = key;
-    this._histLoading = false;
-    this._lastSig = null;
-    this._scheduleRender();
   }
 
   _ticks(t0, t1) {
@@ -886,12 +1054,14 @@ class PumpSteerPanel extends HTMLElement {
   _historySection() {
     const t = this._t;
     const hh = [24, 48]
-      .map((h) => `<button class="seg-btn ${h === this._histHours ? "on" : ""}" data-action="hist" data-value="${h}">${h} h</button>`)
+      .map((h) => `<button class="seg-btn ${h === this._histHours ? "on" : ""}" aria-pressed="${h === this._histHours}" data-action="hist" data-value="${h}">${h} h</button>`)
       .join("");
     const h = this._hist;
     let body;
     if (!h) {
       body = `<div class="muted">${t.loading}</div>`;
+    } else if (this._histFailed) {
+      body = `<div class="muted">${t.historyFailed} <button class="btn" data-action="retry-history">${t.retry}</button></div>`;
     } else if (!h.rows.length) {
       body = `<div class="muted">${t.noHist}</div>`;
     } else {
@@ -934,7 +1104,7 @@ class PumpSteerPanel extends HTMLElement {
           <div><span class="dot" style="background:${MODE_COLOR.preheating}"></span>${t.preheated} <b>${this._fmt(hours("preheated"), 1)} h</b></div>
           <div>${t.lowestIndoor} <b>${this._fmt(minIn)}°</b></div>
         </div>
-        <div class="hov">
+        <div class="hov" tabindex="0" role="slider" data-focus="history-chart" aria-label="${t.historyPoint}" aria-valuemin="0" aria-valuemax="${R.length - 1}" aria-valuenow="${Math.min(this._chartIndex, R.length - 1)}">
           ${chart.replace('<div class="legend compact">', `<div class="ticks">${ticks}</div><div class="legend compact">`)}
           <div class="cursor" hidden></div>
           <div class="readout" hidden></div>
@@ -954,11 +1124,8 @@ class PumpSteerPanel extends HTMLElement {
     const box = ev && ev.composedPath().find((n) => n.classList && n.classList.contains("hov"));
     const root = this.shadowRoot.querySelector(".hov");
     if (!root) return;
-    const cur = root.querySelector(".cursor");
-    const out = root.querySelector(".readout");
     if (!box || !this._hist?.rows.length) {
-      cur.hidden = true;
-      out.hidden = true;
+      if (this.shadowRoot.activeElement !== root) this._hideReadout();
       return;
     }
     const rect = root.getBoundingClientRect();
@@ -973,7 +1140,29 @@ class PumpSteerPanel extends HTMLElement {
       if (rows[mid].t <= tt) lo = mid;
       else hi = mid - 1;
     }
-    const r = rows[lo];
+    this._readHistory(lo, tt);
+  }
+
+  _hideReadout() {
+    const root = this.shadowRoot.querySelector(".hov");
+    if (root) {
+      root.querySelector(".cursor").hidden = true;
+      root.querySelector(".readout").hidden = true;
+    }
+  }
+
+  _readHistory(index, time) {
+    const root = this.shadowRoot.querySelector(".hov");
+    const hist = this._hist;
+    if (!root || !hist?.rows.length) return;
+    this._chartIndex = Math.min(index, hist.rows.length - 1);
+    const r = hist.rows[this._chartIndex];
+    const tt = time ?? r.t;
+    const f = Math.max(0, Math.min(1, (tt - hist.t0) / (hist.t1 - hist.t0)));
+    const rect = root.getBoundingClientRect();
+    const AXIS = 40;
+    const cur = root.querySelector(".cursor");
+    const out = root.querySelector(".readout");
     const t = this._t;
     const a = r.a;
     cur.hidden = false;
@@ -987,6 +1176,8 @@ class PumpSteerPanel extends HTMLElement {
       <div>${t.sIndoor} ${this._fmt(a.indoor_temperature)}° · ${t.sTarget} ${this._fmt(a.target_temperature)}°</div>
       <div>${t.sFake} ${this._fmt(r.s)}° · ${t.sOutdoor} ${this._fmt(a.outdoor_temperature)}°</div>
       <div>${t.priceNow} ${this._fmt(a.current_price, 2)}</div>`;
+    root.setAttribute("aria-valuenow", String(this._chartIndex));
+    root.setAttribute("aria-valuetext", out.textContent.trim());
   }
 
   _holidayDates() {
@@ -1008,8 +1199,15 @@ class PumpSteerPanel extends HTMLElement {
       this._confirm.useDates = el.value === "dates";
       this._confirm.error = "";
       this._refreshDialog();
+      this.shadowRoot.querySelector(".modal input[type=radio]:checked")?.focus();
     } else {
       this._confirm[field] = el.value;
+      if (field === "start") {
+        const button = this.shadowRoot.querySelector('.modal [data-action="confirm-yes"]');
+        if (button) button.textContent = new Date(el.value).getTime() > Date.now() ? this._t.holidaySave : this._t.holidayOnBtn;
+        const end = this.shadowRoot.querySelector('.modal [data-field="end"]');
+        if (end) end.min = el.value;
+      }
       if (this._confirm.error) {
         this._confirm.error = "";
         this.shadowRoot.querySelector(".modal .err")?.remove();
@@ -1041,6 +1239,12 @@ class PumpSteerPanel extends HTMLElement {
     if (!c) return;
     const hass = this._hass;
     const ids = this._ids;
+    if (this._state("holiday")?.state !== (c.on ? "off" : "on")) {
+      this._confirm = null;
+      this._actionError = this._t.commandError;
+      this._scheduleRender();
+      return;
+    }
     const setDt = (key, iso) => (ids[key] ? hass.callService("datetime", "set_value", { entity_id: ids[key], datetime: iso }) : null);
     const CLEARED = "1970-01-01T00:00:00+00:00"; // holiday.py treats 1970 as "no date"
 
@@ -1131,9 +1335,9 @@ class PumpSteerPanel extends HTMLElement {
       </dialog>`;
   }
 
-  _helpBtn(key) {
+  _helpBtn(key, label) {
     const open = this._helpOpen.has(key);
-    return `<button class="help-btn ${open ? "on" : ""}" data-action="help" data-key="${key}" aria-expanded="${open}" aria-label="${this._t.helpLabel}">?</button>`;
+    return `<button class="help-btn ${open ? "on" : ""}" data-action="help" data-key="${key}" aria-expanded="${open}" aria-label="${this._t.helpLabel} · ${label}">?</button>`;
   }
 
   _helpText(key, arg) {
@@ -1146,11 +1350,11 @@ class PumpSteerPanel extends HTMLElement {
     const t = this._t;
     const aggr = num(this._state("aggressiveness")?.state);
     const aggrBtns = [0, 1, 2, 3, 4, 5]
-      .map((n) => `<button class="seg-btn big-btn ${aggr === n ? "on accent" : ""}" data-action="aggr" data-value="${n}" aria-label="${t.aggressiveness} ${n}">${n}</button>`)
+      .map((n) => `<button class="seg-btn big-btn ${aggr === n ? "on accent" : ""}" data-action="aggr" data-value="${n}" ${aggr === null ? "disabled" : ""} aria-pressed="${aggr === n}" aria-label="${t.aggressiveness} ${n} · ${t.aggrNames[n]}">${n}</button>`)
       .join("");
     const label = (key, main, sub) => `
       <div class="lbl-wrap">
-        <div class="lbl-line"><span class="lbl-main">${main}</span>${this._helpBtn(key)}</div>
+        <div class="lbl-line"><span class="lbl-main">${main}</span>${this._helpBtn(key, main)}</div>
         ${sub ? `<div class="small muted">${sub}</div>` : ""}
       </div>`;
     const sw = (key, main, sub) => {
@@ -1159,138 +1363,224 @@ class PumpSteerPanel extends HTMLElement {
       const on = st.state === "on";
       return `<div class="set-item"><div class="set-row">
           ${label(key, main, sub)}
-          <button class="switch ${on ? "on" : ""}" role="switch" aria-checked="${on}" aria-label="${main}" data-action="toggle" data-key="${key}"><span></span></button>
+          <button class="switch ${on ? "on" : ""}" role="switch" ${["on", "off"].includes(st.state) ? "" : "disabled"} aria-checked="${on}" aria-label="${main}" data-action="toggle" data-key="${key}"><span></span></button>
         </div>${this._helpText(key)}</div>`;
     };
     const stepper = (key, main, sub, digits, unit = "") => {
       const st = this._state(key);
       if (!st) return "";
+      const value = num(st.state);
+      const min = num(st.attributes?.min);
+      const max = num(st.attributes?.max);
       return `<div class="set-item"><div class="set-row">
           ${label(key, main, sub)}
           <div class="stepper">
-            <button data-action="step" data-key="${key}" data-dir="-1" aria-label="${main} −">−</button>
+            <button data-action="step" data-key="${key}" data-dir="-1" ${value === null || (min !== null && value <= min) ? "disabled" : ""} aria-label="${main} −">−</button>
             <span>${this._fmt(st.state, digits)}${unit}</span>
-            <button data-action="step" data-key="${key}" data-dir="1" aria-label="${main} +">+</button>
+            <button data-action="step" data-key="${key}" data-dir="1" ${value === null || (max !== null && value >= max) ? "disabled" : ""} aria-label="${main} +">+</button>
           </div>
         </div>${this._helpText(key, num(st.state))}</div>`;
     };
+    const advanced = stepper("house_inertia", t.ramp, t.rampSub, 1) + stepper("summer_threshold", t.summer, t.summerSub, 1, "°");
     return `
-      <section class="card">
-        <h2>${t.settings}</h2>
+      <section class="card controls">
+        <h2>${this._icon("tune-variant")}${t.daily}</h2>
+        ${stepper("target_temperature", t.targetTemp, "", 1, "°")}
         ${this._state("aggressiveness") ? `
         <div class="set-block">
           <div class="row-head" style="margin-bottom:10px">
-            <div class="lbl-line"><span class="lbl-main">${t.aggressiveness}</span>${this._helpBtn("aggressiveness")}</div>
+            <div class="lbl-line"><span class="lbl-main">${t.aggressiveness}</span>${this._helpBtn("aggressiveness", t.aggressiveness)}</div>
             <span class="small muted">${aggr !== null ? t.aggrNames[aggr] || "" : ""}</span>
           </div>
           <div class="segs full">${aggrBtns}</div>
           ${this._helpText("aggressiveness", aggr ?? 0)}
         </div>` : ""}
-        ${stepper("target_temperature", t.targetTemp, t.indoor, 1, "°")}
         ${sw("preheat", t.preheat, t.preheatSub)}
         ${sw("holiday", t.holiday, this._holidayPeriodText() || t.holidaySub)}
-        ${stepper("house_inertia", t.ramp, t.rampSub, 1)}
-        ${stepper("summer_threshold", t.summer, t.summerSub, 1, "°")}
+        ${advanced ? this._details("more-controls", t.moreControls, "", advanced) : ""}
       </section>`;
+  }
+
+  _icon(name) {
+    return `<ha-icon icon="mdi:${name}" aria-hidden="true"></ha-icon>`;
+  }
+
+  _details(key, heading, preview, body, icon) {
+    return `<details class="disclosure" data-section="${key}" ${this._expanded.has(key) ? "open" : ""}>
+      <summary data-focus="${key}">${icon ? `<span class="section-icon">${this._icon(icon)}</span>` : ""}
+        <span class="summary-copy"><strong>${heading}</strong>${preview ? `<small>${preview}</small>` : ""}</span>
+        <span class="chevron" aria-hidden="true"></span>
+      </summary><div class="details-body">${body}</div></details>`;
+  }
+
+  _stat(label, value) {
+    return `<div class="stat-row"><span>${label}</span><b>${value}</b></div>`;
+  }
+
+  _temp(value) {
+    return num(value) === null ? "–" : `${this._fmt(value)}°`;
+  }
+
+  _hero(ctrl, a, mode) {
+    const t = this._t;
+    const indoor = num(a.indoor_temperature);
+    const target = num(a.target_temperature);
+    const difference = indoor === null || target === null ? null : Math.round((indoor - target) * 10) / 10;
+    const comparison = difference === null ? "" : difference === 0 ? t.atTarget :
+      `${this._fmt(Math.abs(difference))}° ${difference > 0 ? t.above : t.below}`;
+    const modeLabel = Object.hasOwn(t.modes, mode) ? t.modes[mode] : t.unknownMode;
+    const warning = ["safe_mode", "error"].includes(mode);
+    const hue = MODE_COLOR[mode] || "var(--secondary-text-color)";
+    const when = new Date(a.last_updated || NaN);
+    const stamp = Number.isFinite(when.getTime()) ? `<time class="updated" datetime="${esc(when.toISOString())}" title="${t.recentDecision} · ${esc(when.toLocaleString(this._lang))}">${t.updated} ${when.toDateString() === new Date().toDateString() ? this._time(when) : esc(when.toLocaleDateString(this._lang))}</time>` : "";
+    return `<section class="card hero${warning ? " warning" : ""}" aria-label="${t.comfort}">
+      <h2>${this._icon("home-thermometer-outline")}${t.comfort}</h2>
+      <div class="reading">
+        <div class="temperature">${indoor === null ? "–" : this._fmt(indoor)}${indoor === null ? "" : `<span>°C</span>`}</div>
+        <div class="target-reading"><small>${t.activeTarget}</small><strong>${this._temp(target)}</strong></div>
+      </div>
+      ${comparison ? `<div class="difference">${comparison}</div>` : ""}
+      <div class="decision">
+        <div class="decision-line"><h3>${t.decision}</h3><span class="mode" style="--mode-color:${hue}"><i></i>${modeLabel}</span>${stamp}</div>
+        <p>${this._explain(mode, a)}${this._adaptiveExplanation(a)}</p>
+      </div>
+      <dl class="hero-facts">
+        <div><dt>${t.outdoor}</dt><dd>${this._temp(a.outdoor_temperature)}</dd></div>
+        <div><dt>${t.signal}</dt><dd>${this._temp(num(a.fake_outdoor_temperature) ?? (mode !== "unknown" ? ctrl.state : null))}</dd></div>
+        <div><dt>${t.priceNow}</dt><dd>${this._fmt(a.current_price, 2)} <small>${esc(a.current_price_unit)}</small></dd></div>
+      </dl>
+    </section>`;
+  }
+
+  _sources(a, cfg) {
+    const t = this._t;
+    const coverage = a.temperature_sources || {};
+    const activeIndoor = Array.isArray(coverage.indoor_active) ? coverage.indoor_active : null;
+    const configured = cfg?.indoor || [];
+    const indoors = cfg ? configured : (activeIndoor || []).filter((id) => this._hass.states[id]).map((entity_id) => ({entity_id}));
+    const inUse = indoors.filter(({entity_id}) => activeIndoor?.includes(entity_id)).length;
+    const preview = activeIndoor && indoors.length ? `${inUse}/${indoors.length} ${t.usedIndoor}` : t.unconfirmed;
+    const stateOf = (id) => this._hass.states[id];
+    const sensor = (id, category, active) => {
+      const state = stateOf(id);
+      const name = state?.attributes?.friendly_name || id;
+      let val = state?.state;
+      const available = val != null && !["unknown", "unavailable", ""].includes(val);
+      if (!available) val = t.unavailable;
+      else if (val === "on" || val === "off") val = val === "on" ? t.yes : t.no;
+      else {
+        const number = Number(val);
+        const value = Number.isFinite(number) && val.trim?.() !== "" ? this._fmt(number) : val;
+        val = `${value} ${state?.attributes?.unit_of_measurement || ""}`.trim();
+      }
+      return `<div class="source"><div><strong>${esc(name)}</strong><small>${esc(category)}${active === undefined ? "" : ` · ${active === null ? t.unconfirmed : active ? t.used : t.standby}`}</small></div><b>${esc(val)}</b></div>`;
+    };
+    const sources = indoors.map(({entity_id, weight}) => sensor(entity_id,
+      indoors.length > 1 && num(weight) !== null ? `${t.indoor} · ${t.weight} ${Number(weight).toLocaleString(this._lang, {maximumSignificantDigits: 15})}` : t.indoor,
+      activeIndoor ? activeIndoor.includes(entity_id) : null));
+    const outdoor = cfg?.outdoor || (this._hass.states[coverage.outdoor_active] ? {primary: coverage.outdoor_active} : {});
+    for (const [role, id] of Object.entries(outdoor)) {
+      if (id) sources.push(sensor(id, `${t.outdoor} · ${role === "backup" ? t.backup : t.primary}`,
+        Object.hasOwn(coverage, "outdoor_active") ? coverage.outdoor_active === id : null));
+    }
+    const telemetry = Object.entries(cfg?.telemetry || {}).filter(([role, id]) => id && Object.hasOwn(t.telemetryLabels, role));
+    const pumpRows = telemetry.map(([role, id]) => sensor(id, t.telemetryLabels[role])).join("");
+    const body = (sources.length ? `<p class="small muted">${t.sourceIntro}</p>` + sources.join("") : `<p class="muted">${t.noSources}</p>`)
+      + (indoors.length > 1 ? `<p class="small muted">${t.weightHelp}</p>` : "")
+      + (pumpRows ? `<h3>${t.pumpInputs}</h3>${pumpRows}` : cfg ? `<p class="small muted">${t.noPumpSignals}</p>` : "");
+    return this._details("sources", t.sensors, preview, body, "access-point");
+  }
+
+  _learning(a, cfg) {
+    const t = this._t;
+    const learned = a.adaptive_learning;
+    const confidence = num(a.thermal_confidence_percent);
+    const enabled = cfg?.adaptive_enabled === true || !!a.adaptive_reason;
+    const adaptation = enabled ? `<h3>${t.adaptive}</h3>${learned ?
+      this._stat(t.piHours, this._fmt(learned.pi_hours, 0))
+      + (num(learned.pi_change_c_per_hour) === null ? "" : this._stat(t.piDrift, `${this._fmt(learned.pi_change_c_per_hour, 2)} °C/h`))
+      + this._stat(t.recoveries, this._fmt(learned.recoveries, 0))
+      + (num(learned.recovery_shortfall_pct) === null ? "" : this._stat(t.recoveryShortfall, `${this._fmt(learned.recovery_shortfall_pct, 0)} %`)) :
+      `<p class="muted">${t.waitingEvidence}</p>`}` : "";
+    const evidence = learned ? `${this._fmt(learned.pi_hours, 0)} ${t === TEXT.sv ? "PI-timmar" : "PI hours"} · ${this._fmt(learned.recoveries, 0)} ${t.recoveries.toLowerCase()}` :
+      (confidence !== null ? `${t.confidence} ${this._fmt(confidence, 0)} %` : t.waitingEvidence);
+    const preview = enabled ? `${t.adaptiveOn} · ${learned ? evidence : t.waitingEvidence}` : cfg ? t.adaptiveOff : evidence;
+    return this._details("learning", t.model, preview,
+      `${adaptation}<h3>${t.thermalModel}</h3><p class="small muted">${t.thermalHelp}</p>
+       ${this._stat(t.confidence, confidence !== null ? `${this._fmt(confidence, 0)} %` : "–")}
+       ${this._stat(t.sessions, this._fmt(a.thermal_validated_sessions, 0))}`, "chart-timeline-variant");
+  }
+
+  _technical(ctrl, a, mode) {
+    const t = this._t;
+    const time = Date.parse(a.last_updated);
+    const updated = Number.isFinite(time) ? new Date(time).toLocaleString(this._lang, {dateStyle: "short", timeStyle: "short"}) : "–";
+    const outdoor = num(a.outdoor_temperature);
+    const signal = num(a.fake_outdoor_temperature) ?? (mode === "unknown" ? null : num(ctrl.state));
+    const delta = (value) => `${value > 0 ? "+" : ""}${this._fmt(value, 2)} °C`;
+    const body = this._stat(t.recentDecision, esc(updated)) + this._stat(t.status, esc(a.status || "–"))
+      + (outdoor !== null && signal !== null ? this._stat(t.temperatureDiff, delta(signal - outdoor)) : "")
+      + (num(a.adaptive_base_signal_c) !== null ? this._stat(t.baseSignal, this._temp(a.adaptive_base_signal_c)) : "")
+      + (num(a.adaptive_delta_c) !== null ? this._stat(t.signalChange, delta(a.adaptive_delta_c)) : "")
+      + this._pumpReport(a.heatpump_advice);
+    return this._details("technical", t.tech, "", body, "pulse");
+  }
+
+  _plan(a) {
+    const t = this._t;
+    const outlook = this._state("outlook");
+    const priceCat = ["cheap", "normal", "expensive"].includes(a.price_category) ? t[a.price_category] : "";
+    const thresholds = num(a.p30) !== null && num(a.p80) !== null ? `P30 ${this._fmt(a.p30, 2)} · P80 ${this._fmt(a.p80, 2)}` : "";
+    const weather = outlook && !["unavailable", "unknown"].includes(outlook.state)
+      && [outlook.attributes?.night_min_temp, outlook.attributes?.day_max_temp].some((v) => num(v) !== null)
+      ? `<div class="weather"><span class="section-icon">${this._icon("weather-night")}</span><span><strong>${t.outlook}</strong>
+      <small>${t.nightMin} ${this._temp(outlook.attributes?.night_min_temp)} · ${esc(t.outlookStates[outlook.state] || outlook.state)}</small></span></div>` : "";
+    return `<section class="card plan"><div class="plan-head"><div><h2>${t.planTitle}</h2><span class="small muted">${t.next24}</span></div>${weather}</div>
+      ${this._priceChart(a, this._state("preheat")?.state === "on")}
+      ${thresholds ? `<div class="small muted plan-foot">${t.thresholds} · ${thresholds}${priceCat ? ` · ${t.now} ${priceCat.toLowerCase()}` : ""}</div>` : ""}
+    </section>`;
   }
 
   _render() {
     if (!this._hass) return;
     const t = this._t;
-    if (this._entries === null) {
-      this.shadowRoot.innerHTML = `${this._style()}<div class="page"><div class="muted">${t.loading}</div></div>`;
-      return;
-    }
     const ctrl = this._state("control");
-    if (!ctrl) {
-      this.shadowRoot.innerHTML = `${this._style()}<div class="page">${this._header(null)}<div class="card muted">${t.notFound}</div></div>`;
-      return;
+    if (this._view === "history" && ctrl) {
+      this._loadStats();
+      this._loadHistory();
     }
-    this._loadStats();
-    this._loadHistory();
     const sig = this._signature();
-    if (sig === this._lastSig) return;
-    if (this._confirm && this.shadowRoot.querySelector(".modal")) return; // keep the open dialog intact
+    if (sig === this._lastSig || (this._confirm && this.shadowRoot.querySelector(".modal"))) return;
     this._lastSig = sig;
-
-    const a = ctrl.attributes || {};
-    const mode = a.mode || "normal";
-    const color = MODE_COLOR[mode] || MODE_COLOR.normal;
-    const fake = num(ctrl.state);
-    const out = num(a.outdoor_temperature);
-    const indoor = num(a.indoor_temperature);
-    const target = num(a.target_temperature);
-    const outlook = this._state("outlook");
-    const preheatOn = this._state("preheat")?.state === "on";
-    const priceUnit = esc(a.current_price_unit || "");
-    const catTxt = t[a.price_category] || "";
-    const diff = (x, y) => (x !== null && y !== null ? `${x - y >= 0 ? "+" : "−"}${this._fmt(Math.abs(x - y))}°` : "");
-    const updated = a.last_updated ? this._time(a.last_updated) : "–";
-
-    const entryTabs =
-      (this._entries || []).length > 1
-        ? `<div class="segs">${this._entries.map((e, i) => `<button class="seg-btn ${i === this._entryIndex ? "on" : ""}" data-action="entry" data-value="${i}">${esc(e.title)}</button>`).join("")}</div>`
-        : "";
-
-    this.shadowRoot.innerHTML = `
-      ${this._style()}
-      <div class="page">
-        ${this._header({ mode, color })}
-        ${entryTabs}
-        <div class="tiles kpis">
-          <div class="card tile">
-            <div class="cap">${t.toPump}</div>
-            <div class="huge" style="color:${color}">${this._fmt(fake)}°</div>
-            <div class="small muted">${t.realOut} ${this._fmt(out)}° · ${diff(fake, out)}</div>
-          </div>
-          <div class="card tile">
-            <div class="cap">${t.indoor}</div>
-            <div class="huge">${this._fmt(indoor)}°</div>
-            <div class="small muted">${t.target} ${this._fmt(target)}° · ${diff(indoor, target)}</div>
-          </div>
-          <div class="card tile">
-            <div class="cap">${t.priceNow}</div>
-            <div class="huge">${this._fmt(a.current_price, 2)}<span class="unit"> ${priceUnit}</span></div>
-            <div class="small" style="color:${CAT_COLOR[a.price_category] || "var(--secondary-text-color)"}">${catTxt} · P30 ${this._fmt(a.p30, 2)} / P80 ${this._fmt(a.p80, 2)}</div>
-          </div>
-          ${outlook ? `
-          <div class="card tile">
-            <div class="cap">${t.outlook}</div>
-            <div class="huge">${this._fmt(outlook.attributes?.night_min_temp)}°</div>
-            <div class="small muted">${t.nightMin} · ${esc(outlook.state)}</div>
-          </div>` : ""}
-        </div>
-
-        <div class="layout">
-          <main>
-            <section class="card">
-              <h2>${t.next24}</h2>
-              ${this._priceChart(a, preheatOn)}
-            </section>
-            <section class="card why">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 8v5"></path><path d="M12 16h.01"></path></svg>
-              <div><h2>${t.why}</h2><p>${this._explain(mode, a)}${this._adaptiveExplanation(a)}</p>${a.adaptive_reason ? "" : this._pumpReport(a.heatpump_advice)}</div>
-            </section>
-            ${this._historySection()}
-            ${this._savingsSection()}
-          </main>
-          <aside>
-            ${this._settings()}
-            <section class="card">
-              <h2>${t.status}</h2>
-              <div class="stat-row"><span>${t.updated}</span><span>${updated}</span></div>
-              <div class="stat-row"><span>Status</span><span>${esc(a.status || "–")}</span></div>
-              <div class="stat-row"><span>${t.learning}</span><span>${this._fmt(a.thermal_confidence_percent, 0)} %</span></div>
-            </section>
-          </aside>
-        </div>
-      </div>`;
-
+    const active = this.shadowRoot.activeElement;
+    const returnToHoliday = !!this.shadowRoot.querySelector(".modal") && !this._confirm;
+    const focusKey = active && Array.from(active.attributes)
+      .filter(({name}) => ["data-action", "data-key", "data-value", "data-dir", "data-focus"].includes(name))
+      .map(({name, value}) => `[${name}="${CSS.escape(value)}"]`).join("");
+    let body;
+    if (!ctrl && this._entityError) body = "";
+    else if (!ctrl) body = `<section class="card muted" role="status">${this._entries === null ? t.loading : t.notFound}</section>`;
+    else if (this._view === "history") body = this._historySection() + this._savingsSection();
+    else {
+      const attrs = ctrl.attributes || {};
+      const offline = attrs.restored || (num(ctrl.state) === null && !["safe_mode", "error"].includes(attrs.mode));
+      const a = offline ? {} : attrs;
+      const mode = Object.hasOwn(t.modes, a.mode) ? a.mode : "unknown";
+      const cfg = this._entries[this._entryIndex]?.sources;
+      body = `<div class="overview-top">${this._hero(ctrl, a, mode)}${this._settings()}</div>
+        <section class="insights">${this._sources(a, cfg)}${this._learning(a, cfg)}</section>
+        ${this._plan(a)}<div class="technical">${this._technical(ctrl, a, mode)}</div>`;
+    }
+    this.shadowRoot.innerHTML = `${this._style()}<div class="page">${this._header()}
+      <main>${this._entityError ? `<div class="action-error" role="alert">${t.loadFailed} <button class="btn" data-action="retry">${t.retry}</button></div>` : ""}${this._actionError ? `<div role="alert" class="action-error">${esc(this._actionError)}</div>` : ""}${body}</main></div>`;
     if (this._confirm) {
       this._refreshDialog();
       this.shadowRoot.querySelector('.modal [data-action="confirm-no"]')?.focus();
+    } else if (returnToHoliday) {
+      this.shadowRoot.querySelector('[data-action="toggle"][data-key="holiday"]')?.focus({preventScroll:true});
+    } else if (focusKey) {
+      this.shadowRoot.querySelector(focusKey)?.focus({preventScroll:true});
     }
-
     const menu = this.shadowRoot.querySelector("ha-menu-button");
     if (menu) {
       menu.hass = this._hass;
@@ -1298,54 +1588,112 @@ class PumpSteerPanel extends HTMLElement {
     }
   }
 
-  _header(info) {
+  _header() {
     const t = this._t;
-    const pill = info
-      ? `<div class="pill" style="color:${info.color};border-color:${info.color}"><span class="dot" style="background:${info.color}"></span>${esc(t.modes[info.mode] || info.mode)}</div>`
-      : "";
-    return `
-      <header>
-        <div class="title">
-          ${this._narrow ? "<ha-menu-button></ha-menu-button>" : ""}
-          <h1>${t.title}</h1>
-        </div>
-        ${pill}
-      </header>`;
+    const entries = this._entries || [];
+    const entry = entries[this._entryIndex];
+    const entryTabs = entries.length > 1 ? `<div class="entry-tabs segs" role="group" aria-label="${t.entry}">${entries.map((e, i) =>
+      `<button class="seg-btn ${i === this._entryIndex ? "on" : ""}" aria-pressed="${i === this._entryIndex}" data-action="entry" data-value="${i}">${esc(e.title)}</button>`).join("")}</div>` : "";
+    const opts = this._hass.user?.is_admin ? `<a class="install" href="/config/integrations/integration/pumpsteer">${this._icon("cog-outline")}${t.installation}</a>` : "";
+    return `<header><div class="masthead"><div class="title">${this._narrow ? "<ha-menu-button></ha-menu-button>" : ""}
+      <span class="brand">${this._icon("heat-pump-outline")}</span><h1>${t.title}</h1>
+      ${entries.length === 1 && entry?.title && entry.title !== t.title ? `<span class="entry-name">${esc(entry.title)}</span>` : ""}</div>${opts}</div>
+      ${entryTabs}<nav aria-label="${t.navigation}">${[["overview", t.overview], ["history", t.historyTab]].map(([view, label]) =>
+        `<button class="nav-btn" data-action="view" data-value="${view}" aria-current="${this._view === view ? "page" : "false"}">${label}</button>`).join("")}</nav></header>`;
   }
 
   _style() {
     return `<style>
       :host {
-        display: block;
-        --ps-card: var(--card-background-color, #1c1f24);
-        --ps-track: var(--secondary-background-color, #2a2e35);
-        --ps-radius: var(--ha-card-border-radius, 14px);
-        background: var(--primary-background-color);
-        color: var(--primary-text-color);
-        min-height: 100vh;
-        font-family: var(--paper-font-body1_-_font-family, Roboto, system-ui, sans-serif);
+        display: block; min-height: 100%; color: var(--primary-text-color, #172a26);
+        background: var(--primary-background-color, #f4f6f5);
+        --ps-card: var(--ha-card-background, var(--card-background-color, #fff));
+        --ps-track: var(--secondary-background-color, #edf1ef);
+        --ps-border: var(--ha-card-border-color, var(--divider-color, #d4dad7));
+        --ps-radius: var(--ha-card-border-radius, 16px);
+        --ps-accent: var(--primary-color, #00796d);
+        --ps-soft: color-mix(in srgb, var(--ps-accent) 8%, var(--ps-card));
+        font: 400 15px/1.45 var(--ha-font-family-body, Roboto, system-ui, sans-serif);
+        font-variant-numeric: tabular-nums;
       }
       * { box-sizing: border-box; }
-      .page { max-width: 1360px; margin: 0 auto; padding: clamp(12px, 3vw, 32px); display: flex; flex-direction: column; gap: 16px; }
-      header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
-      .title { display: flex; align-items: center; gap: 8px; }
-      h1 { margin: 0; font-size: 24px; font-weight: 600; }
-      h2 { margin: 0 0 12px; font-size: 16px; font-weight: 600; }
-      .pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; border: 1px solid; font-weight: 600; font-size: 14px; }
-      .dot { width: 8px; height: 8px; border-radius: 50%; }
-      .card { background: var(--ps-card); border-radius: var(--ps-radius); padding: 18px; border: 1px solid var(--divider-color, transparent); box-shadow: var(--ha-card-box-shadow, none); }
-      .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
-      .kpis { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
-      .tile .cap, .cap { font-size: 12px; color: var(--secondary-text-color); text-transform: uppercase; letter-spacing: .05em; }
-      .huge { font-size: clamp(28px, 6vw, 36px); font-weight: 700; margin: 4px 0 2px; }
-      .big { font-size: 26px; font-weight: 700; margin-top: 4px; }
-      .unit { font-size: 15px; font-weight: 500; color: var(--secondary-text-color); }
-      .small { font-size: 13px; }
-      .muted { color: var(--secondary-text-color); }
-      .layout { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
-      main { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
-      aside { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
-      .chart { display: grid; gap: 1px; align-items: end; height: 200px; }
+      h1,h2,h3,p,dl,dd { margin: 0; }
+      button,a { -webkit-tap-highlight-color: transparent; }
+      button { font: inherit; color: inherit; cursor: pointer; }
+      button:disabled { opacity: .5; cursor: default; }
+      small,.small,.muted { font-size: 13px; }
+      small,.muted,.cap,dt { color: var(--secondary-text-color, #52645e); }
+      .page { max-width: 1180px; margin: 0 auto; padding: 0 clamp(14px, 3vw, 38px) 36px; }
+      header { margin-bottom: 20px; }
+      .masthead,.title,nav,.install,.decision-line,.plan-head,.weather { display:flex; align-items:center; }
+      .masthead { min-height: 78px; justify-content:space-between; gap: 12px; }
+      .title { gap:10px; min-width:0; flex-wrap:wrap; }
+      .brand,.section-icon { display:grid; place-items:center; flex:none; background:var(--ps-soft); color:var(--ps-accent); }
+      .brand { width:36px; height:36px; border-radius:10px; }
+      .section-icon { width:38px; height:38px; border-radius:50%; }
+      ha-icon { --mdc-icon-size: 20px; display:inline-flex; flex:none; }
+      h1 { font-size:23px; font-weight:650; letter-spacing:-.035em; }
+      .entry-name { color:var(--secondary-text-color); padding-left:10px; border-left:1px solid var(--ps-border); overflow-wrap:anywhere; }
+      .install { gap:7px; color:inherit; font-size:14px; text-decoration:none; padding:8px 10px; border-radius:9px; min-height:44px; }
+      .install:hover, .nav-btn:hover { background:var(--ps-soft); }
+      nav { gap:8px; border-bottom:1px solid var(--ps-border); }
+      .nav-btn { min-height:44px; border:0; border-bottom:3px solid transparent; background:transparent; padding:7px 15px; color:var(--secondary-text-color); font-weight:600; }
+      .nav-btn[aria-current=page] { border-color:var(--ps-accent); color:var(--primary-text-color); }
+      .entry-tabs { margin-bottom:8px; }
+      main { display:grid; gap:16px; min-width:0; }
+      .overview-top { display:grid; grid-template-columns:minmax(0,1.36fr) minmax(310px,1fr); gap:16px; align-items:start; }
+      .card,.insights,.technical { background:var(--ps-card); border:1px solid var(--ps-border); border-radius:var(--ps-radius); min-width:0; }
+      .card { padding:clamp(16px,2.2vw,26px); }
+      h2 { font-weight:620; font-size:19px; line-height:1.3; letter-spacing:-.018em; }
+      h3 { font-size:14px; font-weight:600; }
+      .hero h2,.controls h2 { display:flex; align-items:center; gap:9px; }
+      .hero h2 ha-icon,.controls h2 ha-icon { color:var(--ps-accent); }
+      .hero { background:linear-gradient(135deg,var(--ps-soft),var(--ps-card) 65%); display:flex; flex-direction:column; align-self:stretch; }
+      .reading { display:flex; flex-wrap:wrap; gap:12px 22px; align-items:center; margin-top:18px; }
+      .temperature { font-size:clamp(56px,5.9vw,84px); line-height:1; letter-spacing:-.065em; font-weight:500; }
+      .temperature span { font-size:.39em; font-weight:450; letter-spacing:-.055em; vertical-align:top; display:inline-block; margin:5px 0 0 3px; }
+      .target-reading { border-left:1px solid var(--ps-border); padding-left:20px; display:grid; }
+      .target-reading strong { font-size:24px; line-height:1.2; font-weight:550; }
+      .difference { margin-top:5px; font-size:13px; color:var(--secondary-text-color); }
+      .decision { padding:16px 0; margin-top:auto; }
+      .updated { margin-inline-start:auto; color:var(--secondary-text-color); font-size:12px; }
+      .decision-line { gap:10px; flex-wrap:wrap; }
+      .decision p { margin-top:7px; line-height:1.48; }
+      .mode { display:inline-flex; align-items:center; gap:6px; background:color-mix(in srgb,var(--mode-color) 13%,var(--ps-card)); border-radius:999px; padding:3px 9px; font-size:12px; font-weight:650; }
+      .mode i { width:8px; height:8px; border-radius:50%; background:var(--mode-color); }
+      .hero.warning { border-color:color-mix(in srgb, var(--error-color,#d95555) 55%, var(--ps-border)); }
+      .hero-facts { border-top:1px solid var(--ps-border); padding-top:13px; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+      .hero-facts dt { font-size:12px; }
+      .hero-facts dd { font-size:21px; line-height:1.3; font-weight:560; overflow-wrap:anywhere; }
+      .hero-facts dd small { font-weight:400; font-size:12px; white-space:normal; }
+      .insights { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; }
+      .insights > details+details { border-inline-start:1px solid var(--ps-border); }
+      .disclosure { min-width:0; }
+      .disclosure summary { display:flex; align-items:center; gap:12px; cursor:pointer; list-style:none; min-height:48px; padding:12px 18px; }
+      summary::-webkit-details-marker { display:none; }
+      .summary-copy { display:grid; min-width:0; gap:2px; }
+      .summary-copy strong { font-size:15px; font-weight:600; }
+      .chevron { margin-inline-start:auto; width:8px; height:8px; border:solid var(--secondary-text-color); border-width:0 1.5px 1.5px 0; transform:rotate(45deg); margin-inline-end:3px; flex:none; }
+      details[open] > summary .chevron { transform:rotate(225deg); }
+      .details-body { padding:0 18px 14px; }
+      .details-body h3 { margin:12px 0 5px; }
+      .details-body p { margin:4px 0 10px; }
+      .source { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:8px 0; border-top:1px solid var(--ps-border); }
+      .source div { display:grid; overflow-wrap:anywhere; }
+      .source strong,.source b { font-weight:550; font-size:14px; }
+      .source b { flex:none; }
+      .plan-head { justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px; margin-bottom:16px; }
+      .plan-head h2 { margin-bottom:2px; }
+      .plan-foot { border-top:1px solid var(--ps-border); margin-top:12px; padding-top:10px; }
+      .weather { gap:9px; }
+      .weather small { display:block; }
+      .weather strong { font-size:13px; font-weight:550; }
+      .action-error { background:var(--ps-card); border-inline-start:3px solid var(--error-color,#c44); padding:10px; }
+      .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:12px; }
+      .tile .cap,.cap { font-size:13px; }
+      .big { font-size:24px; font-weight:600; }
+      .dot { width:8px; height:8px; border-radius:50%; }
+      .chart { display: grid; gap: 1px; align-items: end; height: 130px; }
       .chart .bar { border-radius: 3px 3px 1px 1px; min-width: 0; }
       .labels, .planrow { display: grid; gap: 1px; }
       .labels { margin-top: 6px; }
@@ -1356,15 +1704,11 @@ class PumpSteerPanel extends HTMLElement {
       .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
       .legend i.dash { width: 16px; height: 0; border-top: 2px dashed var(--primary-text-color); border-radius: 0; }
       .legend .sep { width: 1px; height: 12px; background: var(--divider-color); }
-      .why { display: flex; gap: 12px; align-items: flex-start; }
-      .why svg { flex: none; margin-top: 2px; color: var(--secondary-text-color); }
-      .why h2 { margin-bottom: 4px; font-size: 15px; }
-      .why p { margin: 0; line-height: 1.55; }
       .row-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 14px; }
       .row-head h2 { margin-bottom: 4px; }
       .segs { display: inline-flex; gap: 4px; background: var(--ps-track); padding: 4px; border-radius: 10px; flex-wrap: wrap; }
       .segs.full { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); width: 100%; }
-      .seg-btn { border: none; background: transparent; color: var(--primary-text-color); font: inherit; font-size: 13px; font-weight: 600; min-width: 52px; height: 36px; border-radius: 7px; cursor: pointer; padding: 0 10px; }
+      .seg-btn { border: none; background: transparent; color: var(--primary-text-color); font: inherit; font-size: 13px; font-weight: 600; min-width: 52px; min-height: 40px; border-radius: 7px; cursor: pointer; padding: 0 10px; }
       .seg-btn.on { background: var(--ps-card); }
       .seg-btn.on.accent { background: var(--primary-color); color: var(--text-primary-color, #fff); }
       .big-btn { height: 44px; font-size: 15px; min-width: 0; }
@@ -1396,7 +1740,7 @@ class PumpSteerPanel extends HTMLElement {
       .stepper button { width: 44px; height: 44px; border: none; border-radius: 10px; background: var(--ps-track); color: var(--primary-text-color); font-size: 20px; cursor: pointer; }
       .stepper span { min-width: 48px; text-align: center; font-weight: 600; }
       .stat-row { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid var(--divider-color); font-size: 14px; }
-      .stat-row span:last-child { color: var(--secondary-text-color); text-align: right; overflow-wrap: anywhere; }
+      .stat-row b { font-weight:550; color: var(--secondary-text-color); text-align: right; overflow-wrap: anywhere; }
       .chart .bar.now { opacity: 1; animation: ps-pulse 1.6s ease-in-out infinite; box-shadow: 0 0 0 2px var(--primary-text-color); }
       @keyframes ps-pulse { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(1.6); } }
       @media (prefers-reduced-motion: reduce) { .chart .bar.now { animation: none; } }
@@ -1435,7 +1779,37 @@ class PumpSteerPanel extends HTMLElement {
       .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
       .btn { min-height: 44px; padding: 0 18px; border-radius: 10px; border: 1px solid var(--divider-color); background: transparent; color: var(--primary-text-color); font: inherit; font-weight: 600; cursor: pointer; }
       .btn.primary { background: var(--primary-color); border-color: var(--primary-color); color: var(--text-primary-color, #fff); }
-      button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+      :is(button, a, summary, input, .hov):focus-visible { outline:2px solid var(--ps-accent); outline-offset:2px; }
+      .controls h2 { margin-bottom:12px; }
+      .controls .set-block { padding:8px 0 2px; border-top:1px solid var(--ps-border); }
+      .controls .disclosure { border-top:1px solid var(--ps-border); }
+      .controls .disclosure summary { padding:6px 2px; min-height:44px; }
+      .controls .summary-copy strong { font-size:14px; }
+      .controls .details-body { padding:0; }
+      .set-row { min-height:52px; }
+      .set-row .small { font-size:12px; }
+      .switch::before { content:""; position:absolute; inset:-7px 0; }
+      .switch { position:relative; border:1px solid color-mix(in srgb, var(--primary-text-color) 32%,var(--ps-track)); align-items:center; }
+      .switch:not(.on) span { background:var(--secondary-text-color); }
+      .btn:disabled,.stepper button:disabled,.seg-btn:disabled { opacity:.45; }
+      @media (max-width:800px) {
+        .overview-top { grid-template-columns:minmax(0,1fr); }
+        .page { max-width:760px; } .temperature { font-size:64px; }
+      }
+      @media (max-width:590px) {
+        .page { padding-inline:12px; } header { margin-bottom:12px; }
+        .masthead { min-height:60px; } .title { gap:6px; }
+        .entry-name { flex-basis:100%; border:0; padding:0; font-size:13px; }
+        .brand { width:30px; height:30px; } h1 { font-size:21px; }
+        .overview-top,main { gap:12px; } .insights { grid-template-columns:minmax(0,1fr); }
+        .insights > details+details { border-inline-start:0; border-top:1px solid var(--ps-border); }
+        .install { padding-inline:5px; } .temperature { font-size:58px; }
+        .hero-facts dd { font-size:18px; } .weather { padding-top:2px; }
+        .readout { white-space:normal; max-width:calc(100% - 30px); }
+        .date-grid { grid-template-columns:minmax(0,1fr); }
+        .stepper { gap:2px; } .stepper span { min-width:40px; }
+        .stepper button { width:40px; } .legend { gap:6px 12px; }
+      }
     </style>`;
   }
 }

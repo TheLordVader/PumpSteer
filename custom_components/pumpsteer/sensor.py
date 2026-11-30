@@ -4,6 +4,7 @@ import json
 import logging
 import math
 from datetime import datetime, timedelta, timezone
+from statistics import median
 from typing import Any, Dict, List, Optional, Tuple
 
 import homeassistant.util.dt as dt_util
@@ -23,7 +24,7 @@ from .adaptive import RecoveryExperience, bounded_price_signal, cheaper_window
 from .heatpump_advice import ROLES, PumpInputs, advice, read_observations
 from .extra_zones import ExtraZones, zone_notification_message, zone_restore_data
 from .preheat_experience import PreheatExperience
-from .temperature_inputs import read_inputs, report_cutoff, uses_source_limits
+from .temperature_inputs import read_inputs, report_cutoff
 from .thermal_model import ThermalModel, VALIDATION_BASIS
 
 from .const import (
@@ -261,8 +262,25 @@ class PumpSteerSensor(RestoreEntity):
         attrs = dict(self._attributes)
         if self._zone_diagnostics:
             attrs["extra_temperature_zones"] = self._zone_diagnostics
-        if self._temperature_cycle is not None and uses_source_limits(self._cfg()):
+        if self._temperature_cycle is not None and self._input_temperatures:
             attrs["temperature_sources"] = self._temperature_cycle.coverage
+        if (
+            self._experience.context is not None
+            and self._cfg().get("adaptive_control_enabled") is True
+        ):
+            recoveries = self._recovery.history
+            pi_hours = self._experience.hours
+            attrs["adaptive_learning"] = {
+                "pi_hours": len(pi_hours),
+                "pi_change_c_per_hour": (
+                    round(median(hour.change for hour in pi_hours), 3) if pi_hours else None
+                ),
+                "recoveries": len(recoveries),
+                "recovery_shortfall_pct": (
+                    round(100 * median(value for _, value in recoveries))
+                    if recoveries else None
+                ),
+            }
         return attrs
 
     @property
@@ -1476,14 +1494,26 @@ class PumpSteerSensor(RestoreEntity):
             or current.date() != now.date()
             or compute_price_slot_index(current, minutes, len(prices))
             != compute_price_slot_index(now, minutes, len(prices))
-            or not self._adaptive_transport_ok
+        ):
+            fallback = "cycle_changed"
+        elif (
+            not self._adaptive_transport_ok
             or self._confirmed_output_destinations != output_destinations(cfg)
             or not adaptive_output_ready(
                 self.hass, self._config_entry, cfg, self._ohmigo_last_push, current, 300
             )
-            or not self._adaptive_temperatures_valid(cfg)
         ):
-            return base, {**extra, "adaptive_reason": "fallback"}, None
+            fallback = "output_unconfirmed"
+        elif not self._adaptive_temperatures_valid(cfg):
+            fallback = "temperatures_changed"
+        else:
+            fallback = None
+        if fallback:
+            return base, {
+                **extra,
+                "adaptive_reason": "fallback",
+                "adaptive_fallback_reason": fallback,
+            }, None
         target, level = extra["target_temperature"], extra["aggressiveness"]
         margin = extra["indoor_temperature"] - target
         outdoor = extra["outdoor_temperature"]
@@ -1534,6 +1564,18 @@ class PumpSteerSensor(RestoreEntity):
             "adaptive_delta_c": round(delta, 3),
             "adaptive_completed_recoveries": len(self._recovery.history),
         }
+        if not delta:
+            if not valid:
+                detail = "no_price_offset"
+            elif fraction > 0:
+                detail = "signal_limit"
+            elif mode == MODE_PREHEAT and shortfall > 0:
+                detail = "below_target"
+            elif mode == MODE_BRAKING and shortfall == 0:
+                detail = "at_target"
+            else:
+                detail = "no_trigger"
+            attrs["adaptive_base_reason"] = detail
         if delta:
             attrs["price_offset_c"] = round(applied - pi, 2)
             if mode == MODE_PREHEAT:
@@ -2681,7 +2723,7 @@ class PumpSteerSensor(RestoreEntity):
                 # This cycle still goes through Base validation and its single output path.
                 self._recovery.interrupt()
                 self._experience.start = None
-                extra = {**extra, "adaptive_reason": "fallback"}
+                extra = {**extra, "adaptive_reason": "fallback", "adaptive_fallback_reason": "error"}
                 _LOGGER.debug("Adaptive decision unavailable", exc_info=True)
         else:
             self._recovery.interrupt()

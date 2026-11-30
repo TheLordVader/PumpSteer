@@ -22,19 +22,19 @@ nav_order: 2
 ett godkänt byte. Packa upp till en tillfällig katalog och ersätt hela
 `custom_components/pumpsteer` med motsvarande mapp i paketet. Installera och
 starta om först efter driftgodkännande. Börja med Base. Under integrationens
-inställningar aktiverar **Anpassa Bases prisstyrning** experimentet. Läs
+inställningar aktiverar **Värmepump → Adaptiv prisstyrning → Använd adaptiv prisstyrning** experimentet. Läs
 beslutsförklaringen i den befintliga PumpSteer-panelen. Slå av samma val för
 återgång till Base. För full versionsåtergång används den sparade installationen
 och dess sparade PumpSteer-poster i HA:s register, återställningsdata och
 integrationsspecifika Store. Behåll andra integrationers poster. Vid migrering
 bevaras givare, vikter, rapportåldrar och passiva zoner även när
-inställningsformuläret sparas. Börja med **Anpassa Bases prisstyrning** avstängd
+inställningsformuläret sparas. Börja med **Använd adaptiv prisstyrning** avstängd
 och jämför temperaturer och hjälpare med den sparade installationen.
 
 **English.** Save the installed integration directory and an HA backup before an
 approved upgrade. Extract the archive to a temporary directory and replace the
 whole `custom_components/pumpsteer` directory. After the approved installation
-and HA restart, begin with Base. Enable **Adapt Base price control** in the
+and HA restart, begin with Base. Enable **Heat pump → Adaptive price control → Enable adaptive price control** in the
 integration options and read the decision in the existing sidebar panel.
 Switch the option off for immediate software rollback on the next control cycle.
 For a version rollback restore the saved integration, its HA registry entries,
@@ -101,8 +101,8 @@ Fill in the required entities:
 | **Indoor temperature sensor** | Your indoor thermometer sensor |
 | **Outdoor temperature sensor** | The real outdoor temperature |
 | **Electricity price sensor** | Today's price list (e.g. Nordpool) |
-| **Tomorrow price sensor** | Tomorrow's price list |
-| **Weather entity** *(optional)* | Used for forecast-based preheat |
+
+The sidebar opens from **PumpSteer**. Use **Configure** on the integration to add a separate tomorrow price source, a weather forecast, extra sensors or an output.
 
 ### Step 4 — Verify
 
