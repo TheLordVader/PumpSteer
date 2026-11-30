@@ -14,6 +14,7 @@ from .const import (
     SAVINGS_KWH_OPTION,
     SHOW_PANEL_OPTION,
 )
+from .heatpump_advice import ROLES, valid_limits
 from .savings import DEFAULT_KWH_PER_C_HOUR, MAX_KWH_PER_C_HOUR, MIN_KWH_PER_C_HOUR
 
 _LOGGER = logging.getLogger(__name__)
@@ -48,10 +49,37 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                 _LOGGER.exception("Options flow save failed: %s", err)
                 errors["base"] = "unknown"
 
+        from homeassistant import data_entry_flow
+
+        saved = current_data.get("heatpump_observations") or {}
+        fields = {}
+        for key in ROLES:
+            domain = {
+                "auxiliary": ["binary_sensor", "sensor"],
+                "space_heating": "binary_sensor",
+            }.get(key, "sensor")
+            fields[
+                vol.Optional(key, description={"suggested_value": saved.get(key)})
+            ] = selector({"entity": {"domain": domain}})
+        for key in ("deficit_start", "deficit_full"):
+            fields[
+                vol.Optional(key, description={"suggested_value": saved.get(key)})
+            ] = vol.Coerce(float)
+        fields[
+            vol.Optional(
+                "balance_unit",
+                description={"suggested_value": saved.get("balance_unit")},
+            )
+        ] = str
+
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
                 {
+                    vol.Optional("heatpump_observations"): data_entry_flow.section(
+                        vol.Schema(fields),
+                        {"collapsed": "heatpump_observations" not in errors},
+                    ),
                     vol.Required(
                         "indoor_temp_entity",
                         default=current_data.get("indoor_temp_entity"),
@@ -228,6 +256,28 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             if not self._entity_available(entity_id):
                 _LOGGER.warning("%s unavailable: %s", description, entity_id)
                 errors[field] = "entity_unavailable"
+
+        cfg = user_input.get("heatpump_observations") or {}
+        ids = [cfg[k] for k in ROLES if cfg.get(k)]
+        limits = any(
+            cfg.get(k) is not None and cfg[k] != ""
+            for k in ("deficit_start", "deficit_full", "balance_unit")
+        )
+        old = self.config_entry.options.get("heatpump_observations") or {}
+        if len(set(ids)) != len(ids) or (
+            limits
+            and (
+                not cfg.get("balance")
+                or not cfg.get("balance_unit", "").strip()
+                or not valid_limits(cfg.get("deficit_start"), cfg.get("deficit_full"))
+                or (
+                    old.get("balance")
+                    and old["balance"] != cfg["balance"]
+                    and old.get("balance_unit")
+                )
+            )
+        ):
+            errors["heatpump_observations"] = "invalid_heatpump_observations"
 
         # Restrict notification preferences to recognized selection values.
         level = user_input.get(NOTIFICATION_LEVEL_OPTION, "all")

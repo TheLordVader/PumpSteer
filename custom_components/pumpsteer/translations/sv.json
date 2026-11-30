@@ -11,5 +11,31 @@
         "name": "Styrtemperatur"
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "sections": {
+          "heatpump_observations": {
+            "name": "Värmepumpens rapporter (frivilligt)",
+            "description": "Välj enbart kända signaler. Rumsvärme ska utesluta varmvatten och avfrostning. För underskottsråd, ange två verifierade gränser med samma tecken i givarens egen enhet. Lämna tomt för enbart visning. Råden visas på styrtemperaturens attribut.",
+            "data": {
+              "supply": "Framledning",
+              "calculated_supply": "Beräknad framledning",
+              "return": "Returledning",
+              "balance": "Internt värmeunderskott (råvärde)",
+              "space_heating": "Enbart rumsvärme aktiv",
+              "auxiliary": "Tillsatsvärme aktiv",
+              "deficit_start": "Börja mildra vid",
+              "deficit_full": "Maximal mildring vid",
+              "balance_unit": "Underskottets enhet"
+            }
+          }
+        }
+      }
+    },
+    "error": {
+      "invalid_heatpump_observations": "Välj olika givare. Ange båda gränserna med ökande belopp och exakt enhet. Rensa gränserna vid byte av balansgivare."
+    }
   }
 }

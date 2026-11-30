@@ -61,6 +61,23 @@
           "notification_cooldown_minutes": "Minimum time between repeated alerts of the same type. Choose 0 for no limit; 60 minutes is recommended. Braking and preheating have independent timers.",
           "savings_kwh_per_c_hour": "Assumed electricity use per °C of signal offset per hour, used only for the Estimated Savings sensor. 0.07 is a rough default for a house losing ~200 W/K with COP ~3. Has no effect on control.",
           "show_panel": "Adds a PumpSteer page to the Home Assistant sidebar. Display only; turning it off removes the page."
+        },
+        "sections": {
+          "heatpump_observations": {
+            "name": "Heat pump observations (optional)",
+            "description": "Choose documented signals. Space heating must exclude DHW and defrost. For deficit advice enter two verified thresholds of the same sign in the source unit. Leave them empty for display only. Advice appears on the control temperature attributes.",
+            "data": {
+              "supply": "Supply temperature",
+              "calculated_supply": "Calculated supply temperature",
+              "return": "Return temperature",
+              "balance": "Internal heat balance (raw)",
+              "space_heating": "Exclusively space heating active",
+              "auxiliary": "Auxiliary heat active",
+              "deficit_start": "Start easing at",
+              "deficit_full": "Maximum easing at",
+              "balance_unit": "Balance unit"
+            }
+          }
         }
       }
     },
@@ -68,7 +85,8 @@
       "required": "This field is required",
       "entity_not_found": "Entity not found",
       "entity_unavailable": "Entity unavailable",
-      "invalid_notification_setting": "Invalid notification setting"
+      "invalid_notification_setting": "Invalid notification setting",
+      "invalid_heatpump_observations": "Use distinct sensors. Set both thresholds with increasing magnitude and the exact unit. Clear calibration when replacing the balance source."
     }
   },
   "entity": {

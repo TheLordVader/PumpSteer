@@ -196,3 +196,40 @@ If safe mode reports missing price data, check that:
 - today's prices are present in `today` or `raw_today`
 - tomorrow prices, when used for lookahead, are present in `tomorrow` or `raw_tomorrow`
 - list entries are plain numbers or objects containing a numeric `value` / `price`
+
+## Optional heat pump observations (local candidate)
+
+The options form has a collapsed heat pump section. Each source is optional.
+The existing panel shows the current report alongside Base's decision. The
+control-temperature attribute `heatpump_advice` contains source values, HA report
+times, qualifying measurement times and the passive suggestion. Removing the
+optional selections removes the annotation. The price-brake release replay
+continues to work independently with ordinary indoor measurements.
+
+* Select actual supply, calculated supply **target**, or return in °C. Reports
+  at most five minutes old and within two minutes of each other give supply
+  minus target and supply minus return. These are differences in temperature.
+  Heat output in kW requires additional information such as flow.
+* An auxiliary source can report on/off or 0–100 %. For a preheat suggestion,
+  a separate documented binary source must positively mean exclusive space
+  heating, ruling out DHW and defrost. During active Base preheating with
+  positive boost, confirmed auxiliary heat suggests omitting only the boost.
+* An internal balance is displayed with its native unit. For deficit advice
+  configure both signed thresholds in that exact unit with the sign that means
+  a growing heat debt. There is no default sign, unit or pump threshold.
+  During actual price braking the proposed brake factor decreases linearly
+  from Base's factor at the first threshold to half that factor at the second.
+  This advice never changes the independent fixed comfort-release rule.
+
+Advice requires the contributing sources to report their original measurement
+time in the `measurement_time` attribute (aware ISO timestamp or epoch seconds).
+HA timestamps suffice for displaying reports. Measurements used for advice must
+be fresh at the Base decision, follow startup/configuration changes, agree within
+two minutes and belong to the current space-heating interval. Restored, future,
+inconsistent or missing inputs produce no suggestion. The candidate performs
+no actuation, auxiliary lockout or automatic calibration.
+
+The report checks and bounded modifiers adapt earlier PumpSteer work at
+`591ee6f` (heatpump_telemetry.py and control_intelligence.py). A dedicated
+exclusive space-heating indication replaces combinations of compressor and
+changeover contacts. Supply readings alone cannot establish this mode.

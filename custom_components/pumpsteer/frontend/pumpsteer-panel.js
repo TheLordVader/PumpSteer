@@ -493,6 +493,31 @@ class PumpSteerPanel extends HTMLElement {
     }
   }
 
+  _pumpReport(observation) {
+    if (!observation) return "";
+    const sv = this._t === TEXT.sv;
+    const v = observation.reported || {};
+    const parts = [];
+    for (const [key, label, unit] of [
+      ["supply_minus_target_c", sv ? "Framledning minus börvärde" : "Supply minus target", "°C"],
+      ["supply_minus_return_c", sv ? "Framledning minus retur" : "Supply minus return", "°C"],
+      ["balance", sv ? "Pumpens balans" : "Pump balance", esc(v.balance_unit || "")],
+    ]) {
+      if (Number.isFinite(v[key])) parts.push(label + " " + this._fmt(v[key]) + " " + unit);
+    }
+    if (!Number.isFinite(v.supply_minus_target_c) && !Number.isFinite(v.supply_minus_return_c)) {
+      for (const [key, label] of [["supply", sv ? "Framledning" : "Supply"], ["return", sv ? "Retur" : "Return"], ["calculated_supply", sv ? "Beräknad framledning" : "Supply target"]]) {
+        if (Number.isFinite(v[key])) parts.push(label + " " + this._fmt(v[key]) + " °C");
+      }
+    }
+    if (v.auxiliary === "on") parts.push(sv ? "Tillsats rapporterad aktiv" : "Auxiliary heat reported on");
+    if (observation.decision === "omit_extra_preheat")
+      parts.push(sv ? "Förslag: utelämna extra förvärmning medan tillsatsen värmer huset." : "Suggestion: omit the preheat boost while auxiliary heat is heating the house.");
+    if (observation.decision === "ease_price_brake")
+      parts.push(sv ? "Förslag: mildra prisbromsen eftersom pumpen har ett värmeunderskott." : "Suggestion: ease price braking because the pump reports a heat deficit.");
+    return parts.length ? '<p class="small muted">' + parts.join(" · ") + '</p>' : "";
+  }
+
   _explain(mode, a) {
     const t = this._t;
     const sv = t === TEXT.sv;
@@ -1204,7 +1229,7 @@ class PumpSteerPanel extends HTMLElement {
             </section>
             <section class="card why">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 8v5"></path><path d="M12 16h.01"></path></svg>
-              <div><h2>${t.why}</h2><p>${this._explain(mode, a)}</p></div>
+              <div><h2>${t.why}</h2><p>${this._explain(mode, a)}</p>${this._pumpReport(a.heatpump_advice)}</div>
             </section>
             ${this._historySection()}
             ${this._savingsSection()}

@@ -17,6 +17,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.typing import StateType
 
+from .heatpump_advice import ROLES, advice
 from .thermal_model import ThermalModel
 
 from .const import SAVINGS_KWH_OPTION
@@ -143,6 +144,8 @@ class PumpSteerSensor(RestoreEntity):
         self._config_entry = config_entry
         self._state: Optional[float] = None
         self._attributes: Dict[str, Any] = {}
+        self._advice_config = None
+        self._advice_since = None
         # Only live, qualified inputs; never populated from restored attributes.
         self._input_temperatures: Dict[str, Optional[float]] = {}
         self._input_temperature_signal = (
@@ -334,7 +337,7 @@ class PumpSteerSensor(RestoreEntity):
                 self._attributes = {
                     key: value
                     for key, value in last.attributes.items()
-                    if key != "friendly_name"
+                    if key not in ("friendly_name", "heatpump_advice")
                 }
 
         # Restore brake ramp state so braking survives HA restarts.
@@ -1174,6 +1177,14 @@ class PumpSteerSensor(RestoreEntity):
                         "last_error": str(err),
                         "last_updated": dt_util.now().isoformat(),
                     }
+                # Passive annotation after Base has completed its output path.
+                try:
+                    self._annotate_heatpump()
+                except Exception:
+                    self._attributes.pop("heatpump_advice", None)
+                    _LOGGER.debug(
+                        "Optional heat-pump observations unavailable", exc_info=True
+                    )
                 if not self._options_update_pending:
                     break
         except asyncio.CancelledError:
@@ -1182,6 +1193,31 @@ class PumpSteerSensor(RestoreEntity):
         finally:
             self._update_in_progress = False
             async_dispatcher_send(self.hass, self._input_temperature_signal)
+
+    def _annotate_heatpump(self):
+        self._attributes.pop("heatpump_advice", None)
+        cfg = self._cfg().get("heatpump_observations") or {}
+        if not cfg and not self._advice_config:
+            return
+        now = dt_util.now()
+        if cfg != self._advice_config:
+            self._advice_config = dict(cfg)
+            self._advice_since = now
+        if not cfg or self._attributes.get("status") != "ok":
+            self._advice_since = now
+            return
+        # Output may have awaited I/O. Only reports known at the Base decision qualify.
+        decision_time = datetime.fromisoformat(self._attributes["last_updated"])
+        if decision_time.utcoffset() is None or not timedelta(
+            0
+        ) <= now - decision_time <= timedelta(minutes=5):
+            return
+        states = {
+            role: self.hass.states.get(cfg[role]) for role in ROLES if cfg.get(role)
+        }
+        self._attributes["heatpump_advice"] = advice(
+            decision_time, self._advice_since, self._attributes, cfg, states
+        )
 
     async def _do_update(self) -> None:
         """Run the main control state machine."""
