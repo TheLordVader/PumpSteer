@@ -15,6 +15,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.0.0-beta.5] — Setup, settings and sidebar
+
+- Set up the first three inputs in one step. Task menus group additional sensors, weights, telemetry, monitored rooms, outputs and preferences. Existing entries retain their sensors, helpers and adaptive settings.
+- The bilingual sidebar explains the current price decision, shows which sources contributed, and reports adaptive learning and fallback. Comfort and savings history remain available in the same panel.
+
 ## [3.0.0-beta.4] — Adaptive control with ordinary sensor reporting
 
 - Use Base's selected temperature sources and freshness settings for adaptive decisions. Learn recovery and preheat outcomes from new indoor reports, including unchanged temperatures.
