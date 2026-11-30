@@ -76,6 +76,10 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             step_id="init",
             data_schema=vol.Schema(
                 {
+                    vol.Optional(
+                        "experience_preheat_enabled",
+                        default=current_data.get("experience_preheat_enabled", False),
+                    ): selector({"boolean": {}}),
                     vol.Optional("heatpump_observations"): data_entry_flow.section(
                         vol.Schema(fields),
                         {"collapsed": "heatpump_observations" not in errors},

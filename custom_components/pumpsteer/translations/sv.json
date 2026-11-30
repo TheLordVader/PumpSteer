@@ -31,6 +31,12 @@
               "balance_unit": "Underskottets enhet"
             }
           }
+        },
+        "data": {
+          "experience_preheat_enabled": "Anpassa extra förvärmning efter tidigare PI-drift"
+        },
+        "data_description": {
+          "experience_preheat_enabled": "Lokal utvecklingsfunktion. Minskar endast påslaget över rumsmålet när liknande PI-timmar gav fortsatt uppvärmning. Återgår till Base utan underlag."
         }
       }
     },

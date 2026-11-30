@@ -539,10 +539,16 @@ class PumpSteerPanel extends HTMLElement {
         return sv
           ? `Kort billigare paus mellan två dyra perioder – bromsen hålls kvar i stället för att släppa och ta i igen.`
           : `Short cheaper gap between two expensive periods – the brake is held instead of releasing and re-engaging.`;
-      case "preheating":
-        return sv
-          ? `Dyr el om ${minTxt} och kallt väder väntas. Huset värms ${this._fmt(a.preheat_boost_c)}° extra medan elen är billigare.`
-          : `Expensive power in ${minTxt} and cold weather ahead. The house is heated ${this._fmt(a.preheat_boost_c)}° extra while power is cheaper.`;
+      case "preheating": {
+        const factor = num(a.experience_boost_factor);
+        const reduction = factor !== null && factor < 1 ? Math.round(100 * (1 - factor)) : 0;
+        const reason = reduction ? (sv
+          ? ` Tidigare PI-timmar med stigande innetemperatur minskade tillägget med ${reduction} %.`
+          : ` Earlier PI hours with rising indoor temperatures reduced the boost by ${reduction}%.`) : "";
+        return (sv
+          ? `Dyr el om ${minTxt} och kallt väder väntas. Förvärmningstillägget till PI-signalen är ${this._fmt(a.preheat_boost_c)} °C.`
+          : `Expensive power in ${minTxt} and cold weather ahead. The preheat boost on the PI signal is ${this._fmt(a.preheat_boost_c)} °C.`) + reason;
+      }
       case "precool":
         return sv
           ? `Varmt väder väntas. Signalen höjs för att undvika övervärmning.`

@@ -233,3 +233,27 @@ The report checks and bounded modifiers adapt earlier PumpSteer work at
 `591ee6f` (heatpump_telemetry.py and control_intelligence.py). A dedicated
 exclusive space-heating indication replaces combinations of compressor and
 changeover contacts. Supply readings alone cannot establish this mode.
+
+## Experience-based preheat (local candidate)
+
+Enable **Adapt extra preheat from previous PI operation** in options to let Base
+reduce its extra preheat when the room is already above target. The option
+defaults to off. The reduction is limited to half the extra boost.
+
+PumpSteer compares the current room margin and outdoor temperature with five
+similar past hours when Base requested ordinary PI. It uses actual room reports
+at each end of a 60–65 minute interval, up to five minutes old. A control gap
+over five minutes or an intervening operating mode interrupts the interval.
+The observed room change includes heat from all sources in the house.
+
+The prediction must first beat an unchanged room temperature on at least five
+previously scored, above-target hours, measured by average absolute error.
+When supply and return temperatures have aligned source times during confirmed
+space heating, their difference can refine the comparison. It must also have
+beaten the room-only estimate on the same hours. Estimates outside the observed
+input ranges fall back to the simpler comparison or to ordinary Base preheat.
+
+The controller keeps up to 48 completed hours from the past seven days in memory.
+Changing the control configuration, disabling the option or restarting the
+integration resets this history. Disabling the option restores ordinary Base
+preheat. The panel explains a reduction when it occurs.

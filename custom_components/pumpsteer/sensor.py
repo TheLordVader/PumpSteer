@@ -17,7 +17,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.typing import StateType
 
-from .heatpump_advice import ROLES, advice
+from .heatpump_advice import ROLES, advice, measurement_time, report
+from .preheat_experience import PreheatExperience
 from .thermal_model import ThermalModel
 
 from .const import SAVINGS_KWH_OPTION
@@ -144,6 +145,7 @@ class PumpSteerSensor(RestoreEntity):
         self._config_entry = config_entry
         self._state: Optional[float] = None
         self._attributes: Dict[str, Any] = {}
+        self._experience = PreheatExperience()
         self._advice_config = None
         self._advice_since = None
         # Only live, qualified inputs; never populated from restored attributes.
@@ -338,6 +340,7 @@ class PumpSteerSensor(RestoreEntity):
                     key: value
                     for key, value in last.attributes.items()
                     if key not in ("friendly_name", "heatpump_advice")
+                    and not key.startswith("experience_")
                 }
 
         # Restore brake ramp state so braking survives HA restarts.
@@ -422,6 +425,7 @@ class PumpSteerSensor(RestoreEntity):
     async def async_will_remove_from_hass(self) -> None:
         """Cancel options update listener on unload."""
         self._temperature_unloaded = True
+        self._experience = PreheatExperience()
         self._input_temperatures = {}
         async_dispatcher_send(self.hass, self._input_temperature_signal)
         if self._remove_start_listener is not None:
@@ -437,6 +441,7 @@ class PumpSteerSensor(RestoreEntity):
     ) -> None:
         """Handle updated options."""
         self._config_entry = entry
+        self._experience = PreheatExperience()
         if self._update_in_progress:
             self._options_update_pending = True
             return
@@ -1014,6 +1019,7 @@ class PumpSteerSensor(RestoreEntity):
 
     async def _temperature_interrupted(self, cfg) -> None:
         self._input_temperatures = {}
+        self._experience.start = None
         # Options invalidation is retried; it must not reset PI/ramp history.
         if self._cfg() != cfg:
             return
@@ -1164,6 +1170,13 @@ class PumpSteerSensor(RestoreEntity):
                         )
                         return
                     await self._do_update()
+                    if (
+                        self._attributes.get("mode") != MODE_PI
+                        or self._brake_ramp
+                        or self._attributes.get("price_category") == PRICE_EXPENSIVE
+                        or not self._attributes.get("aggressiveness")
+                    ):
+                        self._experience.start = None
                 except Exception as err:
                     self._input_temperatures = {}
                     self._thermal_model.cancel_validation_session()
@@ -1188,11 +1201,46 @@ class PumpSteerSensor(RestoreEntity):
                 if not self._options_update_pending:
                     break
         except asyncio.CancelledError:
+            self._experience.start = None
             self._input_temperatures = {}
             raise
         finally:
+            if self._attributes.get("status") != "ok":
+                self._experience.start = None
             self._update_in_progress = False
             async_dispatcher_send(self.hass, self._input_temperature_signal)
+
+    def _water_for_experience(self, now, cfg):
+        """Optional supply/return pair, both measured in exclusive space heat."""
+        sources = cfg.get("heatpump_observations") or {}
+        if not isinstance(sources, dict):
+            return None
+        ids = [sources.get(k) for k in ("space_heating", "supply", "return")]
+        if (
+            not all(isinstance(e, str) and e for e in ids)
+            or len(set(ids)) != 3
+            or not self._advice_since
+            or sources != self._advice_config
+        ):
+            return None
+        heat, supply, ret = [self.hass.states.get(e) for e in ids]
+        since = max(self._advice_since, now - timedelta(minutes=5))
+        stamps = [
+            measurement_time(s, report(now, s), since) for s in (heat, supply, ret)
+        ]
+        if None in stamps or max(stamps) - min(stamps) > 120 or heat.state != "on":
+            return None
+        changed = getattr(heat, "last_changed", None)
+        if (
+            not isinstance(changed, datetime)
+            or changed.utcoffset() is None
+            or changed.timestamp() > min(stamps)
+        ):
+            return None
+        if any(s.attributes.get("unit_of_measurement") != "°C" for s in (supply, ret)):
+            return None
+        a, b = [safe_float(s.state, -50, 110) for s in (supply, ret)]
+        return a - b if a is not None and b is not None else None
 
     def _annotate_heatpump(self):
         self._attributes.pop("heatpump_advice", None)
@@ -1309,6 +1357,13 @@ class PumpSteerSensor(RestoreEntity):
             )
             return
 
+        learn_preheat = cfg.get("experience_preheat_enabled") is True
+        if learn_preheat:
+            self._experience.begin(
+                now.timestamp(), (target, aggressiveness, cfg, house_inertia)
+            )
+        elif self._experience.context is not None:
+            self._experience = PreheatExperience()
         current_cat = categories[current_slot] if categories else PRICE_NORMAL
 
         lookahead_slots = max(
@@ -1351,6 +1406,10 @@ class PumpSteerSensor(RestoreEntity):
         if not self._temperature_inputs_match(cfg, expected):
             await self._temperature_interrupted(cfg)
             return
+
+        if learn_preheat:
+            room_report = report(now, self.hass.states.get(cfg["indoor_temp_entity"]))
+            water_delta = self._water_for_experience(now, cfg)
 
         # 1. Summer mode.
         if outdoor >= summer_threshold:
@@ -1738,6 +1797,21 @@ class PumpSteerSensor(RestoreEntity):
                     else 1.0
                 )
                 boost = PREHEAT_BOOST_C * preheat_factor * strength * headroom_factor
+                experience_attrs = {}
+                if (
+                    learn_preheat
+                    and room_report is not None
+                    and not self._options_update_pending
+                ):
+                    factor, rise, source = self._experience.boost_factor(
+                        indoor - target, outdoor, water_delta, preheat_headroom
+                    )
+                    experience_attrs = {
+                        "experience_boost_factor": round(factor, 4),
+                        "experience_pi_rise_c": rise,
+                        "experience_source": source,
+                    }
+                    boost *= factor
                 boosted_demand = base_demand + boost
                 fake_temp = max(
                     MIN_FAKE_TEMP,
@@ -1761,6 +1835,7 @@ class PumpSteerSensor(RestoreEntity):
                         ),
                         "price_offset_c": round(fake_temp - base_fake, 2),
                         "preheat_enabled": self._preheat_enabled(cfg),
+                        **experience_attrs,
                         "preheat_boost_c": round(boost, 2),
                         "preheat_factor": round(preheat_factor, 3),
                         "preheat_strength": round(strength, 2),
@@ -1886,6 +1961,19 @@ class PumpSteerSensor(RestoreEntity):
             },
             now,
         )
+        if (
+            learn_preheat
+            and self._attributes.get("status") == "ok"
+            and not self._options_update_pending
+        ):
+            self._experience.observe(
+                now.timestamp(),
+                indoor - target,
+                outdoor,
+                water_delta,
+                mode == MODE_PI and factor == 0,
+                room_report is not None,
+            )
 
     def _send_savings_sample(
         self, now: datetime, offset_c: Any, cfg: Dict[str, Any]
