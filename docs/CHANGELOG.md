@@ -15,6 +15,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.0.0-beta.7] — Sensor recovery and temperature alarms
+
+- Resume control from valid live sensors after reload and retain the original startup grace. Confirm low-temperature alarms from fresh sparse reports independently of trend estimation.
+
 ## [3.0.0-beta.6] — Temperature sensor display names
 
 - Set an optional name next to each indoor, outdoor or monitored zone sensor and its applicable weight. Settings and the sidebar share Home Assistant area and device fallbacks and distinguish duplicate names with entity IDs.
