@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.0.0-beta.4] — Adaptive control with ordinary sensor reporting
+
+- Use Base's selected temperature sources and freshness settings for adaptive decisions. Learn recovery and preheat outcomes from new indoor reports, including unchanged temperatures.
+- Qualify recovery against the brake and release commands accepted on the same output. Preserve experience across panel and notification edits.
+- Keep the Base ramp on restart, validate optional pump observations at decision time and require a confirmed Base write after changing receivers.
+
 ## [3.0.0-beta.3] — Base compatibility
 
 - Restore the default 10 °C brake offset used by 3.0.0-beta.1. An explicitly configured brake offset still takes precedence.
