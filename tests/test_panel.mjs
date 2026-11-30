@@ -269,5 +269,7 @@ test("a missing forecast or empty comparison cannot announce an all-clear or imp
   const reason = p._explain("braking", {current_price: 0.92, current_price_unit: "SEK/kWh", comfort_floor_c: 20});
   assert.match(reason, /0,92 SEK\/kWh/);
   assert.match(reason, /gräns för dyr el/);
-  assert.doesNotMatch(reason, /P80/);
+  assert.doesNotMatch(reason, /P80|lägger till/);
+  const snapshot = {price_offset_c: 2.1, outdoor_temperature: -4.2, fake_outdoor_temperature: -2.3};
+  assert.match(p._explain("braking", snapshot), /Prisbromsen lägger till 2,1 °C/);
 });

@@ -710,15 +710,19 @@ class PumpSteerPanel extends HTMLElement {
     const sv = t === TEXT.sv;
     const unit = esc(a.current_price_unit || "");
     const price = `${this._fmt(a.current_price, 2)} ${unit}`.trim();
-    const off = this._fmt(Math.abs(num(a.price_offset_c) ?? 0), 1);
+    const brakeOffset = num(a.price_offset_c);
     const min = num(a.minutes_until_expensive);
     const minTxt = min !== null ? `${Math.round(min)} min` : "–";
     if (!Object.hasOwn(t.modes, mode)) return t.noDecision;
     switch (mode) {
-      case "braking":
+      case "braking": {
+        const contribution = brakeOffset === null ? "" : sv
+          ? ` Prisbromsen lägger till ${this._fmt(brakeOffset, 1)} °C på den ordinarie temperatursignalen.`
+          : ` Price braking adds ${this._fmt(brakeOffset, 1)} °C to the ordinary temperature-control signal.`;
         return sv
-          ? `Elpriset (${price}) ligger över dagens gräns för dyr el. PumpSteer höjer signalen till värmepumpen med ${off}° så att den drar ner. Bromsen släpper om inne går under ${this._fmt(a.comfort_floor_c)}°.`
-          : `The price (${price}) is above today's high-price threshold. PumpSteer raises the signal to the heat pump by ${off}° so it backs off. The brake releases if indoor drops below ${this._fmt(a.comfort_floor_c)}°.`;
+          ? `Elpriset (${price}) ligger över dagens gräns för dyr el.${contribution} Bromsen släpper om innetemperaturen går under ${this._fmt(a.comfort_floor_c)}°.`
+          : `The price (${price}) is above today's high-price threshold.${contribution} The brake releases if the indoor temperature drops below ${this._fmt(a.comfort_floor_c)}°.`;
+      }
       case "pre_braking":
         return sv
           ? `En dyr period börjar om ${minTxt}. Bromsen rampas in i förväg så att den är på plats när priset stiger.`
