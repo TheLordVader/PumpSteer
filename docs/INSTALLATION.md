@@ -25,7 +25,11 @@ starta om först efter driftgodkännande. Börja med Base. Under integrationens
 inställningar aktiverar **Anpassa Bases prisstyrning** experimentet. Läs
 beslutsförklaringen i den befintliga PumpSteer-panelen. Slå av samma val för
 återgång till Base. För full versionsåtergång används den sparade installationen
-och vid behov dess konfiguration.
+och dess sparade PumpSteer-poster i HA:s register, återställningsdata och
+integrationsspecifika Store. Behåll andra integrationers poster. Vid migrering
+bevaras givare, vikter, rapportåldrar och passiva zoner även när
+inställningsformuläret sparas. Börja med **Anpassa Bases prisstyrning** avstängd
+och jämför temperaturer och hjälpare med den sparade installationen.
 
 **English.** Save the installed integration directory and an HA backup before an
 approved upgrade. Extract the archive to a temporary directory and replace the
@@ -33,7 +37,11 @@ whole `custom_components/pumpsteer` directory. After the approved installation
 and HA restart, begin with Base. Enable **Adapt Base price control** in the
 integration options and read the decision in the existing sidebar panel.
 Switch the option off for immediate software rollback on the next control cycle.
-For a version rollback restore the saved integration and its configuration.
+For a version rollback restore the saved integration, its HA registry entries,
+restore state and integration-specific Store. Preserve other integrations' entries.
+A migrated setup retains its sensor weights, report-age limits, backup source and
+passive zones when saving options. Verify control temperatures and helpers with
+adaptive control off before considering activation.
 
 ## Requirements
 

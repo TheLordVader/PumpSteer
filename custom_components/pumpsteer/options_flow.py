@@ -38,27 +38,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         )
 
         if user_input is not None:
-            try:
-                entity_errors = self._validate_entities(user_input)
-                errors = {**entity_errors}
-
-                if (
-                    errors
-                    and current_data.get("adaptive_control_enabled") is True
-                    and user_input.get("adaptive_control_enabled") is False
-                ):
-                    # Rollback must work during the very outage that prompted it.
-                    self.hass.config_entries.async_update_entry(
-                        entry,
-                        options={**entry.options, "adaptive_control_enabled": False},
-                    )
-                    return self.async_abort(reason="adaptive_disabled")
-                if not errors:
-                    return self.async_create_entry(title="", data={**user_input})
-
-            except Exception as err:
-                _LOGGER.exception("Options flow save failed: %s", err)
-                errors["base"] = "unknown"
+            errors = self._validate_entities(user_input)
 
         from homeassistant import data_entry_flow
 
@@ -83,170 +63,191 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             )
         ] = str
 
-        return self.async_show_form(
-            step_id="init",
-            data_schema=vol.Schema(
-                {
-                    vol.Optional(
-                        "adaptive_control_enabled",
-                        default=current_data.get("adaptive_control_enabled", False),
-                    ): selector({"boolean": {}}),
-                    vol.Optional("heatpump_observations"): data_entry_flow.section(
-                        vol.Schema(fields),
-                        {"collapsed": "heatpump_observations" not in errors},
-                    ),
-                    vol.Required(
-                        "indoor_temp_entity",
-                        default=current_data.get("indoor_temp_entity"),
-                    ): selector(
-                        {"entity": {"domain": "sensor", "device_class": "temperature"}}
-                    ),
-                    vol.Required(
-                        "real_outdoor_entity",
-                        default=current_data.get("real_outdoor_entity"),
-                    ): selector(
-                        {"entity": {"domain": "sensor", "device_class": "temperature"}}
-                    ),
-                    vol.Optional(
-                        "weather_entity",
-                        description={
-                            "suggested_value": current_data.get("weather_entity")
-                        },
-                    ): selector({"entity": {"domain": "weather"}}),
-                    vol.Required(
+        schema = vol.Schema(
+            {
+                vol.Optional(
+                    "adaptive_control_enabled",
+                    default=current_data.get("adaptive_control_enabled", False),
+                ): selector({"boolean": {}}),
+                vol.Optional("heatpump_observations"): data_entry_flow.section(
+                    vol.Schema(fields),
+                    {"collapsed": "heatpump_observations" not in errors},
+                ),
+                vol.Required(
+                    "indoor_temp_entity",
+                    default=current_data.get("indoor_temp_entity"),
+                ): selector(
+                    {"entity": {"domain": "sensor", "device_class": "temperature"}}
+                ),
+                vol.Required(
+                    "real_outdoor_entity",
+                    default=current_data.get("real_outdoor_entity"),
+                ): selector(
+                    {"entity": {"domain": "sensor", "device_class": "temperature"}}
+                ),
+                vol.Optional(
+                    "weather_entity",
+                    description={"suggested_value": current_data.get("weather_entity")},
+                ): selector({"entity": {"domain": "weather"}}),
+                vol.Required(
+                    "electricity_price_entity",
+                    default=current_data.get(
                         "electricity_price_entity",
-                        default=current_data.get(
-                            "electricity_price_entity",
-                            "sensor.elpris_today",
-                        ),
-                    ): selector({"entity": {"domain": "sensor"}}),
-                    vol.Required(
+                        "sensor.elpris_today",
+                    ),
+                ): selector({"entity": {"domain": "sensor"}}),
+                vol.Required(
+                    "price_tomorrow_entity",
+                    default=current_data.get(
                         "price_tomorrow_entity",
-                        default=current_data.get(
-                            "price_tomorrow_entity",
-                            "sensor.elpris_tomorrow",
-                        ),
-                    ): selector({"entity": {"domain": "sensor"}}),
-                    vol.Optional(
-                        "notify_service",
-                        default=current_data.get("notify_service", ""),
-                    ): selector({"text": {}}),
-                    vol.Optional(
-                        NOTIFICATION_LEVEL_OPTION,
-                        default=current_data.get(NOTIFICATION_LEVEL_OPTION, "all"),
-                    ): selector(
-                        {
-                            "select": {
-                                "options": [
-                                    {
-                                        "value": "all",
-                                        "label": "All price notifications",
-                                    },
-                                    {"value": "braking_only", "label": "Braking only"},
-                                    {"value": "off", "label": "No price notifications"},
-                                ],
-                                "mode": "dropdown",
-                            }
-                        }
+                        "sensor.elpris_tomorrow",
                     ),
-                    vol.Optional(
-                        NOTIFICATION_COOLDOWN_OPTION,
-                        default=str(
-                            current_data.get(NOTIFICATION_COOLDOWN_OPTION, "0")
-                        ),
-                    ): selector(
-                        {
-                            "select": {
-                                "options": [
-                                    {"value": "0", "label": "No repeat limit"},
-                                    {"value": "30", "label": "30 minutes"},
-                                    {
-                                        "value": "60",
-                                        "label": "60 minutes (recommended)",
-                                    },
-                                    {"value": "120", "label": "120 minutes"},
-                                ],
-                                "mode": "dropdown",
-                            }
+                ): selector({"entity": {"domain": "sensor"}}),
+                vol.Optional(
+                    "notify_service",
+                    default=current_data.get("notify_service", ""),
+                ): selector({"text": {}}),
+                vol.Optional(
+                    NOTIFICATION_LEVEL_OPTION,
+                    default=current_data.get(NOTIFICATION_LEVEL_OPTION, "all"),
+                ): selector(
+                    {
+                        "select": {
+                            "options": [
+                                {
+                                    "value": "all",
+                                    "label": "All price notifications",
+                                },
+                                {"value": "braking_only", "label": "Braking only"},
+                                {"value": "off", "label": "No price notifications"},
+                            ],
+                            "mode": "dropdown",
                         }
-                    ),
-                    vol.Optional(
-                        "ohmigo_entity",
-                        default=current_data.get("ohmigo_entity", ""),
-                    ): selector(
-                        {
-                            "select": {
-                                "options": number_entities,
-                                "custom_value": True,
-                                "mode": "dropdown",
-                            }
+                    }
+                ),
+                vol.Optional(
+                    NOTIFICATION_COOLDOWN_OPTION,
+                    default=str(current_data.get(NOTIFICATION_COOLDOWN_OPTION, "0")),
+                ): selector(
+                    {
+                        "select": {
+                            "options": [
+                                {"value": "0", "label": "No repeat limit"},
+                                {"value": "30", "label": "30 minutes"},
+                                {
+                                    "value": "60",
+                                    "label": "60 minutes (recommended)",
+                                },
+                                {"value": "120", "label": "120 minutes"},
+                            ],
+                            "mode": "dropdown",
                         }
-                    ),
-                    vol.Optional(
-                        OHMIGO_RELAY_ENTITY,
-                        description={
-                            "suggested_value": current_data.get(OHMIGO_RELAY_ENTITY, "")
-                        },
-                    ): selector({"entity": {"domain": "switch"}}),
-                    vol.Optional(
-                        "ohmigo_interval_minutes",
-                        default=current_data.get("ohmigo_interval_minutes", 5),
-                    ): selector(
-                        {
-                            "number": {
-                                "min": 1,
-                                "max": 60,
-                                "step": 1,
-                                "unit_of_measurement": "min",
-                                "mode": "slider",
-                            }
+                    }
+                ),
+                vol.Optional(
+                    "ohmigo_entity",
+                    default=current_data.get("ohmigo_entity", ""),
+                ): selector(
+                    {
+                        "select": {
+                            "options": number_entities,
+                            "custom_value": True,
+                            "mode": "dropdown",
                         }
-                    ),
-                    vol.Optional(
-                        "modbus_service",
-                        default=current_data.get("modbus_service", ""),
-                    ): selector({"text": {}}),
-                    vol.Optional(
-                        "modbus_payload_template",
-                        default=current_data.get("modbus_payload_template", ""),
-                    ): selector({"text": {"multiline": True}}),
-                    vol.Optional(
-                        "modbus_interval_minutes",
-                        default=current_data.get("modbus_interval_minutes", 5),
-                    ): selector(
-                        {
-                            "number": {
-                                "min": 1,
-                                "max": 60,
-                                "step": 1,
-                                "unit_of_measurement": "min",
-                                "mode": "slider",
-                            }
+                    }
+                ),
+                vol.Optional(
+                    OHMIGO_RELAY_ENTITY,
+                    description={
+                        "suggested_value": current_data.get(OHMIGO_RELAY_ENTITY, "")
+                    },
+                ): selector({"entity": {"domain": "switch"}}),
+                vol.Optional(
+                    "ohmigo_interval_minutes",
+                    default=current_data.get("ohmigo_interval_minutes", 5),
+                ): selector(
+                    {
+                        "number": {
+                            "min": 1,
+                            "max": 60,
+                            "step": 1,
+                            "unit_of_measurement": "min",
+                            "mode": "slider",
                         }
-                    ),
-                    vol.Optional(
-                        SAVINGS_KWH_OPTION,
-                        default=current_data.get(
-                            SAVINGS_KWH_OPTION, DEFAULT_KWH_PER_C_HOUR
-                        ),
-                    ): selector(
-                        {
-                            "number": {
-                                "min": MIN_KWH_PER_C_HOUR,
-                                "max": MAX_KWH_PER_C_HOUR,
-                                "step": 0.01,
-                                "mode": "box",
-                            }
+                    }
+                ),
+                vol.Optional(
+                    "modbus_service",
+                    default=current_data.get("modbus_service", ""),
+                ): selector({"text": {}}),
+                vol.Optional(
+                    "modbus_payload_template",
+                    default=current_data.get("modbus_payload_template", ""),
+                ): selector({"text": {"multiline": True}}),
+                vol.Optional(
+                    "modbus_interval_minutes",
+                    default=current_data.get("modbus_interval_minutes", 5),
+                ): selector(
+                    {
+                        "number": {
+                            "min": 1,
+                            "max": 60,
+                            "step": 1,
+                            "unit_of_measurement": "min",
+                            "mode": "slider",
                         }
+                    }
+                ),
+                vol.Optional(
+                    SAVINGS_KWH_OPTION,
+                    default=current_data.get(
+                        SAVINGS_KWH_OPTION, DEFAULT_KWH_PER_C_HOUR
                     ),
-                    vol.Optional(
-                        SHOW_PANEL_OPTION,
-                        default=current_data.get(SHOW_PANEL_OPTION, False),
-                    ): selector({"boolean": {}}),
-                }
-            ),
-            errors=errors,
+                ): selector(
+                    {
+                        "number": {
+                            "min": MIN_KWH_PER_C_HOUR,
+                            "max": MAX_KWH_PER_C_HOUR,
+                            "step": 0.01,
+                            "mode": "box",
+                        }
+                    }
+                ),
+                vol.Optional(
+                    SHOW_PANEL_OPTION,
+                    default=current_data.get(SHOW_PANEL_OPTION, False),
+                ): selector({"boolean": {}}),
+            }
         )
+        if user_input is not None:
+            try:
+                if (
+                    errors
+                    and current_data.get("adaptive_control_enabled") is True
+                    and user_input.get("adaptive_control_enabled") is False
+                ):
+                    # Rollback must work during the very outage that prompted it.
+                    self.hass.config_entries.async_update_entry(
+                        entry,
+                        options={**entry.options, "adaptive_control_enabled": False},
+                    )
+                    return self.async_abort(reason="adaptive_disabled")
+                if not errors:
+                    # Only this form owns its fields. Keep migrated settings it does not display.
+                    hidden = {
+                        key: value
+                        for key, value in entry.options.items()
+                        if key not in schema.schema
+                    }
+                    return self.async_create_entry(
+                        title="", data={**hidden, **user_input}
+                    )
+
+            except Exception as err:
+                _LOGGER.exception("Options flow save failed: %s", err)
+                errors["base"] = "unknown"
+
+        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
 
     def _validate_entities(self, user_input):
         """Validate that entities exist and are available."""

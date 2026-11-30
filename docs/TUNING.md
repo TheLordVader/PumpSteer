@@ -237,7 +237,10 @@ changeover contacts. Supply readings alone cannot establish this mode.
 The **Adapt Base price control** option is off by default. Base continues to choose
 the mode, PI output, ramps, comfort limits and output transport. Once enabled, the
 option can move the current price signal toward PI by **at most 1 °C and 25% of
-its actual offset**, before normal output rounding. The sidebar explains an applied
+its actual offset**. Both limits also apply to the half-degree values sent to Ohmigo,
+using the independently rounded PI and Base values. If a half-degree step is too
+large, Ohmigo receives the same setpoint as under Base. A custom GOS template or downstream
+device can apply its own conversion. The sidebar explains an applied
 change in the existing decision card.
 
 * **Preheat** at or above target can use a smaller boost when a cheaper half hour

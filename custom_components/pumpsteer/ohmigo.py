@@ -26,6 +26,11 @@ _MODBUS_DEFAULT_INTERVAL_MINUTES: float = 5.0
 _modbus_last_push_by_entry: dict[str, datetime] = {}
 
 
+def ohmigo_setpoint(fake_temp: float) -> float:
+    """Return the half-degree value sent to the Ohmigo number service."""
+    return round(fake_temp * 2) / 2
+
+
 def _switch_entity_id(hass: HomeAssistant, entry_id: str) -> Optional[str]:
     registry = er.async_get(hass)
     return registry.async_get_entity_id("switch", DOMAIN, f"{entry_id}_ohmigo_enabled")
@@ -184,6 +189,7 @@ async def async_push_ohmigo(
     last_push_time: Optional[datetime],
     *,
     temperature_check: Optional[Callable[[], bool]] = None,
+    temperature_sources: tuple[str, ...] | None = None,
 ) -> Optional[datetime]:
     """Push fake_temp to GOS and, when configured, to an Ohmigo number entity."""
     # GOS is independent from Ohmigo and must run even if no Ohmigo entity is configured.
@@ -206,7 +212,7 @@ async def async_push_ohmigo(
         if elapsed < interval_minutes:
             return last_push_time
 
-    new_val = round(fake_temp * 2) / 2
+    new_val = ohmigo_setpoint(fake_temp)
 
     cur_state = hass.states.get(ohmigo_entity)
     within_hysteresis = False
@@ -231,7 +237,7 @@ async def async_push_ohmigo(
         )
 
     context = (
-        guard.temperature_write(output_check)
+        guard.temperature_write(output_check, source_entities=temperature_sources)
         if guard is not None and temperature_check is not None
         else nullcontext(output_check if temperature_check is not None else None)
     )

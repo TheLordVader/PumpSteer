@@ -131,7 +131,7 @@ def test_optional_water_qualification(request, bad):
     )
 
 
-def test_learned_boost_uses_only_base_output_and_reverts(request, monkeypatch):
+def test_legacy_preheat_option_alone_keeps_base_output(request, monkeypatch):
     base, states, clock = request.getfixturevalue("setup_sensor")
     opts = base._config_entry.options
     opts.update(aggressiveness=3, target_temperature=21, preheat_boost_enabled=True)
@@ -176,32 +176,13 @@ def test_learned_boost_uses_only_base_output_and_reverts(request, monkeypatch):
     t = 11 * 4800
     cats[2] = "expensive"
     original, learned = tick(t, 21.2)
-    # Inspect the two simulated receivers on a tick when both outputs are due.
-    sends = candidate.hass.services.calls[-4:]
-    assert [entry[0] for entry in sends] == ["test_output", "number"] * 2
-    assert sends[2][2]["value"] > sends[0][2]["value"]
-    assert sends[3][2]["value"] > sends[1][2]["value"]
-    attrs = candidate.extra_state_attributes
-    assert attrs["mode"] == "preheating" and attrs["experience_source"] == "room"
-    assert 0.5 <= attrs["experience_boost_factor"] < 1
-    assert learned > original
+    # An obsolete switch stored by an older installation must never bypass
+    # the single adaptive opt-in and bounded output path.
+    assert original == learned
     assert base._pi._integral == candidate._pi._integral
-    assert base._preheat_ramp == candidate._preheat_ramp
-    for dt, temp, report in [(360, 21.2, False), (420, 20.9, True)]:
-        original, learned = tick(t + dt, temp, report)
-        assert original == learned
-    cats[:] = ["expensive"] * 3
-    original, learned = tick(t + 540, 21.2)
-    assert original == learned and candidate.extra_state_attributes["mode"] == "braking"
-    assert base._brake_ramp == candidate._brake_ramp
-    original, learned = tick(t + 600, "unavailable")
-    assert (
-        original == learned and candidate.extra_state_attributes["mode"] == "safe_mode"
-    )
-    cats[:] = ["normal", "normal", "expensive"]
-    candidate._config_entry.options["experience_preheat_enabled"] = False
-    original, learned = tick(t + 660, 21.2)
-    assert original == learned and not candidate._experience.hours
+    assert candidate.extra_state_attributes["mode"] == "preheating"
+    assert not candidate._experience.hours
+    assert "adaptive_delta_c" not in candidate.extra_state_attributes
 
 
 def test_controller_uses_water_only_while_verified(request, monkeypatch):
@@ -214,9 +195,13 @@ def test_controller_uses_water_only_while_verified(request, monkeypatch):
     sensor._config_entry.options.update(
         aggressiveness=3,
         target_temperature=21,
-        experience_preheat_enabled=True,
+        adaptive_control_enabled=True,
         heatpump_observations=observations,
     )
+    # The test records the bounded continuous signal. Receiver quantization
+    # is exercised separately by the paired transport tests.
+    sensor._config_entry.options.pop("ohmigo_entity")
+    sensor._config_entry.options.pop("modbus_service")
     cats = ["normal"] * 3
     start = clock[0]
     monkeypatch.setattr(
@@ -228,6 +213,7 @@ def test_controller_uses_water_only_while_verified(request, monkeypatch):
         clock[0] = start + timedelta(seconds=t)
         states["sensor.indoor"].state = str(indoor)
         states["sensor.indoor"].last_reported = clock[0]
+        states["sensor.outdoor"].last_reported = clock[0]
         for eid, value, unit in (
             ("binary_sensor.space", mode, None),
             ("sensor.flow", str(30 + delta), "°C"),
@@ -260,11 +246,10 @@ def test_controller_uses_water_only_while_verified(request, monkeypatch):
     cats[2] = "expensive"
     t = 27 * 4800
     attrs = tick(t, 21.2, 6)
-    assert attrs["mode"] == "preheating" and attrs["experience_source"] == "water"
-    assert attrs["experience_boost_factor"] < 1
+    assert attrs["mode"] == "preheating"
+    assert attrs["adaptive_reason"] == "pi_rise"
+    assert 0 < attrs["adaptive_delta_c"] <= 1
     attrs = tick(t + 60, 21.2, 6, "off")
-    assert attrs["experience_boost_factor"] == 1
+    assert attrs["adaptive_delta_c"] == 0
     attrs = tick(t + 120, 21.2, 6)
-    assert (
-        attrs["experience_source"] == "water" and attrs["experience_boost_factor"] < 1
-    )
+    assert attrs["adaptive_reason"] == "pi_rise"

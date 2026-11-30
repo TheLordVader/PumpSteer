@@ -85,7 +85,12 @@ class OhmigoRelayGuard:
         self._temperature_check: Callable[[], bool] | None = None
 
     @contextmanager
-    def temperature_write(self, check: Callable[[], bool]):
+    def temperature_write(
+        self,
+        check: Callable[[], bool],
+        *,
+        source_entities: tuple[str, ...] | None = None,
+    ):
         """Latch source changes from before number dispatch through ACTIVE."""
         interrupted = False
 
@@ -97,15 +102,16 @@ class OhmigoRelayGuard:
         def valid():
             return not interrupted and check()
 
-        cfg = {**self.entry.data, **self.entry.options}
-        sources = [
-            cfg[key]
-            for key in ("indoor_temp_entity", "real_outdoor_entity")
-            if cfg.get(key)
-        ]
+        if source_entities is None:
+            cfg = {**self.entry.data, **self.entry.options}
+            source_entities = tuple(
+                cfg[key]
+                for key in ("indoor_temp_entity", "real_outdoor_entity")
+                if cfg.get(key)
+            )
         unsubscribe = (
-            async_track_state_change_event(self.hass, sources, changed)
-            if sources
+            async_track_state_change_event(self.hass, source_entities, changed)
+            if source_entities
             else lambda: None
         )
         try:

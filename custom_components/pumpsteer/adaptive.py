@@ -1,7 +1,35 @@
 """Bounded changes to Base price offsets, learned from completed recoveries."""
 
+import math
 from collections import deque
 from statistics import median
+
+from .ohmigo import ohmigo_setpoint
+
+
+def bounded_price_signal(base, pi, fraction, *, ohmigo):
+    """Reduce the clipped Base overlay within raw and configured output limits."""
+    if not math.isfinite(fraction) or fraction <= 0 or base == pi:
+        return base
+    limit = min(1.0, abs(pi - base) * min(fraction, 0.25))
+    candidate = base + math.copysign(limit, pi - base)
+    if abs(candidate - base) > limit:
+        candidate = math.nextafter(candidate, base)
+    if not ohmigo:
+        return candidate
+
+    nominal = ohmigo_setpoint(base)
+    wire_limit = min(1.0, abs(ohmigo_setpoint(pi) - nominal) * 0.25)
+    if abs(ohmigo_setpoint(candidate) - nominal) <= wire_limit:
+        return candidate
+
+    # Stop at the edge of the last permitted half-degree bin. An exact
+    # quarter-degree tie can round out of that bin under ties-to-even.
+    steps = math.floor(wire_limit * 2)
+    edge = nominal + math.copysign(steps / 2 + 0.25, pi - base)
+    if abs(ohmigo_setpoint(edge) - nominal) > wire_limit:
+        edge = math.nextafter(edge, base)
+    return edge
 
 
 def cheaper_window(prices, categories, slot, minutes, prebrake_minutes=0):

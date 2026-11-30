@@ -1,6 +1,7 @@
 """Drive the candidate through Base and its simulated HA output services."""
 
 import asyncio
+import math
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -8,7 +9,11 @@ from unittest.mock import AsyncMock
 import pytest
 from test_safe_mode_output import setup_sensor  # noqa: F401
 
-from custom_components.pumpsteer.adaptive import RecoveryExperience, cheaper_window
+from custom_components.pumpsteer.adaptive import (
+    RecoveryExperience,
+    bounded_price_signal,
+    cheaper_window,
+)
 from custom_components.pumpsteer.sensor import PumpSteerSensor
 
 
@@ -256,3 +261,69 @@ def test_floor_and_signal_bound(pair):
         )
         assert 0 <= original["test_output"] - adapted["test_output"] <= 1.0000001
     assert candidate._brake_ramp == 0 and original == adapted
+
+
+def test_overlay_limits_on_gos_input_and_ohmigo_command(pair, monkeypatch):
+    base, candidate, _, _, categories, tick = pair
+    for sensor in (base, candidate):
+        sensor._config_entry.options["ohmigo_interval_minutes"] = 5
+    decision = candidate._adaptive_decision
+    signals = {}
+
+    def record(now, mode, nominal, pi, extra):
+        signals.update(nominal=nominal, pi=pi)
+        return decision(now, mode, nominal, pi, extra)
+
+    monkeypatch.setattr(candidate, "_adaptive_decision", record)
+    changed = set()
+    for minute in range(160):
+        phase = minute % 80
+        categories[:] = (
+            ["normal"] * 5 + ["expensive"]
+            if phase < 30
+            else ["expensive"] * 6
+            if phase < 65
+            else ["normal"] * 6
+        )
+        indoor = 21.2 if phase < 30 else 20.2 + (minute % 9) * 0.03
+        signals.clear()
+        ordinary, adapted = tick(indoor)
+        if not signals:
+            assert ordinary == adapted
+            continue
+        for output in ordinary:
+            nominal, pi = signals["nominal"], signals["pi"]
+            if output == "number":
+                nominal, pi = round(2 * nominal) / 2, round(2 * pi) / 2
+            assert ordinary[output] == nominal
+            delta = adapted[output] - nominal
+            assert abs(delta) <= min(1, abs(pi - nominal) * 0.25)
+            assert delta * (pi - nominal) >= 0
+            if delta:
+                changed.add(output)
+    assert changed == {"number", "test_output"}
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_half_degree_ties_and_clipped_base(sign):
+    # Both parities of ties-to-even, and one float on either side.
+    for tie in (0.25, 0.75, 1.25, 1.75):
+        for base in (math.nextafter(tie, 0), tie, math.nextafter(tie, 2)):
+            base *= sign
+            for pi in (-20.0, -1.75, -0.25, 0.25, 1.75, 25.0):
+                for fraction in (0, 0.125, 0.25, 1):
+                    adapted = bounded_price_signal(base, pi, fraction, ohmigo=True)
+                    for nominal, reference, value in (
+                        (base, pi, adapted),
+                        tuple(round(x * 2) / 2 for x in (base, pi, adapted)),
+                    ):
+                        assert abs(value - nominal) <= min(
+                            1, abs(reference - nominal) / 4
+                        )
+                        assert (value - nominal) * (reference - nominal) >= 0
+    for bound in (-20.0, 25.0):
+        assert bounded_price_signal(bound, bound, 0.25, ohmigo=True) == bound
+    # The Ohmigo cap only restricts configured Ohmigo paths. An unmodified
+    # GOS template can accept this in-between value without quantization.
+    assert bounded_price_signal(0.25, 1.25, 0.25, ohmigo=False) == 0.5
+    assert bounded_price_signal(0.25, 1.25, 0.25, ohmigo=True) == 0.25
