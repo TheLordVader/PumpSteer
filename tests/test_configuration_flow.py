@@ -60,7 +60,8 @@ def flow(monkeypatch):
         options={"future_setting": {"keep": ["me"]}},
     )
     states = {
-        value: SimpleNamespace(state="1") for value in instance.entry.data.values()
+        value: SimpleNamespace(state="1", attributes={})
+        for value in instance.entry.data.values()
     }
 
     def update(entry, *, data, options):
@@ -80,7 +81,11 @@ def flow(monkeypatch):
 def test_setup_requires_three_sources_preserves_output_off_and_opens_panel(flow):
     setup = Setup()
     setup.hass = flow.hass
-    assert schema_keys(step(setup, "user")) == set(flow.entry.data)
+    assert schema_keys(step(setup, "user")) == {
+        *flow.entry.data,
+        "indoor_temp_name_1",
+        "outdoor_temp_name_1",
+    }
     flow.hass.states["sensor.out"].state = "unavailable"
     assert step(setup, "user", flow.entry.data)["errors"] == {
         "real_outdoor_entity": "entity_unavailable"
@@ -90,6 +95,17 @@ def test_setup_requires_three_sources_preserves_output_off_and_opens_panel(flow)
     assert result["data"] == flow.entry.data and result["options"] == {
         "show_panel": True
     }
+    named = step(
+        setup,
+        "user",
+        {
+            **flow.entry.data,
+            "indoor_temp_name_1": "  Kök  ",
+            "outdoor_temp_name_1": "   ",
+        },
+    )
+    assert named["data"] == flow.entry.data
+    assert named["options"] == {"show_panel": True, "indoor_temp_name_1": "Kök"}
 
 
 def test_contextual_navigation_and_existing_generic_output_fields(flow):
@@ -101,20 +117,25 @@ def test_contextual_navigation_and_existing_generic_output_fields(flow):
         "outputs",
         "preferences",
     ]
-    assert step(flow, "temperatures")["menu_options"] == ["sensors", "report_age"]
-    flow.entry.data["indoor_temp_entity_3"] = "sensor.attic"
-    assert step(flow, "temperatures")["menu_options"] == [
-        "sensors",
-        "weights",
+    flow.hass.states["sensor.room"].attributes["friendly_name"] = "Kitchen"
+    menu = step(flow, "temperatures")
+    assert menu["menu_options"] == [
+        "indoor_1",
+        "add_indoor",
+        "outdoor",
+        "backup_outdoor",
         "report_age",
     ]
-    weights = step(flow, "weights")
-    assert weights["description_placeholders"]["sources"].splitlines() == [
-        "- **1** · `sensor.room`",
-        "- **3** · `sensor.attic`",
-    ]
-    assert schema_keys(weights) == {
-        "indoor_temp_weight_1",
+    assert menu["description_placeholders"]["indoor_temp_entity"] == " · Kitchen"
+    flow.entry.data["indoor_temp_entity_3"] = "sensor.attic"
+    flow.entry.options["indoor_temp_name_3"] = "Loft"
+    menu = step(flow, "temperatures")
+    assert menu["menu_options"][:3] == ["indoor_1", "indoor_3", "add_indoor"]
+    assert menu["description_placeholders"]["indoor_temp_entity_3"] == " · Loft"
+    assert step(flow, "add_indoor")["step_id"] == "indoor_2"
+    assert schema_keys(step(flow, "indoor_3")) == {
+        "indoor_temp_entity_3",
+        "indoor_temp_name_3",
         "indoor_temp_weight_3",
     }
     assert step(flow, "pump")["menu_options"] == ["observations", "adaptation"]
@@ -129,7 +150,7 @@ def test_contextual_navigation_and_existing_generic_output_fields(flow):
     ("task", "values"),
     [
         ("adaptation", {"adaptive_control_enabled": False}),
-        ("weights", {}),
+        ("indoor_1", {"indoor_temp_entity": "sensor.room"}),
         ("report_age", {}),
         ("ohmigo", {}),
         ("generic_output", {}),
@@ -215,21 +236,25 @@ def test_clear_selected_fields_in_data_or_options_without_resurrecting_sources(
 
 
 def test_missing_optional_giver_and_duplicate_sensor_leave_original_inputs(flow):
-    base = {
-        k: flow.entry.data[k] for k in ("indoor_temp_entity", "real_outdoor_entity")
-    }
-    assert step(flow, "sensors", {**base, "indoor_temp_entity_2": "sensor.room"})[
+    assert step(flow, "indoor_2", {"indoor_temp_entity_2": "sensor.room"})[
         "errors"
     ] == {"indoor_temp_entity_2": "duplicate_sensor"}
-    assert step(flow, "sensors", {**base, "outdoor_temp_entity_2": "sensor.missing"})[
+    assert step(flow, "backup_outdoor", {"outdoor_temp_entity_2": "sensor.missing"})[
         "errors"
     ] == {"outdoor_temp_entity_2": "entity_not_found"}
     flow.hass.states["sensor.out"].state = "unavailable"
-    flow.hass.states["sensor.backup"] = SimpleNamespace(state="-4")
-    result = step(flow, "sensors", {**base, "outdoor_temp_entity_2": "sensor.backup"})
+    flow.hass.states["sensor.backup"] = SimpleNamespace(state="-4", attributes={})
+    result = step(
+        flow,
+        "backup_outdoor",
+        {"outdoor_temp_entity_2": "sensor.backup", "outdoor_temp_name_2": " Norr "},
+    )
     assert result["data"]["outdoor_temp_entity_2"] == "sensor.backup"
+    assert result["data"]["outdoor_temp_name_2"] == "Norr"
     flow.entry.options.update(result["data"])
-    assert "outdoor_temp_entity_2" not in step(flow, "sensors", base)["data"]
+    removed = step(flow, "backup_outdoor", {"outdoor_temp_name_2": "Norr"})
+    assert "outdoor_temp_entity_2" not in removed["data"]
+    assert "outdoor_temp_name_2" not in removed["data"]
 
 
 def test_migrated_weights_age_and_cooldown_keep_location_and_type(flow):
@@ -240,15 +265,92 @@ def test_migrated_weights_age_and_cooldown_keep_location_and_type(flow):
         notification_cooldown_minutes=60,
     )
     for task, values in [
-        ("weights", {"indoor_temp_weight_1": 5678.0}),
+        (
+            "indoor_1",
+            {"indoor_temp_entity": "sensor.room", "indoor_temp_weight_1": 5678.0},
+        ),
         ("report_age", {"temperature_report_max_age_minutes": 10081.25}),
         ("notifications", {"notification_cooldown_minutes": "60"}),
     ]:
         assert step(flow, task, values)["data"] == flow.entry.options
     flow.hass.config_entries.async_update_entry.assert_not_called()
-    assert step(flow, "weights", {"indoor_temp_weight_2": 0})["errors"] == {
-        "indoor_temp_weight_2": "positive_number"
-    }
+    assert step(
+        flow,
+        "indoor_2",
+        {"indoor_temp_entity_2": "sensor.annex", "indoor_temp_weight_2": 0},
+    )["errors"] == {"indoor_temp_weight_2": "positive_number"}
+
+
+@pytest.mark.parametrize("old_weight", [None, "5678.50", -3, 0])
+def test_rename_during_outage_keeps_migrated_weight_type_and_other_inputs(
+    flow, old_weight
+):
+    flow.entry.data["indoor_temp_entity_2"] = "sensor.room"  # Migrated duplicate.
+    if old_weight is not None:
+        flow.entry.data["indoor_temp_weight_2"] = old_weight
+    saved = dict(flow.entry.data)
+    flow.hass.states.clear()
+    fields = {"indoor_temp_entity_2": "sensor.room", "indoor_temp_name_2": "  Annex  "}
+    if old_weight is not None:
+        fields["indoor_temp_weight_2"] = float(old_weight)
+    step(flow, "indoor_2")
+    result = step(flow, "indoor_2", fields)
+    assert result["data"] == {**flow.entry.options, "indoor_temp_name_2": "Annex"}
+    assert flow.entry.data == saved
+    flow.hass.config_entries.async_update_entry.assert_not_called()
+
+
+def test_single_slot_clear_alias_and_remove_source_preserve_saved_weight(flow):
+    flow.entry.data.update(
+        indoor_temp_entity_3="sensor.attic",
+        indoor_temp_name_3="Old",
+        indoor_temp_weight_3="2.50",
+    )
+    flow.entry.options["indoor_temp_name_3"] = "Override"
+    fields = {"indoor_temp_entity_3": "sensor.attic", "indoor_temp_weight_3": 2.5}
+    result = step(flow, "indoor_3", {**fields, "indoor_temp_name_3": "  "})
+    assert "indoor_temp_name_3" not in {**flow.entry.data, **result["data"]}
+    assert flow.entry.data["indoor_temp_weight_3"] == "2.50"
+    flow.entry.options.update(result["data"])
+    assert (
+        step(flow, "indoor_3")["description_placeholders"]["source"]
+        == " · sensor.attic"
+    )
+    removed = step(flow, "indoor_3", {"indoor_temp_weight_3": 2.5})
+    effective = {**flow.entry.data, **removed["data"]}
+    assert "indoor_temp_entity_3" not in effective
+    assert effective["indoor_temp_weight_3"] == "2.50"
+
+
+def test_open_sensor_edit_cannot_rename_a_concurrent_replacement(flow):
+    step(flow, "outdoor")
+    flow.entry.options["real_outdoor_entity"] = "sensor.new"
+    stale = step(
+        flow,
+        "outdoor",
+        {"real_outdoor_entity": "sensor.out", "outdoor_temp_name_1": "Roof"},
+    )
+    assert stale["errors"] == {"base": "settings_changed"}
+    assert stale["description_placeholders"]["source"] == " · sensor.new"
+    assert "outdoor_temp_name_1" not in flow.entry.options
+
+
+def test_zone_alias_is_optional_and_dynamic_names_remain_in_plain_text(flow):
+    source = "sensor.room"
+    friendly = "[Loft](https://example.invalid)"
+    flow.hass.states[source].attributes["friendly_name"] = friendly
+    flow.entry.data["zone_1_entity"] = source
+    menu = step(flow, "zones")
+    assert menu["description_placeholders"]["zone_1"] == f" · {friendly}"
+    form = step(flow, "zone_1")
+    assert form["description_placeholders"]["source"] == f" · {friendly}"
+    result = step(flow, "zone", {"entity": source, "name": "  Loft  "})
+    assert result["data"] == {**flow.entry.options, "zone_1_name": "Loft"}
+    flow.entry.options.update(result["data"])
+    assert step(flow, "zone_1")["description_placeholders"]["source"] == " · Loft"
+    cleared = step(flow, "zone", {"entity": source, "name": " "})
+    assert "zone_1_name" not in cleared["data"]
+    assert flow.entry.data["zone_1_entity"] == source
 
 
 def test_adaptation_off_during_outage_and_checks_sources_before_enabling(flow):
@@ -298,7 +400,11 @@ def test_monitor_rooms_use_existing_slots_and_preserve_other_rooms(flow):
     )
     flow.entry.options.update(zone_3_threshold=5, zone_4_entity="sensor.attic")
     assert step(flow, "zones")["menu_options"] == ["zone_3", "zone_4", "add_zone"]
-    assert step(flow, "add_zone")["description_placeholders"] == {"slot": "1"}
+    assert step(flow, "zones")["description_placeholders"]["zone_3"] == " · Cellar"
+    assert step(flow, "add_zone")["description_placeholders"] == {
+        "slot": "1",
+        "source": "",
+    }
     flow.hass.states["sensor.room2"] = SimpleNamespace(state="17")
     result = step(
         flow,
@@ -380,3 +486,11 @@ def test_all_native_steps_have_matching_translations(flow):
                 assert set(result["menu_options"]) <= set(labels["menu_options"])
             else:
                 assert schema_keys(result) == set(labels["data"])
+            # HA renders descriptions and field help as Markdown. Sensor names
+            # belong in native text labels, where arbitrary names stay literal.
+            name_keys = set(result.get("description_placeholders") or {}) - {"slot"}
+            for description in (
+                labels.get("description", ""),
+                *labels.get("data_description", {}).values(),
+            ):
+                assert all("{" + key + "}" not in description for key in name_keys)

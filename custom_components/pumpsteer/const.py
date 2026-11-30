@@ -17,3 +17,14 @@ NOTIFICATION_LEVELS = frozenset(
     {NOTIFICATION_LEVEL_ALL, NOTIFICATION_LEVEL_BRAKING_ONLY, NOTIFICATION_LEVEL_OFF}
 )
 NOTIFICATION_COOLDOWN_CHOICES = (0, 30, 60, 120)
+
+# Display options belong to sensor slots and are excluded from control settings.
+NAME_KEYS = {
+    "indoor_temp_entity": "indoor_temp_name_1",
+    "indoor_temp_entity_2": "indoor_temp_name_2",
+    "indoor_temp_entity_3": "indoor_temp_name_3",
+    "real_outdoor_entity": "outdoor_temp_name_1",
+    "outdoor_temp_entity_2": "outdoor_temp_name_2",
+    **{f"zone_{i}_entity": f"zone_{i}_name" for i in range(1, 5)},
+}
+NAME_OPTIONS = frozenset(NAME_KEYS.values())

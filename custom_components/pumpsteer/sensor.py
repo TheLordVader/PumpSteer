@@ -28,6 +28,7 @@ from .temperature_inputs import read_inputs, report_cutoff
 from .thermal_model import ThermalModel, VALIDATION_BASIS
 
 from .const import (
+    NAME_OPTIONS,
     NOTIFICATION_COOLDOWN_OPTION,
     NOTIFICATION_LEVEL_OPTION,
     SAVINGS_KWH_OPTION,
@@ -587,7 +588,7 @@ class PumpSteerSensor(RestoreEntity):
         }
         return {
             key: value for key, value in options.items()
-            if key not in passive and not key.startswith("zone_")
+            if key not in passive and key not in NAME_OPTIONS and not key.startswith("zone_")
         }
 
     def _cfg(self) -> Dict[str, Any]:

@@ -3,10 +3,12 @@
     "step": {
       "user": {
         "title": "Connect PumpSteer",
-        "description": "Choose the sensors for your home. You can connect a heat pump output and add other sources later in Configure.",
+        "description": "Choose the sensors for your home. You can connect a heat pump output and add other sources later in Configure. Leave the display names empty to use the Home Assistant names.",
         "data": {
           "indoor_temp_entity": "Indoor sensor",
+          "indoor_temp_name_1": "Indoor display name",
           "real_outdoor_entity": "Outdoor sensor",
+          "outdoor_temp_name_1": "Outdoor display name",
           "electricity_price_entity": "Electricity price today"
         },
         "data_description": {
@@ -36,29 +38,72 @@
       "temperatures": {
         "title": "Temperature sensors",
         "menu_options": {
-          "sensors": "Indoor and outdoor sensors",
-          "weights": "Indoor sensor weights",
+          "indoor_1": "Indoor sensor 1{indoor_temp_entity}",
+          "indoor_2": "Indoor sensor 2{indoor_temp_entity_2}",
+          "indoor_3": "Indoor sensor 3{indoor_temp_entity_3}",
+          "add_indoor": "Add an indoor sensor",
+          "outdoor": "Outdoor sensor{real_outdoor_entity}",
+          "backup_outdoor": "Backup outdoor sensor{outdoor_temp_entity_2}",
           "report_age": "Report age limits"
         }
       },
-      "sensors": {
-        "title": "Indoor and outdoor sensors",
-        "description": "Add up to two more rooms to the indoor average. A backup outdoor sensor takes over when the main sensor has no valid reading.",
+      "indoor_1": {
+        "title": "Indoor sensor 1{source}",
         "data": {
-          "indoor_temp_entity": "Indoor sensor",
-          "real_outdoor_entity": "Outdoor sensor",
-          "indoor_temp_entity_2": "Second indoor sensor",
-          "indoor_temp_entity_3": "Third indoor sensor",
-          "outdoor_temp_entity_2": "Backup outdoor sensor"
+          "indoor_temp_entity": "Temperature sensor",
+          "indoor_temp_name_1": "Display name",
+          "indoor_temp_weight_1": "Weight in the indoor average"
+        },
+        "data_description": {
+          "indoor_temp_name_1": "Leave empty to use the Home Assistant name.",
+          "indoor_temp_weight_1": "An empty weight counts as 1. A sensor with weight 2 contributes twice as much as one with weight 1."
         }
       },
-      "weights": {
-        "title": "Indoor sensor weights",
-        "description": "Empty weights count as 1. A sensor with weight 2 contributes twice as much as one with weight 1.\n\n{sources}",
+      "indoor_2": {
+        "title": "Indoor sensor 2{source}",
+        "description": "Clear the sensor to remove it from the indoor average.",
         "data": {
-          "indoor_temp_weight_1": "Weight for the first sensor",
-          "indoor_temp_weight_2": "Weight for the second sensor",
-          "indoor_temp_weight_3": "Weight for the third sensor"
+          "indoor_temp_entity_2": "Temperature sensor",
+          "indoor_temp_name_2": "Display name",
+          "indoor_temp_weight_2": "Weight in the indoor average"
+        },
+        "data_description": {
+          "indoor_temp_name_2": "Leave empty to use the Home Assistant name.",
+          "indoor_temp_weight_2": "An empty weight counts as 1. A sensor with weight 2 contributes twice as much as one with weight 1."
+        }
+      },
+      "indoor_3": {
+        "title": "Indoor sensor 3{source}",
+        "description": "Clear the sensor to remove it from the indoor average.",
+        "data": {
+          "indoor_temp_entity_3": "Temperature sensor",
+          "indoor_temp_name_3": "Display name",
+          "indoor_temp_weight_3": "Weight in the indoor average"
+        },
+        "data_description": {
+          "indoor_temp_name_3": "Leave empty to use the Home Assistant name.",
+          "indoor_temp_weight_3": "An empty weight counts as 1. A sensor with weight 2 contributes twice as much as one with weight 1."
+        }
+      },
+      "outdoor": {
+        "title": "Outdoor sensor{source}",
+        "data": {
+          "real_outdoor_entity": "Temperature sensor",
+          "outdoor_temp_name_1": "Display name"
+        },
+        "data_description": {
+          "outdoor_temp_name_1": "Leave empty to use the Home Assistant name."
+        }
+      },
+      "backup_outdoor": {
+        "title": "Backup outdoor sensor{source}",
+        "description": "The backup takes over when the main outdoor sensor has no valid reading. Clear the sensor to remove the backup.",
+        "data": {
+          "outdoor_temp_entity_2": "Temperature sensor",
+          "outdoor_temp_name_2": "Display name"
+        },
+        "data_description": {
+          "outdoor_temp_name_2": "Leave empty to use the Home Assistant name."
         }
       },
       "report_age": {
@@ -190,19 +235,19 @@
       "zones": {
         "title": "Monitored rooms",
         "menu_options": {
-          "zone_1": "Room 1",
-          "zone_2": "Room 2",
-          "zone_3": "Room 3",
-          "zone_4": "Room 4",
+          "zone_1": "Room 1{zone_1}",
+          "zone_2": "Room 2{zone_2}",
+          "zone_3": "Room 3{zone_3}",
+          "zone_4": "Room 4{zone_4}",
           "add_zone": "Add a room"
         }
       },
       "zone": {
-        "title": "Room {slot}",
+        "title": "Room {slot}{source}",
         "description": "Monitor this room separately from the heating control. Clearing the sensor of an existing room removes its settings.",
         "data": {
           "entity": "Room temperature sensor",
-          "name": "Room name",
+          "name": "Display name",
           "profile": "Active temperature limit",
           "threshold": "Maintenance temperature limit",
           "comfort_threshold": "Comfort temperature limit",
@@ -212,6 +257,7 @@
           "notify_service": "Notification action"
         },
         "data_description": {
+          "name": "Leave empty to use the Home Assistant name.",
           "notify_service": "Leave empty to use the default action for room alerts."
         }
       }

@@ -62,12 +62,14 @@ polling cycle after saving.
 
 Choose the task you want to change. Saving a task retains the rest of the installation.
 
-- **Temperature sensors** groups indoor inputs, relative weights, the backup outdoor sensor and report age. The panel shows which sensors contributed to the last calculation.
+- **Temperature sensors** groups indoor inputs, relative weights, the backup outdoor sensor and report age. Select a sensor to edit its optional display name and, for an indoor sensor, its weight. The panel shows which sensors contributed to the last calculation.
 - **Electricity prices and weather** selects the price source and optional forecast.
 - **Heat pump** groups optional telemetry, calibration and the switch for adaptive price control. The panel explains the current decision and shows the observed experience available to the controller.
-- **Monitored rooms** configures up to four extra zones for observation and alerts.
+- **Monitored rooms** configures up to four extra zones for observation and alerts. Each zone also has an optional display name.
 - **Output connections** configures how the control signal reaches a receiver.
 - **Panel and notifications** controls sidebar visibility and alerts.
+
+When a display name is empty, PumpSteer uses the Home Assistant area and entity name together, then the device name, then the entity’s display name, and finally its ID. Sensors that would have the same caption show their entity IDs alongside it. Renaming a sensor in PumpSteer only changes how it is displayed.
 
 | Field | Description | Default |
 |---|---|---|

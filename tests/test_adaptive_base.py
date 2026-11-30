@@ -723,3 +723,49 @@ def test_changed_destination_receives_base_before_adaptation(
     assert first and adapted
     assert candidate.extra_state_attributes["adaptive_reason"] == "cheaper"
     assert first != adapted
+
+
+def test_display_names_preserve_adaptive_memory_and_decisions(pair):
+    reference, renamed, _, clock, prices, tick = pair
+    reference._config_entry.options["adaptive_control_enabled"] = True
+    for _ in range(10):
+        original, candidate = tick()
+        assert candidate == original
+    for sensor in (reference, renamed):
+        sensor._recovery.history.append((clock[0].timestamp(), 0.6))
+    original_cfg = renamed._cfg()
+    learners = (renamed._experience, renamed._recovery)
+    confirmed = renamed._confirmed_output_destinations.copy()
+    last_push = renamed._ohmigo_last_push
+    previous_calls = list(renamed.hass.services.calls)
+    renamed._config_entry.options.update(
+        indoor_temp_name_1="Vardagsrum",
+        indoor_temp_name_2="Kontor",
+        indoor_temp_name_3="Hall",
+        outdoor_temp_name_1="Trädgård",
+        outdoor_temp_name_2="Reserv",
+        zone_1_name="Källare",
+    )
+    asyncio.run(
+        renamed.async_options_update_listener(renamed.hass, renamed._config_entry)
+    )
+    assert renamed._cfg() == original_cfg
+    assert (renamed._experience, renamed._recovery) == learners
+    assert renamed._recovery.history == reference._recovery.history
+    assert renamed._confirmed_output_destinations == confirmed
+    assert renamed._ohmigo_last_push == last_push
+    assert renamed.hass.services.calls == previous_calls
+    for category, temperature in (
+        ("normal", 21.2),
+        ("expensive", 20.1),
+        ("normal", 20.1),
+    ):
+        prices[:] = [category] * len(prices)
+        original, candidate = tick(temperature)
+        assert candidate == original
+        assert (
+            renamed.extra_state_attributes["adaptive_reason"]
+            == reference.extra_state_attributes["adaptive_reason"]
+        )
+        assert renamed._recovery.history == reference._recovery.history
+        assert renamed._experience.hours == reference._experience.hours

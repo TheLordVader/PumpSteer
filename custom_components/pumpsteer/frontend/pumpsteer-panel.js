@@ -22,6 +22,7 @@ const TEXT = {
     noPumpSignals: "Inga extra pumpsignaler visas. PumpSteer kan styra värmen med temperaturgivarna ändå.", adaptiveOn: "Adaptiv styrning på", adaptiveOff: "Adaptiv styrning av",
     noDecision: "Väntar på ett aktuellt styrbeslut.", daily: "Värmestyrning", moreControls: "Fler reglage",
     signal: "Signal till pumpen", outdoor: "Utomhus", sensors: "Temperaturkällor", sourceIntro: "Värdena kommer från Home Assistant. Urvalet gäller det senaste styrbeslutet.", model: "Inlärning",
+    zone: "Zon", monitored: "Endast övervakning",
     primary: "Ordinarie", backup: "Reserv", used: "Används", standby: "Används inte", unconfirmed: "Urval okänt",
     usedIndoor: "innegivare används", noSources: "Uppgifter om valda källor saknas.", weight: "Vikt", weightHelp: "Rumstemperaturen är ett viktat medelvärde av de innegivare som används. Om en givare faller bort fördelas vikten mellan de övriga.", piDrift: "Typisk temperaturändring under observerade PI-timmar",
     pumpInputs: "Signaler från värmepumpen", thermalModel: "Husets avsvalning", confidence: "Modellens tillförlitlighet",
@@ -145,6 +146,7 @@ const TEXT = {
     noPumpSignals: "No extra heat pump signals are shown. PumpSteer can still control heating using the temperature sensors.", adaptiveOn: "Adaptive control on", adaptiveOff: "Adaptive control off",
     noDecision: "Waiting for a current control decision.", daily: "Heating controls", moreControls: "More controls",
     signal: "Signal to heat pump", outdoor: "Outdoor", sensors: "Temperature sources", sourceIntro: "Values come from Home Assistant. Source selection reflects the last control decision.", model: "Learning",
+    zone: "Zone", monitored: "Monitoring only",
     primary: "Primary", backup: "Backup", used: "In use", standby: "Not in use", unconfirmed: "Selection unknown",
     usedIndoor: "indoor sensors in use", noSources: "No source selection details available.", weight: "Weight", weightHelp: "Indoor temperature is the weighted average of the sensors in use. If one drops out, the remaining sensors share its weight.", piDrift: "Typical room temperature change during observed PI hours",
     pumpInputs: "Heat pump signals", thermalModel: "House cooling", confidence: "Model confidence",
@@ -350,11 +352,14 @@ class PumpSteerPanel extends HTMLElement {
 
   set hass(hass) {
     const changed = !this._hass || hass.connection !== this._hass.connection;
+    const registryChanged = this._hass && (
+      hass.entities !== this._hass.entities || hass.devices !== this._hass.devices || hass.areas !== this._hass.areas
+    );
     this._hass = hass;
     if (changed && this.isConnected) {
       this._watchConnection(hass.connection);
-      this._loadEntities();
     }
+    if ((changed || registryChanged) && this.isConnected) this._loadEntities(registryChanged);
     this._scheduleRender();
   }
 
@@ -386,6 +391,7 @@ class PumpSteerPanel extends HTMLElement {
     window.addEventListener("focus", this._refreshEntities);
     window.addEventListener("keydown", this._onKey);
     this._statsTimer = setInterval(() => {
+      this._loadEntities();
       this._statsKey = null;
       this._histKey = null;
       this._scheduleRender();
@@ -409,10 +415,13 @@ class PumpSteerPanel extends HTMLElement {
     return this._hass?.locale?.language || this._hass?.language || "en";
   }
 
-  async _loadEntities() {
+  async _loadEntities(registryChanged = false) {
     if (!this._hass) return;
     const connection = this._hass.connection;
-    if (this._entityRequest && this._entityRequest.connection === connection) return;
+    if (this._entityRequest && this._entityRequest.connection === connection) {
+      if (registryChanged) this._entityRequest.refreshAgain = true;
+      return;
+    }
     const request = {connection};
     this._entityRequest = request;
     try {
@@ -443,6 +452,7 @@ class PumpSteerPanel extends HTMLElement {
     } finally {
       if (this._entityRequest === request) {
         this._entityRequest = null;
+        if (request.refreshAgain) this._loadEntities();
         this._lastSig = null;
         this._scheduleRender();
       }
@@ -471,7 +481,12 @@ class PumpSteerPanel extends HTMLElement {
     // Re-render only when one of our entities changed (hass updates are frequent).
     const parts = Object.values(this._ids).map((id) => this._hass.states[id]?.last_updated || "");
     const sources = this._entries?.[this._entryIndex]?.sources;
-    const inputIds = [...(sources?.indoor || []).map((r) => r.entity_id), ...Object.values(sources?.outdoor || {}), ...Object.values(sources?.telemetry || {})];
+    const inputIds = [
+      ...(sources?.indoor || []).map((row) => row.entity_id),
+      ...Object.values(sources?.outdoor || {}),
+      ...(sources?.zones || []).map((row) => row.entity_id),
+      ...Object.values(sources?.telemetry || {}),
+    ];
     for (const id of inputIds) parts.push(this._hass.states[id]?.last_updated || "");
     return [this._view, this._lang, this._hass.language, this._actionError, this._hass.user?.is_admin, parts.join("|"), this._range, this._entryIndex, this._statsKey, this._narrow, !!this._stats, this._histHours, this._histKey, [...this._helpOpen].join(","), this._confirm ? this._confirm.key : ""].join("#");
   }
@@ -1465,9 +1480,9 @@ class PumpSteerPanel extends HTMLElement {
     const inUse = indoors.filter(({entity_id}) => activeIndoor?.includes(entity_id)).length;
     const preview = activeIndoor && indoors.length ? `${inUse}/${indoors.length} ${t.usedIndoor}` : t.unconfirmed;
     const stateOf = (id) => this._hass.states[id];
-    const sensor = (id, category, active) => {
+    const sensor = (id, category, active, resolvedName) => {
       const state = stateOf(id);
-      const name = state?.attributes?.friendly_name || id;
+      const name = resolvedName || state?.attributes?.friendly_name || id;
       let val = state?.state;
       const available = val != null && !["unknown", "unavailable", ""].includes(val);
       if (!available) val = t.unavailable;
@@ -1479,13 +1494,16 @@ class PumpSteerPanel extends HTMLElement {
       }
       return `<div class="source"><div><strong>${esc(name)}</strong><small>${esc(category)}${active === undefined ? "" : ` · ${active === null ? t.unconfirmed : active ? t.used : t.standby}`}</small></div><b>${esc(val)}</b></div>`;
     };
-    const sources = indoors.map(({entity_id, weight}) => sensor(entity_id,
+    const sources = indoors.map(({entity_id, weight, name}) => sensor(entity_id,
       indoors.length > 1 && num(weight) !== null ? `${t.indoor} · ${t.weight} ${Number(weight).toLocaleString(this._lang, {maximumSignificantDigits: 15})}` : t.indoor,
-      activeIndoor ? activeIndoor.includes(entity_id) : null));
+      activeIndoor ? activeIndoor.includes(entity_id) : null, name));
     const outdoor = cfg?.outdoor || (this._hass.states[coverage.outdoor_active] ? {primary: coverage.outdoor_active} : {});
     for (const [role, id] of Object.entries(outdoor)) {
       if (id) sources.push(sensor(id, `${t.outdoor} · ${role === "backup" ? t.backup : t.primary}`,
-        Object.hasOwn(coverage, "outdoor_active") ? coverage.outdoor_active === id : null));
+        Object.hasOwn(coverage, "outdoor_active") ? coverage.outdoor_active === id : null, cfg?.outdoor_names?.[role]));
+    }
+    for (const {slot, entity_id, name} of cfg?.zones || []) {
+      sources.push(sensor(entity_id, `${t.zone} ${slot} · ${t.monitored}`, undefined, name));
     }
     const telemetry = Object.entries(cfg?.telemetry || {}).filter(([role, id]) => id && Object.hasOwn(t.telemetryLabels, role));
     const pumpRows = telemetry.map(([role, id]) => sensor(id, t.telemetryLabels[role])).join("");

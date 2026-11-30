@@ -111,6 +111,33 @@ test("source disclosure reports the selected indoor mix, reserve, missing sensor
   assert.match(p._sources({temperature_sources: {outdoor_active: "sensor.missing_outdoor"}}, cfg), /Backup · Not in use<\/small><\/div><b>4.0 °C/);
 });
 
+test("slot names take precedence even when unavailable and zones stay outside the control mix", () => {
+  for (const [language, mix, zone] of [["sv", "1/1 innegivare används", "Zon 4 · Endast övervakning"],
+    ["en", "1/1 indoor sensors in use", "Zone 4 · Monitoring only"]]) {
+    const {p, states} = panel(language);
+    const cfg = {
+      indoor: [{entity_id: "sensor.room", weight: 1, name: "Dining <Room>"}],
+      outdoor: {primary: "sensor.out", backup: "sensor.reserve"},
+      outdoor_names: {primary: "North wall", backup: "Garden & shed"},
+      zones: [{slot: 4, entity_id: "sensor.cellar", name: "Cellar <East>"}],
+    };
+    p._entries[0].sources = cfg;
+    for (const id of ["sensor.room", "sensor.out", "sensor.cellar"]) {
+      states[id] = {state: "19", attributes: {friendly_name: "Old HA name"}, last_updated: "t1"};
+    }
+    const a = {temperature_sources: {indoor_active: ["sensor.room", "sensor.cellar"], outdoor_active: "sensor.out"}};
+    const html = p._sources(a, cfg);
+    for (const text of [mix, zone, "Dining &lt;Room&gt;", "North wall", "Garden &amp; shed", "Cellar &lt;East&gt;"]) {
+      assert.ok(html.includes(text), text);
+    }
+    assert.ok(html.includes(zone + "</small>"));
+    assert.doesNotMatch(html, /Old HA name|sensor.reserve|<Room>|<East>/);
+    const signature = p._signature();
+    states["sensor.cellar"].last_updated = "t2";
+    assert.notEqual(p._signature(), signature);
+  }
+});
+
 test("thermal confidence, adaptive memory, Base and fallback explanations reflect the available evidence", () => {
   const {p} = panel();
   const a = {thermal_confidence_percent: 50, thermal_validated_sessions: 2,
@@ -232,6 +259,28 @@ test("running a refresh twice coalesces the call and ignores results from a disc
   resolvers[0]([{entry_id: "old", title: "Old", entities: {}}]);
   await first;
   assert.deepEqual(p._entries, expected);
+});
+
+test("registry changes refresh rendered names without a state change, including during an active request", async () => {
+  const {p} = panel();
+  p.isConnected = true;
+  const resolvers = [];
+  p._hass.callWS = () => new Promise((resolve) => resolvers.push(resolve));
+  const result = (name) => [{...p._entries[0], sources: {zones: [{slot: 1, entity_id: "sensor.cellar", name}]}}];
+  p.hass = {...p.hass, areas: {}};
+  p.hass = {...p.hass, devices: {}};
+  p.hass = {...p.hass, entities: {}};
+  assert.equal(resolvers.length, 1);
+  resolvers[0](result("Former name"));
+  await Promise.resolve();
+  assert.equal(resolvers.length, 2);
+  resolvers[1](result("New area name"));
+  await Promise.resolve();
+  p._render();
+  assert.match(p.shadowRoot.innerHTML, /New area name/);
+  assert.doesNotMatch(p.shadowRoot.innerHTML, /Former name/);
+  p.hass = {...p.hass, states: {...p.hass.states}};
+  assert.equal(resolvers.length, 2);
 });
 
 test("holiday dates are cleared on exit and invalid or stale confirmations cannot send a service", async () => {

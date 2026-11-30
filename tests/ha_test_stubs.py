@@ -139,6 +139,9 @@ entity_registry_mod = types.ModuleType("homeassistant.helpers.entity_registry")
 
 
 class EntityRegistry:
+    def async_get(self, entity_id):
+        return None
+
     def async_get_entity_id(self, domain, platform, unique_id):
         return None
 
@@ -163,6 +166,11 @@ typing_mod = types.ModuleType("homeassistant.helpers.typing")
 typing_mod.StateType = object
 sys.modules["homeassistant.helpers.typing"] = typing_mod
 
+# ── helpers.area_registry ──────────────────────────────────────────────────────
+area_registry = types.ModuleType("homeassistant.helpers.area_registry")
+area_registry.async_get = lambda hass: types.SimpleNamespace(async_get_area=lambda area_id: None)
+sys.modules["homeassistant.helpers.area_registry"] = area_registry
+
 # ── helpers.device_registry ───────────────────────────────────────────────────
 device_registry = types.ModuleType("homeassistant.helpers.device_registry")
 
@@ -171,6 +179,7 @@ class DeviceInfo(dict):
     pass
 
 
+device_registry.async_get = lambda hass: types.SimpleNamespace(async_get=lambda device_id: None)
 device_registry.DeviceInfo = DeviceInfo
 sys.modules["homeassistant.helpers.device_registry"] = device_registry
 

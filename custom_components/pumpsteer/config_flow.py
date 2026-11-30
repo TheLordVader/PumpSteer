@@ -4,10 +4,11 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
 
-from .const import DOMAIN, SHOW_PANEL_OPTION
+from .const import DOMAIN, NAME_KEYS, SHOW_PANEL_OPTION
 from .options_flow import (
     SENSOR,
     TEMPERATURE,
+    TEXT,
     PumpSteerOptionsFlowHandler,
     entity_errors,
 )
@@ -19,21 +20,31 @@ class PumpSteerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     async def async_step_user(self, user_input=None):
-        fields = {
-            "indoor_temp_entity": TEMPERATURE,
-            "real_outdoor_entity": TEMPERATURE,
-            "electricity_price_entity": SENSOR,
-        }
+        indoor, outdoor = "indoor_temp_entity", "real_outdoor_entity"
+        price = "electricity_price_entity"
+        schema = vol.Schema(
+            {
+                vol.Required(indoor): TEMPERATURE,
+                vol.Optional(NAME_KEYS[indoor]): TEXT,
+                vol.Required(outdoor): TEMPERATURE,
+                vol.Optional(NAME_KEYS[outdoor]): TEXT,
+                vol.Required(price): SENSOR,
+            }
+        )
         errors = {}
         if user_input is not None:
-            errors = entity_errors(self.hass, user_input, required=fields)
+            required = (indoor, outdoor, price)
+            errors = entity_errors(self.hass, user_input, required=required)
             if not errors:
+                options = {SHOW_PANEL_OPTION: True}
+                for key in (NAME_KEYS[indoor], NAME_KEYS[outdoor]):
+                    if name := (user_input.get(key) or "").strip():
+                        options[key] = name
                 return self.async_create_entry(
                     title="PumpSteer",
-                    data=user_input,
-                    options={SHOW_PANEL_OPTION: True},
+                    data={key: user_input[key] for key in required},
+                    options=options,
                 )
-        schema = vol.Schema({vol.Required(key): field for key, field in fields.items()})
         return self.async_show_form(
             step_id="user",
             data_schema=self.add_suggested_values_to_schema(schema, user_input),

@@ -1,13 +1,13 @@
 """Home Assistant settings for an existing PumpSteer installation."""
 
-import re
-
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.helpers.selector import selector
 
 from .const import (
+    NAME_KEYS,
+    NAME_OPTIONS,
     NOTIFICATION_COOLDOWN_CHOICES,
     NOTIFICATION_COOLDOWN_OPTION,
     NOTIFICATION_LEVEL_OPTION,
@@ -17,6 +17,7 @@ from .const import (
 )
 from .heatpump_advice import ROLES, valid_limits
 from .savings import MAX_KWH_PER_C_HOUR, MIN_KWH_PER_C_HOUR
+from .source_names import source_labels
 from .temperature_inputs import INDOOR_AGE, INDOOR_KEYS, OUTDOOR_AGE
 from .utils import safe_float
 
@@ -40,6 +41,7 @@ BOOLEAN = selector({"boolean": {}})
 INTERVAL = number(min=1, max=60, step=1, unit_of_measurement="min")
 OBSERVATIONS = "heatpump_observations"
 CALIBRATION = ("deficit_start", "deficit_full", "balance_unit")
+OUTDOOR_KEYS = ("real_outdoor_entity", "outdoor_temp_entity_2")
 
 
 def entity_errors(hass, values, *, required=(), optional=(), previous=None):
@@ -114,22 +116,23 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         # Two open Configure dialogs must not re-enable a disabled output or bind
         # old calibration to a replacement sensor. Compare only this form's sources.
         page = (step, prefix)
-        snapshot = (saved, placeholders)
         if user_input is None:
-            self._opened_form = page, snapshot
+            self._opened_form = page, saved
         elif (
             (opened := getattr(self, "_opened_form", None))
             and opened[0] == page
-            and opened[1] != snapshot
+            and opened[1] != saved
         ):
             errors = {"base": "settings_changed"}
             user_input = None
-            self._opened_form = page, snapshot
+            self._opened_form = page, saved
         if user_input is not None and not errors:
             self._opened_form = None
             values = {}
             for key in fields:
                 value = user_input.get(key)
+                if prefix + key in NAME_OPTIONS and isinstance(value, str):
+                    value = value.strip()
                 if value in (None, ""):
                     continue
                 if (
@@ -200,78 +203,120 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         )
 
     async def async_step_temperatures(self, user_input=None):
-        tasks = ["sensors"]
-        if any(self._current.get(key) for key in INDOOR_KEYS[1:]):
-            tasks.append("weights")
-        tasks.append("report_age")
-        return self.async_show_menu(step_id="temperatures", menu_options=tasks)
+        current = self._current
+        labels = source_labels(self.hass, current)
+        tasks = ["indoor_1"]
+        tasks.extend(
+            f"indoor_{i}"
+            for i, key in enumerate(INDOOR_KEYS[1:], 2)
+            if current.get(key)
+        )
+        if any(not current.get(key) for key in INDOOR_KEYS[1:]):
+            tasks.append("add_indoor")
+        tasks.extend(("outdoor", "backup_outdoor", "report_age"))
+        # HA renders menu labels and form titles as plain text.
+        return self.async_show_menu(
+            step_id="temperatures",
+            menu_options=tasks,
+            description_placeholders={
+                key: f" · {labels[key]}" if key in labels else ""
+                for key in (*INDOOR_KEYS, *OUTDOOR_KEYS)
+            },
+        )
 
-    async def async_step_sensors(self, user_input=None):
-        primary = (INDOOR_KEYS[0], "real_outdoor_entity")
-        extra = (*INDOOR_KEYS[1:], "outdoor_temp_entity_2")
+    async def async_step_add_indoor(self, user_input=None):
+        for i, key in enumerate(INDOOR_KEYS[1:], 2):
+            if not self._current.get(key):
+                return self._indoor_sensor(i, None)
+        return await self.async_step_temperatures()
+
+    async def async_step_indoor_1(self, user_input=None):
+        return self._indoor_sensor(1, user_input)
+
+    async def async_step_indoor_2(self, user_input=None):
+        return self._indoor_sensor(2, user_input)
+
+    async def async_step_indoor_3(self, user_input=None):
+        return self._indoor_sensor(3, user_input)
+
+    def _indoor_sensor(self, slot, user_input):
+        return self._temperature_sensor(
+            f"indoor_{slot}",
+            INDOOR_KEYS,
+            slot - 1,
+            user_input,
+            f"indoor_temp_weight_{slot}",
+        )
+
+    async def async_step_outdoor(self, user_input=None):
+        return self._temperature_sensor("outdoor", OUTDOOR_KEYS, 0, user_input)
+
+    async def async_step_backup_outdoor(self, user_input=None):
+        return self._temperature_sensor("backup_outdoor", OUTDOOR_KEYS, 1, user_input)
+
+    def _temperature_sensor(self, step, group, index, user_input, weight=None):
+        current = self._current
+        key = group[index]
+        alias = NAME_KEYS[key]
+        fields = {key: TEMPERATURE, alias: TEXT}
+        if weight:
+            fields[weight] = number(step="any")
+        required = not index or not current.get(key)
         errors = {}
         if user_input is not None:
+            selected = user_input.get(key)
             errors = entity_errors(
                 self.hass,
                 user_input,
-                required=primary,
-                optional=extra,
-                previous=self._current,
+                required=(key,) if index == 0 else (),
+                optional=(key,) if index else (),
+                previous=current,
             )
-            for group in (
-                INDOOR_KEYS,
-                ("real_outdoor_entity", "outdoor_temp_entity_2"),
-            ):
-                seen = set()
-                for key in group:
-                    if selected := user_input.get(key):
-                        if selected in seen:
-                            errors[key] = "duplicate_sensor"
-                        seen.add(selected)
-        return self._form(
-            "sensors",
-            dict.fromkeys((*primary, *extra), TEMPERATURE),
-            user_input,
-            required=primary,
-            errors=errors,
-        )
-
-    async def async_step_weights(self, user_input=None):
-        fields = {}
-        sources = []
-        current = self._current
-        for i, key in enumerate(INDOOR_KEYS, 1):
-            if source := current.get(key):
-                fields[f"indoor_temp_weight_{i}"] = number(step="any")
-                # The description is rendered as Markdown, including for migrated entries.
-                shown = (
-                    source
-                    if isinstance(source, str)
-                    and re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+", source)
-                    else "?"
+            if (
+                selected
+                and selected != current.get(key)
+                and any(
+                    selected == current.get(other) for other in group if other != key
                 )
-                sources.append(f"- **{i}** · `{shown}`")
-        return self._positive_numbers(
-            "weights", fields, user_input, placeholders={"sources": "\n".join(sources)}
+            ):
+                errors[key] = "duplicate_sensor"
+            if not selected:
+                if required:
+                    errors[key] = "required"
+                else:
+                    user_input = {**user_input, alias: ""}
+            if weight:
+                errors.update(self._positive_errors((weight,), user_input))
+        label = source_labels(self.hass, current).get(key)
+        return self._form(
+            step,
+            fields,
+            user_input,
+            required=(key,) if required else (),
+            errors=errors,
+            placeholders={"source": f" · {label}" if label else ""},
         )
 
     async def async_step_report_age(self, user_input=None):
         age = number(step="any", unit_of_measurement="min")
-        return self._positive_numbers(
-            "report_age", {INDOOR_AGE: age, OUTDOOR_AGE: age}, user_input
+        fields = {INDOOR_AGE: age, OUTDOOR_AGE: age}
+        return self._form(
+            "report_age",
+            fields,
+            user_input,
+            errors=self._positive_errors(fields, user_input or {}),
         )
 
-    def _positive_numbers(self, step, fields, user_input, *, placeholders=None):
-        errors = {
+    def _positive_errors(self, keys, values):
+        current = self._current
+        return {
             key: "positive_number"
-            for key, value in (user_input or {}).items()
-            if value is not None
-            and value != safe_float(self._current.get(key))
+            for key in keys
+            if (value := values.get(key)) is not None
+            and value != current.get(key)
+            and value != safe_float(current.get(key))
             and (safe_float(value) or 0) <= 0
         }
-        return self._form(
-            step, fields, user_input, errors=errors, placeholders=placeholders
-        )
 
     async def async_step_prices(self, user_input=None):
         fields = {
@@ -447,7 +492,17 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         tasks = [f"zone_{i}" for i in occupied]
         if len(occupied) < 4:
             tasks.append("add_zone")
-        return self.async_show_menu(step_id="zones", menu_options=tasks)
+        labels = source_labels(self.hass, self._current)
+        return self.async_show_menu(
+            step_id="zones",
+            menu_options=tasks,
+            description_placeholders={
+                f"zone_{i}": f" · {label}"
+                if (label := labels.get(f"zone_{i}_entity"))
+                else ""
+                for i in occupied
+            },
+        )
 
     async def async_step_add_zone(self, user_input=None):
         for i in range(1, 5):
@@ -490,6 +545,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         }
         saved = self._current
         new_zone = not saved.get(prefix + "entity")
+        label = source_labels(self.hass, saved).get(prefix + "entity")
         defaults = {
             "profile": "maintenance",
             "enabled": False,
@@ -517,6 +573,9 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             required=("entity",) if new_zone else (),
             defaults=defaults,
             errors=errors,
-            placeholders={"slot": str(self._zone)},
+            placeholders={
+                "slot": str(self._zone),
+                "source": f" · {label}" if label else "",
+            },
             suggestions={"threshold": 5, "comfort_threshold": 18} if new_zone else {},
         )

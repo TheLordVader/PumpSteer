@@ -3,10 +3,12 @@
     "step": {
       "user": {
         "title": "Anslut PumpSteer",
-        "description": "Välj hemmets givare. Du kan ansluta en utgång till värmepumpen och lägga till fler källor senare under Konfigurera.",
+        "description": "Välj hemmets givare. Du kan ansluta en utgång till värmepumpen och lägga till fler källor senare under Konfigurera. Lämna visningsnamnen tomma för att använda namnen från Home Assistant.",
         "data": {
           "indoor_temp_entity": "Innegivare",
+          "indoor_temp_name_1": "Visningsnamn för innegivaren",
           "real_outdoor_entity": "Utegivare",
+          "outdoor_temp_name_1": "Visningsnamn för utegivaren",
           "electricity_price_entity": "Dagens elpris"
         },
         "data_description": {
@@ -36,29 +38,72 @@
       "temperatures": {
         "title": "Temperaturgivare",
         "menu_options": {
-          "sensors": "Givare inne och ute",
-          "weights": "Vikter för innegivare",
+          "indoor_1": "Innegivare 1{indoor_temp_entity}",
+          "indoor_2": "Innegivare 2{indoor_temp_entity_2}",
+          "indoor_3": "Innegivare 3{indoor_temp_entity_3}",
+          "add_indoor": "Lägg till en innegivare",
+          "outdoor": "Utegivare{real_outdoor_entity}",
+          "backup_outdoor": "Reservgivare ute{outdoor_temp_entity_2}",
           "report_age": "Rapportålder"
         }
       },
-      "sensors": {
-        "title": "Givare inne och ute",
-        "description": "Lägg till upp till två rum i medeltemperaturen inne. Reservgivaren ute tar över när huvudgivaren saknar giltigt värde.",
+      "indoor_1": {
+        "title": "Innegivare 1{source}",
         "data": {
-          "indoor_temp_entity": "Innegivare",
-          "real_outdoor_entity": "Utegivare",
-          "indoor_temp_entity_2": "Innegivare 2",
-          "indoor_temp_entity_3": "Innegivare 3",
-          "outdoor_temp_entity_2": "Reservgivare ute"
+          "indoor_temp_entity": "Temperaturgivare",
+          "indoor_temp_name_1": "Visningsnamn",
+          "indoor_temp_weight_1": "Vikt i inomhusmedelvärdet"
+        },
+        "data_description": {
+          "indoor_temp_name_1": "Lämna tomt för att använda namnet från Home Assistant.",
+          "indoor_temp_weight_1": "Tom vikt räknas som 1. En givare med vikt 2 påverkar medeltemperaturen dubbelt så mycket som en med vikt 1."
         }
       },
-      "weights": {
-        "title": "Vikter för innegivare",
-        "description": "Tom vikt räknas som 1. En givare med vikt 2 påverkar medeltemperaturen dubbelt så mycket som en med vikt 1.\n\n{sources}",
+      "indoor_2": {
+        "title": "Innegivare 2{source}",
+        "description": "Töm givarfältet för att ta bort givaren ur inomhusmedelvärdet.",
         "data": {
-          "indoor_temp_weight_1": "Vikt för innegivare 1",
-          "indoor_temp_weight_2": "Vikt för innegivare 2",
-          "indoor_temp_weight_3": "Vikt för innegivare 3"
+          "indoor_temp_entity_2": "Temperaturgivare",
+          "indoor_temp_name_2": "Visningsnamn",
+          "indoor_temp_weight_2": "Vikt i inomhusmedelvärdet"
+        },
+        "data_description": {
+          "indoor_temp_name_2": "Lämna tomt för att använda namnet från Home Assistant.",
+          "indoor_temp_weight_2": "Tom vikt räknas som 1. En givare med vikt 2 påverkar medeltemperaturen dubbelt så mycket som en med vikt 1."
+        }
+      },
+      "indoor_3": {
+        "title": "Innegivare 3{source}",
+        "description": "Töm givarfältet för att ta bort givaren ur inomhusmedelvärdet.",
+        "data": {
+          "indoor_temp_entity_3": "Temperaturgivare",
+          "indoor_temp_name_3": "Visningsnamn",
+          "indoor_temp_weight_3": "Vikt i inomhusmedelvärdet"
+        },
+        "data_description": {
+          "indoor_temp_name_3": "Lämna tomt för att använda namnet från Home Assistant.",
+          "indoor_temp_weight_3": "Tom vikt räknas som 1. En givare med vikt 2 påverkar medeltemperaturen dubbelt så mycket som en med vikt 1."
+        }
+      },
+      "outdoor": {
+        "title": "Utegivare{source}",
+        "data": {
+          "real_outdoor_entity": "Temperaturgivare",
+          "outdoor_temp_name_1": "Visningsnamn"
+        },
+        "data_description": {
+          "outdoor_temp_name_1": "Lämna tomt för att använda namnet från Home Assistant."
+        }
+      },
+      "backup_outdoor": {
+        "title": "Reservgivare ute{source}",
+        "description": "Reservgivaren tar över när utegivaren saknar giltigt värde. Töm givarfältet för att ta bort reservgivaren.",
+        "data": {
+          "outdoor_temp_entity_2": "Temperaturgivare",
+          "outdoor_temp_name_2": "Visningsnamn"
+        },
+        "data_description": {
+          "outdoor_temp_name_2": "Lämna tomt för att använda namnet från Home Assistant."
         }
       },
       "report_age": {
@@ -190,19 +235,19 @@
       "zones": {
         "title": "Bevakade rum",
         "menu_options": {
-          "zone_1": "Rum 1",
-          "zone_2": "Rum 2",
-          "zone_3": "Rum 3",
-          "zone_4": "Rum 4",
+          "zone_1": "Rum 1{zone_1}",
+          "zone_2": "Rum 2{zone_2}",
+          "zone_3": "Rum 3{zone_3}",
+          "zone_4": "Rum 4{zone_4}",
           "add_zone": "Lägg till ett rum"
         }
       },
       "zone": {
-        "title": "Rum {slot}",
+        "title": "Rum {slot}{source}",
         "description": "Bevaka rummet separat från värmestyrningen. Om du tömmer givarfältet för ett befintligt rum tas dess inställningar bort.",
         "data": {
           "entity": "Rumsgivare",
-          "name": "Rumsnamn",
+          "name": "Visningsnamn",
           "profile": "Aktiv temperaturgräns",
           "threshold": "Gräns för underhållsvärme",
           "comfort_threshold": "Gräns för komfortvärme",
@@ -212,6 +257,7 @@
           "notify_service": "Åtgärd för notiser"
         },
         "data_description": {
+          "name": "Lämna tomt för att använda namnet från Home Assistant.",
           "notify_service": "Lämna tomt för att använda den förvalda åtgärden för rumslarm."
         }
       }
