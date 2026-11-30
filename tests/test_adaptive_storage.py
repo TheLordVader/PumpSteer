@@ -1,6 +1,7 @@
 """The optional learner cannot prevent Base dispatch or ramp persistence."""
 
 import asyncio
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -89,9 +90,12 @@ def test_unreadable_ha_restore_does_not_block_first_base_output(pair, monkeypatc
         monkeypatch.setattr(
             sensor, method, AsyncMock(side_effect=OSError("read failed")), raising=False
         )
+    asyncio.run(sensor.async_added_to_hass())
+    assert not sensor.hass.services.calls
+    clock[0] += timedelta(seconds=1)
     for key in ("sensor.indoor", "sensor.outdoor"):
         states[key].last_reported = clock[0]
-    asyncio.run(sensor.async_added_to_hass())
+    asyncio.run(sensor.async_update())
     assert sensor.extra_state_attributes["status"] == "ok"
     assert any(domain == "number" for domain, _, _ in sensor.hass.services.calls)
 

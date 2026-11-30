@@ -317,3 +317,72 @@ def test_stale_secondary_blocks_only_adaptive_through_receiver(
     attrs = tick(0)
     assert attrs["temperature_sources"]["indoor_coverage"] == "reduced"
     assert attrs["adaptive_reason"] == "fallback"
+
+
+def test_weighted_base_requalifies_unchanged_mean_after_forecast(control, monkeypatch):
+    sensor, states, clock = control
+    sensor._config_entry.options.update(
+        indoor_temp_entity_2="sensor.second",
+        indoor_temp_entity_3="sensor.third",
+        indoor_temp_weight_1=60,
+        indoor_temp_weight_2=30,
+        indoor_temp_weight_3=10,
+    )
+    _report(states, clock)
+    states["sensor.indoor"].state = "20"
+    states["sensor.second"] = SimpleNamespace(
+        state="22", attributes={}, last_reported=clock[0]
+    )
+    states["sensor.third"] = SimpleNamespace(
+        state="24", attributes={}, last_reported=clock[0]
+    )
+
+    async def update_components():
+        states["sensor.indoor"].state = "21"
+        states["sensor.second"].state = "20"
+        return []
+
+    monkeypatch.setattr(sensor, "_forecast_temps", update_components)
+    asyncio.run(sensor.async_update())
+    assert sensor.extra_state_attributes["indoor_temperature"] == 21
+    assert [d for d, _, _ in sensor.hass.services.calls] == ["test_output", "number"]
+
+
+def test_nonfinite_weighted_result_enters_safe(control):
+    sensor, states, clock = control
+    sensor._config_entry.options.update(
+        indoor_temp_entity_2="sensor.second",
+        indoor_temp_weight_1=1e308,
+        indoor_temp_weight_2=1e308,
+    )
+    _report(states, clock)
+    states["sensor.second"] = SimpleNamespace(
+        state="21", attributes={}, last_reported=clock[0]
+    )
+    asyncio.run(sensor.async_update())
+    assert sensor.extra_state_attributes["mode"] == MODE_SAFE
+    assert [call[2]["value"] for call in sensor.hass.services.calls] == [-3.3, -3.5]
+
+
+def test_relay_watches_reported_components_of_single_composite(control, monkeypatch):
+    from custom_components.pumpsteer import sensor as sensor_module
+
+    sensor, states, clock = control
+    _report(states, clock)
+    states["sensor.indoor"].attributes["source_weights"] = {
+        "sensor.one": 3,
+        "sensor.two": 1,
+    }
+    observed = []
+
+    async def push(*args, temperature_sources=None, **kwargs):
+        observed.extend(temperature_sources)
+
+    monkeypatch.setattr(sensor_module, "async_push_ohmigo", push)
+    asyncio.run(sensor.async_update())
+    assert set(observed) == {
+        "sensor.indoor",
+        "sensor.one",
+        "sensor.two",
+        "sensor.outdoor",
+    }

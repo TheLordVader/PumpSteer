@@ -338,21 +338,13 @@ temperature when that sensor is still available, so the heat pump can continue o
 own heating curve. If the outdoor sensor itself is unavailable, PumpSteer's output is
 also unavailable. Monitor the system after installation and configuration changes.
 
-### Offline temperature-validation candidate — not approved for active operation
+### Temperature qualification after startup or reload
 
-Temperature inputs marked `restored` are rejected. After a Home Assistant start,
-an input requires a non-restored numeric HA report with `last_reported` later than
-the HA-start event. An unchanged value can qualify through a new report.
-This requirement is released `STARTUP_REPORT_GRACE_MINUTES` (5) after the start
-event, so change-only sensors are then accepted with their current non-restored
-value. An integration reload while HA is running applies no report-time
-requirement: the source entities are already live.
-A report dated after the current time (clock moved backwards) is always rejected
-until the clock passes it.
-This requires Home Assistant 2024.4 or later, matching the minimum version in `hacs.json`.
-Missing timestamp metadata cannot qualify during the startup window. This is a
-HA-report barrier, **not proof of a fresh physical measurement**; a source may
-republish cache, and after the window an unmarked cached value is accepted.
+Base requires a numeric Celsius reading and a valid Home Assistant report after
+startup or reload. A new report can carry the same value as the previous one.
+Restored states, expired reports and future timestamps cannot qualify. HA report
+time establishes when HA received the state. Physical measurement time may be
+unknown. Configured report-age limits still apply after the first qualified update.
 
 Inputs and configured source identities are rechecked after asynchronous data
 retrieval and immediately before each output service call. Changed or invalid
@@ -360,7 +352,7 @@ inputs abort that cycle; `temperature_input_status: interrupted` and
 `receiver_state: unverified` describe this condition. Overlapping updates are
 skipped and reevaluated by the next normal poll. No additional polling is added.
 A brief invalid state followed by the same valid number entirely between checks
-is not detected. No maximum measurement-age policy is inferred from HA timestamps.
+is not detected. The configured limits apply to HA report age.
 
 PI formulas, valid-input output payloads, send intervals, receiver fallback and
 Relay Guard are unchanged. Suppressing a write does not clear a receiver's last

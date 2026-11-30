@@ -3,6 +3,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -180,3 +181,13 @@ def test_update_error_does_not_lose_a_pending_precool_pause(monkeypatch):
     assert sensor._pi._integral == integral
     _cycle(sensor, monkeypatch, 32)
     assert sensor._pi._integral == pytest.approx(integral + sensor_module.PID_KI * 0.5)
+
+
+def test_pi_uses_elapsed_time_across_the_repeated_local_hour(monkeypatch):
+    sensor, _ = _sensor(monkeypatch)
+    zone = ZoneInfo("Europe/Stockholm")
+    first = datetime(2026, 10, 25, 2, 59, tzinfo=zone, fold=0)
+    second = datetime(2026, 10, 25, 2, 0, tzinfo=zone, fold=1)
+    sensor._pi.reset(first)
+    sensor._pi_output(21.0, 20.5, 5.0, second, sensor._cfg())
+    assert sensor._pi._integral == pytest.approx(sensor_module.PID_KI * 0.5)

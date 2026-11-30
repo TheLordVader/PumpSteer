@@ -75,7 +75,9 @@ def adaptive_output_ready(hass, entry, cfg, ohmigo_stamp, now, grace_seconds=0):
         )
     return all(
         stamp is not None
-        and 0 <= (now - stamp).total_seconds() < float(minutes) * 60 + grace_seconds
+        and 0
+        <= now.timestamp() - stamp.timestamp()
+        < float(minutes) * 60 + grace_seconds
         for stamp, minutes in paths
     )
 
@@ -99,7 +101,7 @@ async def async_push_modbus(
     )
     now = dt_util.now()
     if last_push_time is not None:
-        elapsed = (now - last_push_time).total_seconds() / 60.0
+        elapsed = (now.timestamp() - last_push_time.timestamp()) / 60.0
         if elapsed < interval_minutes:
             return last_push_time
 
@@ -208,7 +210,7 @@ async def async_push_ohmigo(
     )
     now = dt_util.now()
     if last_push_time is not None:
-        elapsed = (now - last_push_time).total_seconds() / 60.0
+        elapsed = (now.timestamp() - last_push_time.timestamp()) / 60.0
         if elapsed < interval_minutes:
             return last_push_time
 

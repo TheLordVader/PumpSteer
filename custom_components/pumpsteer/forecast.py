@@ -42,12 +42,8 @@ class ForecastPoint:
     source_weather: str = "unknown"
 
 
-# Preheat is only worthwhile if it is about to get colder than it is now.
-# Steady cold alone is not a reason to preheat (the heat pump curve already
-# handles it); a coming drop means higher demand / lower COP later.
-PREHEAT_DROP_HOURS = 12  # Look-ahead window for the expected drop
-PREHEAT_MIN_DROP_C = 2.0  # Minimum drop (now -> coldest point) to enable preheat
-PREHEAT_FULL_DROP_C = 6.0  # Drop that gives preheat_strength = 1.0
+# Window for the dashboard's expected outdoor temperature drop.
+PREHEAT_DROP_HOURS = 12
 
 
 @dataclass
@@ -347,8 +343,6 @@ def analyze_thermal_outlook(
     precool_margin: float = 3.0,
     trend_hours: int = 6,
     drop_hours: int = PREHEAT_DROP_HOURS,
-    min_drop_c: float = PREHEAT_MIN_DROP_C,
-    full_drop_c: float = PREHEAT_FULL_DROP_C,
 ) -> ThermalOutlook:
     """
     Analyze a ForecastPoint list and return a ThermalOutlook.
@@ -422,7 +416,6 @@ def analyze_thermal_outlook(
     precool_risk = day_max is not None and day_max >= summer_threshold + precool_margin
 
     # Expected drop from now to the coldest point within drop_hours.
-    # Preheating only pays off if it is about to get colder than it is now.
     now_temp = next(
         (point.outdoor_temp for point in points[:2] if point.outdoor_temp is not None),
         None,
@@ -443,14 +436,13 @@ def analyze_thermal_outlook(
         and not warming
         and not precool_risk
         and (day_max is None or day_max < summer_threshold - 2.0)
-        and expected_drop >= min_drop_c
     )
 
-    # Strength scales with how much colder it gets, not with distance to the
-    # summer threshold (which saturates at 1.0 every winter night).
+    # Base scales the available boost by the coldest forecast night temperature.
     preheat_strength = 0.0
-    if preheat_worthwhile and full_drop_c > 0:
-        preheat_strength = min(1.0, expected_drop / full_drop_c)
+    if preheat_worthwhile and night_min is not None:
+        delta = summer_threshold - night_min
+        preheat_strength = min(1.0, max(0.0, delta / 15.0))
 
     # NOTE:
     # preheat_worthwhile and preheat_strength feed into block 5b in sensor.py.

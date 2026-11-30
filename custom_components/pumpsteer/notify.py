@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import math
 from time import monotonic
@@ -182,9 +183,10 @@ async def async_send_notification(
     if service:
         domain, svc = service.split(".", 1) if "." in service else ("notify", service)
         try:
-            await hass.services.async_call(
-                domain, svc, {"title": title, "message": message}
-            )
+            async with asyncio.timeout(20):
+                await hass.services.async_call(
+                    domain, svc, {"title": title, "message": message}
+                )
             return
         except Exception as err:
             _LOGGER.warning(

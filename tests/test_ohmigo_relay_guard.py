@@ -338,3 +338,34 @@ def test_unavailable_to_off_state_change_schedules_recovery(guard_setup, monkeyp
     _run(scenario())
 
     assert len(_turn_on_calls(hass)) == 1
+
+
+def test_implicit_temperature_sources_cover_backup_and_additional_rooms(
+    guard_setup, monkeypatch
+):
+    _, entry, guard = guard_setup
+    entry.options.update(
+        indoor_temp_entity="sensor.a",
+        indoor_temp_entity_2="sensor.b",
+        indoor_temp_entity_3="sensor.c",
+        real_outdoor_entity="sensor.d",
+        outdoor_temp_entity_2="sensor.e",
+    )
+    subscriptions = {}
+
+    def track(_hass, entities, callback):
+        subscriptions.update(dict.fromkeys(entities, callback))
+        return subscriptions.clear
+
+    monkeypatch.setattr(relay_guard, "async_track_state_change_event", track)
+    with guard.temperature_write(lambda: True) as valid:
+        assert set(subscriptions) == {
+            "sensor.a",
+            "sensor.b",
+            "sensor.c",
+            "sensor.d",
+            "sensor.e",
+        }
+        subscriptions["sensor.e"](None)
+        assert not valid()
+    assert subscriptions == {}

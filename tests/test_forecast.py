@@ -312,30 +312,30 @@ class TestPrecoolRisk:
 
 
 class TestPreheatWorthwhile:
-    def test_steady_cold_is_not_worthwhile(self):
-        """Steady cold alone is not a reason to preheat."""
+    def test_steady_cold_is_worthwhile(self):
+        """Base permits preheating on a cold, stable forecast."""
         o = analyze_thermal_outlook(_cold_night_cold_day(), THRESHOLD)
         assert o.expected_drop_c == pytest.approx(0.0)
-        assert o.preheat_worthwhile is False
+        assert o.preheat_worthwhile is True
 
     def test_coming_drop_is_worthwhile(self):
         o = analyze_thermal_outlook(_falling_cold(4.0, -6.0), THRESHOLD)
         assert o.expected_drop_c >= 2.0
         assert o.preheat_worthwhile is True
 
-    def test_small_drop_is_not_worthwhile(self):
+    def test_small_drop_is_worthwhile(self):
         o = analyze_thermal_outlook(_falling_cold(4.0, 3.0), THRESHOLD)
         assert o.expected_drop_c < 2.0
-        assert o.preheat_worthwhile is False
+        assert o.preheat_worthwhile is True
 
     def test_drop_beyond_window_is_ignored(self):
-        """A drop that only happens after drop_hours does not count."""
+        """Later drops do not contribute to the diagnostic drop window."""
         points = [_point(h, 4.0) for h in range(14)] + [
             _point(h, -6.0) for h in range(14, 24)
         ]
         o = analyze_thermal_outlook(points, THRESHOLD, drop_hours=12)
         assert o.expected_drop_c == pytest.approx(0.0)
-        assert o.preheat_worthwhile is False
+        assert o.preheat_worthwhile is True
 
     def test_warm_day_suppresses_preheat(self):
         o = analyze_thermal_outlook(_cold_night_warm_day(), THRESHOLD)
@@ -372,14 +372,11 @@ class TestPreheatStrength:
         o = analyze_thermal_outlook(_cold_night_warm_day(), THRESHOLD)
         assert o.preheat_strength == 0.0
 
-    def test_scales_with_drop(self):
-        big = analyze_thermal_outlook(_falling_cold(4.0, -8.0), THRESHOLD)
-        small = analyze_thermal_outlook(_falling_cold(4.0, 0.0), THRESHOLD)
-        assert big.preheat_strength > small.preheat_strength
-
-    def test_steady_cold_gives_zero_strength(self):
-        o = analyze_thermal_outlook([_point(h, -10.0) for h in range(24)], THRESHOLD)
-        assert o.preheat_strength == 0.0
+    def test_strength_scales_with_coldest_night_temperature(self):
+        cold = analyze_thermal_outlook([_point(h, 2.0) for h in range(24)], THRESHOLD)
+        mild = analyze_thermal_outlook([_point(h, 12.0) for h in range(24)], THRESHOLD)
+        assert cold.preheat_strength == 1.0
+        assert mild.preheat_strength == pytest.approx((THRESHOLD - 12.0) / 15.0)
 
     def test_clamped_to_1(self):
         o = analyze_thermal_outlook([_point(h, -20.0) for h in range(24)], THRESHOLD)
@@ -432,11 +429,11 @@ class TestScenarios:
         assert o.day_max_temp == pytest.approx(21.0)
 
     def test_autumn_cold_throughout(self):
-        """Steady autumn cold: no preheat, no precool risk."""
+        """Steady autumn cold allows preheating with no precool risk."""
         o = analyze_thermal_outlook([_point(h, 5.0) for h in range(24)], THRESHOLD)
-        assert o.preheat_worthwhile is False
+        assert o.preheat_worthwhile is True
         assert o.precool_risk is False
-        assert o.preheat_strength == 0.0
+        assert o.preheat_strength == pytest.approx((THRESHOLD - 5.0) / 15.0)
 
     def test_autumn_cold_front(self):
         """Cold front arriving: preheat worthwhile with positive strength."""

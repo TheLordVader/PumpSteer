@@ -204,3 +204,36 @@ def test_preheating_missing_price_falls_back_to_text(monkeypatch):
     assert len(sent) == 1
     assert "upcoming expensive period" in sent[0][1]
     assert "Current price" not in sent[0][1]
+
+
+def test_mobile_dispatch_timeout_uses_persistent_price_notification(monkeypatch):
+    calls = []
+    original = asyncio.timeout
+
+    def immediate_timeout(seconds):
+        assert seconds == 20
+        return original(0)
+
+    async def send(domain, service, data):
+        calls.append((domain, service, data))
+        if domain == "notify":
+            await asyncio.sleep(0)
+
+    monkeypatch.setattr(asyncio, "timeout", immediate_timeout)
+    entry = SimpleNamespace(data={}, options={"notify_service": "notify.mobile"})
+    hass = SimpleNamespace(services=SimpleNamespace(async_call=send))
+    asyncio.run(
+        notify.async_send_notification(hass, entry, "Price", "High", "pumpsteer_price")
+    )
+    assert calls == [
+        ("notify", "mobile", {"title": "Price", "message": "High"}),
+        (
+            "persistent_notification",
+            "create",
+            {
+                "title": "Price",
+                "message": "High",
+                "notification_id": "pumpsteer_price",
+            },
+        ),
+    ]

@@ -110,3 +110,45 @@ def test_missing_or_invalid_state_still_pushes(setup_push, current_state):
     assert _push(hass, entry, None) == clock[0]
     assert hass.services.calls == [_expected_call()]
     assert len(logbook_calls) == 1
+
+
+@pytest.mark.parametrize(
+    "month, day, hour, fold, after_hour, after_fold",
+    [
+        (3, 29, 1, 0, 3, 0),
+        (10, 25, 2, 0, 2, 1),
+    ],
+)
+def test_both_transports_use_elapsed_minutes_at_dst(
+    setup_push, monkeypatch, month, day, hour, fold, after_hour, after_fold
+):
+    from zoneinfo import ZoneInfo
+
+    from homeassistant.helpers import template
+
+    clock, _, entry = setup_push
+    hass = _FakeHass("21.5")
+    entry.options.update(
+        modbus_service="test.write", modbus_payload_template="value: 21.49"
+    )
+    monkeypatch.setattr(
+        template,
+        "Template",
+        lambda *args: SimpleNamespace(
+            async_render=lambda values: {"value": values["fake_temp"]}
+        ),
+        raising=False,
+    )
+    zone = ZoneInfo("Europe/Stockholm")
+    last = datetime(2026, month, day, hour, 58, tzinfo=zone, fold=fold)
+    monkeypatch.setitem(ohmigo._modbus_last_push_by_entry, entry.entry_id, last)
+    for minute in (2, 3):
+        clock[0] = datetime(
+            2026, month, day, after_hour, minute, tzinfo=zone, fold=after_fold
+        )
+        _push(hass, entry, last)
+        assert hass.services.calls == (
+            []
+            if minute == 2
+            else [("test", "write", {"value": 21.49}, False), _expected_call()]
+        )

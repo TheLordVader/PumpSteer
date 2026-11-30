@@ -106,7 +106,13 @@ class OhmigoRelayGuard:
             cfg = {**self.entry.data, **self.entry.options}
             source_entities = tuple(
                 cfg[key]
-                for key in ("indoor_temp_entity", "real_outdoor_entity")
+                for key in (
+                    "indoor_temp_entity",
+                    "indoor_temp_entity_2",
+                    "indoor_temp_entity_3",
+                    "real_outdoor_entity",
+                    "outdoor_temp_entity_2",
+                )
                 if cfg.get(key)
             )
         unsubscribe = (

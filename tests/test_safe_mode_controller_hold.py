@@ -1,4 +1,4 @@
-"""Short safe-mode outages keep controller memory; long ones start clean."""
+"""Base safe-mode, restart and midnight-price regressions."""
 
 import asyncio
 from datetime import datetime, timedelta, timezone
@@ -28,59 +28,49 @@ def _brake(sensor, monkeypatch, minutes):
     return sensor._brake_ramp
 
 
-# ── Short outages ─────────────────────────────────────────────────────────────
-
-
-def test_short_sensor_dropout_during_braking_keeps_brake(monkeypatch):
+def test_short_sensor_dropout_resets_brake(monkeypatch):
     sensor, states = _sensor()
-    factor = _brake(sensor, monkeypatch, range(60, 70))
-    assert factor > 0.5
-
+    assert _brake(sensor, monkeypatch, range(60, 70)) > 0.5
     states["sensor.indoor"].state = "unavailable"
     sample = _cycle(sensor, monkeypatch, 70)
     assert sample["mode"] == "safe_mode"
-    assert sample["controller_state"] == "held"
-    assert sensor._brake_ramp == factor
-    assert sensor._was_braking_last_cycle is True
+    assert sensor._brake_ramp == 0
+    assert sensor._was_braking_last_cycle is False
+    assert sensor._brake_last_expensive_t is None
 
     states["sensor.indoor"].state = "20.5"
     sample = _cycle(sensor, monkeypatch, 71)
     assert sample["mode"] == "braking"
-    # The ramp continues by one capped step instead of restarting from zero.
-    assert factor < sensor._brake_ramp <= factor + 1 / 15 + 1e-9
+    assert sensor._brake_ramp == pytest.approx(1 / sample["ramp_in_minutes"])
 
 
-def test_short_outage_keeps_pi_integral_without_integrating_the_gap(ctl):
+def test_outage_resets_pi_and_recovery_uses_last_safe_clock(ctl):
     sensor, states, clock = ctl
-    states["sensor.indoor"].state = "20.0"  # 1 K below the default target
+    states["sensor.indoor"].state = "20.0"
     for _ in range(5):
         asyncio.run(sensor.async_update())
         clock[0] += timedelta(minutes=1)
-    integral = sensor._pi._integral
-    assert integral > 0.0
-
+    assert sensor._pi._integral > 0
     states["sensor.outdoor"].state = "unavailable"
     for _ in range(10):
         asyncio.run(sensor.async_update())
-        assert sensor.extra_state_attributes["controller_state"] == "held"
+        assert sensor._pi._integral == 0
+        assert sensor.state is None
         clock[0] += timedelta(minutes=1)
-    assert sensor._pi._integral == integral
-
     states["sensor.outdoor"].state = "-3.3"
     asyncio.run(sensor.async_update())
     assert sensor.extra_state_attributes["mode"] == "normal"
-    # One minute since the last safe-mode cycle, not eleven.
-    assert sensor._pi._integral == pytest.approx(integral + PID_KI * 1.0)
+    assert sensor._pi._integral == pytest.approx(PID_KI)
 
 
-def test_safe_mode_output_is_unchanged_while_holding(ctl):
+def test_safe_mode_uses_outdoor_passthrough_after_reset(ctl):
     sensor, states, _ = ctl
     asyncio.run(sensor.async_update())
     states["sensor.indoor"].state = "unavailable"
     asyncio.run(sensor.async_update())
     attrs = sensor.extra_state_attributes
     assert attrs["mode"] == "safe_mode"
-    assert attrs["controller_state"] == "held"
+    assert attrs["controller_state"] == "reset"
     assert sensor.state == -3.3  # real outdoor passthrough
     assert sensor._last_pi_result is None
 
@@ -93,7 +83,7 @@ def test_long_outage_resets_controller_state(monkeypatch):
     _brake(sensor, monkeypatch, range(60, 70))
     states["sensor.indoor"].state = "unavailable"
     for minute in (70, 85, 99):
-        assert _cycle(sensor, monkeypatch, minute)["controller_state"] == "held"
+        assert _cycle(sensor, monkeypatch, minute)["controller_state"] == "reset"
     sample = _cycle(sensor, monkeypatch, 100)  # 31 min after the last control
     assert sample["controller_state"] == "reset"
     assert sensor._brake_ramp == 0.0
@@ -103,12 +93,11 @@ def test_long_outage_resets_controller_state(monkeypatch):
 
 
 def test_long_gap_before_recovery_also_resets(monkeypatch):
-    # No safe-mode cycles in between (e.g. polling paused): the age of the held
-    # memory is checked again when regular control resumes.
+    # The reset at the first safe-mode cycle persists across a long polling gap.
     sensor, states = _sensor()
     _brake(sensor, monkeypatch, range(60, 70))
     states["sensor.indoor"].state = "unavailable"
-    assert _cycle(sensor, monkeypatch, 70)["controller_state"] == "held"
+    assert _cycle(sensor, monkeypatch, 70)["controller_state"] == "reset"
     states["sensor.indoor"].state = "20.5"
     sample = _cycle(sensor, monkeypatch, 105)
     assert sample["mode"] == "normal"
@@ -116,14 +105,11 @@ def test_long_gap_before_recovery_also_resets(monkeypatch):
     assert sensor._was_braking_last_cycle is False
 
 
-def test_large_clock_jump_is_not_a_short_outage(monkeypatch):
+def test_large_clock_jump_resets_safe_mode(monkeypatch):
     sensor, states = _sensor()
     _brake(sensor, monkeypatch, range(60, 70))
     states["sensor.indoor"].state = "unavailable"
     assert _cycle(sensor, monkeypatch, 70 - 120)["controller_state"] == "reset"
-
-
-# ── Restart ───────────────────────────────────────────────────────────────────
 
 
 def _restarted(monkeypatch, stored):
@@ -155,47 +141,48 @@ def _stored(ramp, last_control_minutes_ago, *, with_control_t=True):
     return stored
 
 
+@pytest.mark.parametrize("minutes_ago", [2, 120])
 @pytest.mark.parametrize("with_control_t", [True, False])
-def test_restart_during_braking_continues_restored_brake(monkeypatch, with_control_t):
-    sensor, _ = _restarted(monkeypatch, _stored(0.8, 2, with_control_t=with_control_t))
+def test_restart_then_valid_control_keeps_restored_brake(
+    monkeypatch, minutes_ago, with_control_t
+):
+    sensor, _ = _restarted(
+        monkeypatch, _stored(0.8, minutes_ago, with_control_t=with_control_t)
+    )
+    sample = _cycle(sensor, monkeypatch, 71)
+    assert sample["mode"] == "braking"
+    assert sensor._brake_ramp == pytest.approx(0.8 + 1 / sample["ramp_in_minutes"])
+
+
+def test_long_downtime_expires_adaptive_brake(monkeypatch):
+    sensor, _ = _restarted(monkeypatch, _stored(0.8, 120))
+    sensor._config_entry.options["adaptive_control_enabled"] = True
+    sample = _cycle(sensor, monkeypatch, 71)
+    assert sensor._brake_ramp == pytest.approx(1 / sample["ramp_in_minutes"])
+
+
+@pytest.mark.parametrize(
+    "key", ["brake_last_t", "brake_last_expensive_t", "last_control_t"]
+)
+@pytest.mark.parametrize(
+    "bad_time", [None, "invalid", "2026-10-11T07:00:00", "2100-01-01T00:00:00+00:00"]
+)
+def test_invalid_saved_clocks_start_a_new_brake(monkeypatch, key, bad_time):
+    saved = {**_stored(0.8, 2), key: bad_time}
+    sensor, _ = _restarted(monkeypatch, saved)
+    sample = _cycle(sensor, monkeypatch, 71)
+    assert sensor._brake_ramp == pytest.approx(1 / sample["ramp_in_minutes"])
+
+
+def test_restart_then_safe_clears_restored_brake(monkeypatch):
+    sensor, _ = _restarted(monkeypatch, _stored(0.8, 2))
     now = BASE + timedelta(minutes=70)
     asyncio.run(
         sensor._enter_safe_mode("Waiting for Home Assistant startup", None, now)
     )
-    assert sensor.extra_state_attributes["controller_state"] == "held"
-    assert sensor._brake_ramp == 0.8
-
+    assert sensor._brake_ramp == 0
     sample = _cycle(sensor, monkeypatch, 71)
-    assert sample["mode"] == "braking"
-    assert sensor._brake_ramp >= 0.8
-
-
-def test_restart_after_long_downtime_starts_clean(monkeypatch):
-    sensor, _ = _restarted(monkeypatch, _stored(0.8, 120))
-    now = BASE + timedelta(minutes=70)
-    asyncio.run(
-        sensor._enter_safe_mode("Waiting for Home Assistant startup", None, now)
-    )
-    assert sensor.extra_state_attributes["controller_state"] == "reset"
-    assert sensor._brake_ramp == 0.0
-
-
-def test_restart_straight_into_valid_control_checks_age(monkeypatch):
-    sensor, _ = _restarted(monkeypatch, _stored(0.8, 120))
-    sample = _cycle(sensor, monkeypatch, 71)
-    assert sample["mode"] == "braking"
-    assert sensor._brake_ramp == pytest.approx(1 / 15)  # fresh ramp-in
-
-
-def test_last_control_time_is_persisted(monkeypatch):
-    sensor, _ = _sensor()
-    _cycle(sensor, monkeypatch, 60)
-    restore_module = __import__(
-        "homeassistant.helpers.restore_state", fromlist=["ExtraStoredData"]
-    )
-    monkeypatch.setattr(restore_module, "ExtraStoredData", object, raising=False)
-    saved = sensor.extra_restore_state_data.as_dict()
-    assert saved["last_control_t"] == (BASE + timedelta(minutes=60)).isoformat()
+    assert sensor._brake_ramp == pytest.approx(1 / sample["ramp_in_minutes"])
 
 
 # ── Midnight price rollover ───────────────────────────────────────────────────

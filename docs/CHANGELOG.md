@@ -15,6 +15,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.0.0-beta.3] — Base compatibility
+
+- Restore the default 10 °C brake offset used by 3.0.0-beta.1. An explicitly configured brake offset still takes precedence.
+- Match Base forecast decisions, PI and ramp timing, price rollover, receiver intervals across clock changes, and recovery following input loss or restart.
+
 ## [3.0.0-beta.2] — Local migration candidate
 
 - Retain configured temperature sources, weights, fallback, freshness limits and passive zone monitoring across migration and option edits.

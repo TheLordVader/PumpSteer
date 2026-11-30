@@ -1,11 +1,11 @@
 """Control temperatures, based on PumpSteer 81632a4's HA-report selection rules."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-
-import homeassistant.util.dt as dt_util
+from datetime import UTC, timedelta
+from math import isfinite
 
 from .utils import get_temperature, safe_float
+from .utils import temperature_from_state as temperature_from_state
 
 INDOOR_KEYS = ("indoor_temp_entity", "indoor_temp_entity_2", "indoor_temp_entity_3")
 INDOOR_AGE = "temperature_report_max_age_minutes"
@@ -27,19 +27,15 @@ def report_cutoff(cfg, now, started, *, outdoor):
         shared = safe_float(cfg.get(INDOOR_AGE))
         default = min(120, shared) if shared is not None and shared > 0 else 120
     limit = safe_float(cfg.get(OUTDOOR_AGE if outdoor else INDOOR_AGE))
-    minutes = limit if limit is not None and limit > 0 else default
+    if limit is None or limit <= 0:
+        if started is None:
+            return None
+        limit = default
     try:
-        cutoff = now.astimezone(UTC) - timedelta(minutes=minutes)
+        cutoff = now.astimezone(UTC) - timedelta(minutes=limit)
     except (OverflowError, ValueError):
         cutoff = now.astimezone(UTC) - timedelta(minutes=default)
     return max(cutoff, started) if started is not None else cutoff
-
-
-def temperature_from_state(state):
-    attrs = getattr(state, "attributes", {}) or {}
-    if attrs.get("restored") or attrs.get("unit_of_measurement") not in (None, "°C"):
-        return None
-    return safe_float(getattr(state, "state", None), -50, 60)
 
 
 @dataclass(frozen=True)
@@ -52,12 +48,18 @@ class TemperatureInputs:
     source_identity: tuple
     primary_good: bool
     backup_good: bool
+    indoor_contributors: tuple[str, ...] = ()
 
     @property
     def sources(self):
         return tuple(row[0] for row in self.rows) + (
             (self.outdoor_entity,) if self.outdoor_entity else ()
         )
+
+    @property
+    def guard_sources(self):
+        """Latch changes to the selected sensors and reported indoor contributors."""
+        return tuple(dict.fromkeys((*self.sources, *self.indoor_contributors)))
 
     @property
     def coverage(self):
@@ -73,25 +75,6 @@ class TemperatureInputs:
 
 
 def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
-    bounded = uses_source_limits(cfg)
-
-    def value(entity, cutoff):
-        if not bounded:
-            return get_temperature(hass, entity, cutoff)
-        if not entity:
-            return None
-        state = hass.states.get(entity)
-        reported = getattr(state, "last_reported", None)
-        if (
-            not isinstance(reported, datetime)
-            or reported.utcoffset() is None
-            or not cutoff.timestamp()
-            < reported.timestamp()
-            <= dt_util.now().timestamp()
-        ):
-            return None
-        return temperature_from_state(state)
-
     rows = []
     configured = 0
     seen = set()
@@ -107,24 +90,22 @@ def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
         weight = (
             safe_float(cfg.get(f"indoor_temp_weight_{index}", 1)) if multiple else 1
         )
-        temp = value(entity, indoor_cutoff)
+        temp = get_temperature(hass, entity, indoor_cutoff)
         if temp is not None and weight is not None and weight > 0:
             rows.append((entity, weight, temp))
-    if len(rows) == 1:
+    indoor = None
+    if rows and not multiple:
         indoor = rows[0][2]
     elif rows:
-        # Scale first, so a large finite weight cannot overflow the average.
-        scale = max(row[1] for row in rows)
-        indoor = sum(w / scale * v for _, w, v in rows) / sum(
-            w / scale for _, w, _ in rows
-        )
-    else:
-        indoor = None
+        weighted = sum(w * v for _, w, v in rows)
+        total = sum(w for _, w, _ in rows)
+        if isfinite(weighted) and isfinite(total):
+            indoor = weighted / total
 
     primary, backup = cfg.get("real_outdoor_entity"), cfg.get("outdoor_temp_entity_2")
     primary_temp, backup_temp = (
-        value(primary, outdoor_cutoff),
-        value(backup, outdoor_cutoff),
+        get_temperature(hass, primary, outdoor_cutoff),
+        get_temperature(hass, backup, outdoor_cutoff),
     )
     primary_good, backup_good = primary_temp is not None, backup_temp is not None
     if backup_good and (prefer_backup or not primary_good):
@@ -137,6 +118,7 @@ def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
         getattr(hass.states.get(selected), "attributes", {}) if selected else {}
     )
     components = tuple((entity, weight) for entity, weight, _ in rows)
+    indoor_contributors = ()
     if not multiple and rows:
         # A single configured entity may itself report a source composition.
         attrs = hass.states.get(rows[0][0]).attributes
@@ -152,6 +134,8 @@ def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
                 else tuple(sorted(contributors))
             )
             components = (components, source_components)
+            if attrs.get("source_weights"):
+                indoor_contributors = tuple(contributors)
     identity = (components, selected, outdoor_attrs.get("selected_source"))
     return TemperatureInputs(
         indoor,
@@ -162,4 +146,5 @@ def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
         identity,
         primary_good,
         backup_good,
+        indoor_contributors,
     )

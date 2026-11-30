@@ -55,6 +55,8 @@ _MAX_RATE_C_PER_HOUR = 1.0
 # Validation sessions shorter than this are too sensitive to sensor noise.
 _MIN_VALIDATION_SESSION_MINUTES = 10.0
 
+VALIDATION_BASIS = "start_outdoor_v1"
+
 # A flat session still validates the model when the model clearly predicted a drop.
 _MIN_PREDICTED_DROP_FOR_FLAT_VALIDATION_C = 0.3
 
@@ -84,8 +86,7 @@ class _ValidationSession:
     start_indoor: float
     prediction_k: float
     prediction_valid: bool
-    outdoor_sum: float
-    outdoor_samples: int
+    start_outdoor: float
     last_time: datetime
     last_indoor: float
 
@@ -257,6 +258,7 @@ class ThermalModel:
         learning_sessions: int = 0,
         validated_sessions: int = 0,
         prediction_mae: Optional[float] = None,
+        validation_basis: Optional[str] = VALIDATION_BASIS,
         last_prediction_error: Optional[float] = None,
         last_session_duration_minutes: Optional[float] = None,
         last_session_actual_drop: Optional[float] = None,
@@ -266,8 +268,18 @@ class ThermalModel:
         self._sample_count = max(0, int(sample_count))
         self._fit_rmse = self._finite_or_none(fit_rmse)
         self._learning_sessions = max(0, int(learning_sessions))
-        self._validated_sessions = max(0, int(validated_sessions))
-        self._prediction_mae = self._finite_or_none(prediction_mae)
+        # Older summaries used future outdoor observations and are not forecasts.
+        if validation_basis == VALIDATION_BASIS:
+            self._validated_sessions = max(0, int(validated_sessions))
+            self._prediction_mae = self._finite_or_none(prediction_mae)
+        else:
+            self._validated_sessions = 0
+            self._prediction_mae = None
+        if validation_basis != VALIDATION_BASIS:
+            last_prediction_error = None
+            last_session_duration_minutes = None
+            last_session_actual_drop = None
+            last_session_predicted_drop = None
         self._last_prediction_error = self._signed_finite_or_none(last_prediction_error)
         self._last_session_duration_minutes = self._finite_or_none(
             last_session_duration_minutes
@@ -464,8 +476,7 @@ class ThermalModel:
             start_indoor=indoor_temp,
             prediction_k=self._k,
             prediction_valid=self._valid,
-            outdoor_sum=outdoor_temp,
-            outdoor_samples=1,
+            start_outdoor=outdoor_temp,
             last_time=now,
             last_indoor=indoor_temp,
         )
@@ -487,8 +498,6 @@ class ThermalModel:
             return False
         session.last_time = now
         session.last_indoor = indoor_temp
-        session.outdoor_sum += outdoor_temp
-        session.outdoor_samples += 1
         return True
 
     def end_validation_session(self, now: datetime, indoor_temp: float) -> bool:
@@ -511,11 +520,10 @@ class ThermalModel:
             return False
 
         actual_drop = max(0.0, session.start_indoor - session.last_indoor)
-        avg_outdoor = session.outdoor_sum / max(session.outdoor_samples, 1)
         predicted_drop = self._predict_drop_with_k(
             session.prediction_k,
             session.start_indoor,
-            avg_outdoor,
+            session.start_outdoor,
             duration_minutes,
         )
 
