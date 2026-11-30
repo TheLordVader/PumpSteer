@@ -41,6 +41,40 @@ def _ohmigo_push_enabled(hass: HomeAssistant, entry_id: str) -> bool:
     return state.state == "on"
 
 
+def adaptive_output_ready(hass, entry, cfg, ohmigo_stamp, now, grace_seconds=0):
+    """Check configured transport receipts and guards. Physical delivery is unknown."""
+    paths = []
+    if cfg.get("ohmigo_entity"):
+        if not _ohmigo_push_enabled(hass, entry.entry_id):
+            return False
+        guard = (
+            getattr(hass, "data", {})
+            .get(DOMAIN, {})
+            .get(entry.entry_id, {})
+            .get("relay_guard")
+        )
+        if guard is not None and guard.status != "healthy":
+            return False
+        paths.append(
+            (
+                ohmigo_stamp,
+                cfg.get("ohmigo_interval_minutes", OHMIGO_DEFAULT_INTERVAL_MINUTES),
+            )
+        )
+    if cfg.get("modbus_service"):
+        paths.append(
+            (
+                _modbus_last_push_by_entry.get(entry.entry_id),
+                cfg.get("modbus_interval_minutes", _MODBUS_DEFAULT_INTERVAL_MINUTES),
+            )
+        )
+    return all(
+        stamp is not None
+        and 0 <= (now - stamp).total_seconds() < float(minutes) * 60 + grace_seconds
+        for stamp, minutes in paths
+    )
+
+
 async def async_push_modbus(
     hass: HomeAssistant,
     entry: ConfigEntry,

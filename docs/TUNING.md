@@ -203,8 +203,7 @@ The options form has a collapsed heat pump section. Each source is optional.
 The existing panel shows the current report alongside Base's decision. The
 control-temperature attribute `heatpump_advice` contains source values, HA report
 times, qualifying measurement times and the passive suggestion. Removing the
-optional selections removes the annotation. The price-brake release replay
-continues to work independently with ordinary indoor measurements.
+optional selections removes the annotation.
 
 * Select actual supply, calculated supply **target**, or return in °C. Reports
   at most five minutes old and within two minutes of each other give supply
@@ -226,34 +225,43 @@ time in the `measurement_time` attribute (aware ISO timestamp or epoch seconds).
 HA timestamps suffice for displaying reports. Measurements used for advice must
 be fresh at the Base decision, follow startup/configuration changes, agree within
 two minutes and belong to the current space-heating interval. Restored, future,
-inconsistent or missing inputs produce no suggestion. The candidate performs
-no actuation, auxiliary lockout or automatic calibration.
+inconsistent or missing inputs produce no suggestion. Passive advice has no output path.
 
 The report checks and bounded modifiers adapt earlier PumpSteer work at
 `591ee6f` (heatpump_telemetry.py and control_intelligence.py). A dedicated
 exclusive space-heating indication replaces combinations of compressor and
 changeover contacts. Supply readings alone cannot establish this mode.
 
-## Experience-based preheat (local candidate)
+## Experimental adaptive price control
 
-Enable **Adapt extra preheat from previous PI operation** in options to let Base
-reduce its extra preheat when the room is already above target. The option
-defaults to off. The reduction is limited to half the extra boost.
+The **Adapt Base price control** option is off by default. Base continues to choose
+the mode, PI output, ramps, comfort limits and output transport. Once enabled, the
+option can move the current price signal toward PI by **at most 1 °C and 25% of
+its actual offset**, before normal output rounding. The sidebar explains an applied
+change in the existing decision card.
 
-PumpSteer compares the current room margin and outdoor temperature with five
-similar past hours when Base requested ordinary PI. It uses actual room reports
-at each end of a 60–65 minute interval, up to five minutes old. A control gap
-over five minutes or an intervening operating mode interrupts the interval.
-The observed room change includes heat from all sources in the house.
-
-The prediction must first beat an unchanged room temperature on at least five
-previously scored, above-target hours, measured by average absolute error.
-When supply and return temperatures have aligned source times during confirmed
-space heating, their difference can refine the comparison. It must also have
-beaten the room-only estimate on the same hours. Estimates outside the observed
-input ranges fall back to the simpler comparison or to ordinary Base preheat.
-
-The controller keeps up to 48 completed hours from the past seven days in memory.
-Changing the control configuration, disabling the option or restarting the
-integration resets this history. Disabling the option restores ordinary Base
-preheat. The panel explains a reduction when it occurs.
+* **Preheat** at or above target can use a smaller boost when a cheaper half hour
+  remains before pre-braking, when qualified auxiliary heat is active, or when
+  previous PI hours predict a continued rise. The PI-hour comparison can use
+  qualified supply minus return. Earlier cold recoveries reduce price-based deferral.
+* **Expensive slots** below target can use less braking. The distance from target
+  is scaled by Base's own comfort band. A qualified, locally calibrated heat
+  deficit may increase the relief within the same cap.
+* **Recovery** after an observed expensive brake can ease the residual price offset
+  below target. Once the ramp reaches zero the signal is pure PI.
+* **Learning** uses the room deficit thirty minutes after at least fifteen
+  minutes of observed braking, followed by uninterrupted normal operation.
+  The median of up to five completed recoveries in seven days sets the maximum
+  relief from 12.5% to 25%. Interrupted cycles are discarded. The completed
+  outcomes survive restart for the same options, target, level and inertia.
+  The separate PI-hour comparison starts cold after restart.
+* Indoor and outdoor reports must be current (five minutes). Missing optional
+  water data falls back to room inputs. Bad adaptive inputs, interrupted cycles
+  and unusable configured outputs retain the ordinary Base path. After a
+  failed send, a successful Base retry precedes further adjustment. A service
+  receipt establishes only that the transport accepted the call.
+* **Return to Base** by switching off the option in the integration's settings.
+  Base resumes on the next control update, with its PI and ramps intact.
+  The receiver follows on the next eligible output interval. Disabling works even
+  if a configured sensor is currently unavailable. To roll back the
+  installed software, restore the saved pre-install integration and configuration.

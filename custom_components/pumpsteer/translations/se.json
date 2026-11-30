@@ -43,7 +43,7 @@
           "notification_cooldown_minutes": "Spärrtid för upprepade prisnotiser",
           "savings_kwh_per_c_hour": "Uppskattad besparing: kWh per °C och timme",
           "show_panel": "Visa PumpSteer-panel i sidomenyn",
-          "experience_preheat_enabled": "Anpassa extra förvärmning efter tidigare PI-drift"
+          "adaptive_control_enabled": "Anpassa Bases prisstyrning"
         },
         "data_description": {
           "pid_kp": "Hur kraftigt PumpSteer reagerar på aktuell temperaturdifferens. Typiskt intervall: 2,0 till 5,0.",
@@ -63,7 +63,7 @@
           "notification_cooldown_minutes": "Minsta tid mellan två notiser av samma typ. Välj 0 för ingen spärr; 60 minuter rekommenderas. Bromsning och förvärmning har separata spärrtider.",
           "savings_kwh_per_c_hour": "Antagen elförbrukning per °C signalförskjutning och timme. Används bara för sensorn Estimated Savings. 0,07 är en grov standard för ett hus som förlorar ~200 W/K med COP ~3. Påverkar inte styrningen.",
           "show_panel": "Lägger till en PumpSteer-sida i Home Assistants sidomeny. Endast visning; stäng av för att ta bort sidan.",
-          "experience_preheat_enabled": "Lokal utvecklingsfunktion. Minskar endast påslaget över rumsmålet när liknande PI-timmar gav fortsatt uppvärmning. Återgår till Base utan underlag."
+          "adaptive_control_enabled": "Experimentell. Lär av avslutade återhämtningar. Får minska förvärmningstillägget och mildra bromsen under mål. Av återställer ordinarie Base."
         },
         "sections": {
           "heatpump_observations": {
@@ -90,6 +90,9 @@
       "entity_unavailable": "Entiteten är otillgänglig",
       "invalid_notification_setting": "Ogiltig notisinställning",
       "invalid_heatpump_observations": "Välj olika givare. Ange båda gränserna med ökande belopp och exakt enhet. Rensa gränserna vid byte av balansgivare."
+    },
+    "abort": {
+      "adaptive_disabled": "Anpassningen är av. Övriga ändringar kunde inte sparas. Kontrollera givarna."
     }
   },
   "entity": {

@@ -16,6 +16,25 @@ nav_order: 2
 
 ---
 
+## Experimental package based on v2.3.0
+
+**Svenska.** Spara den installerade integrationsmappen och en HA-backup före
+ett godkänt byte. Packa upp till en tillfällig katalog och ersätt hela
+`custom_components/pumpsteer` med motsvarande mapp i paketet. Installera och
+starta om först efter driftgodkännande. Börja med Base. Under integrationens
+inställningar aktiverar **Anpassa Bases prisstyrning** experimentet. Läs
+beslutsförklaringen i den befintliga PumpSteer-panelen. Slå av samma val för
+återgång till Base. För full versionsåtergång används den sparade installationen
+och vid behov dess konfiguration.
+
+**English.** Save the installed integration directory and an HA backup before an
+approved upgrade. Extract the archive to a temporary directory and replace the
+whole `custom_components/pumpsteer` directory. After the approved installation
+and HA restart, begin with Base. Enable **Adapt Base price control** in the
+integration options and read the decision in the existing sidebar panel.
+Switch the option off for immediate software rollback on the next control cycle.
+For a version rollback restore the saved integration and its configuration.
+
 ## Requirements
 
 Before installing, make sure you have:

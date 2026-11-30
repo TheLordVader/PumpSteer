@@ -42,6 +42,17 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                 entity_errors = self._validate_entities(user_input)
                 errors = {**entity_errors}
 
+                if (
+                    errors
+                    and current_data.get("adaptive_control_enabled") is True
+                    and user_input.get("adaptive_control_enabled") is False
+                ):
+                    # Rollback must work during the very outage that prompted it.
+                    self.hass.config_entries.async_update_entry(
+                        entry,
+                        options={**entry.options, "adaptive_control_enabled": False},
+                    )
+                    return self.async_abort(reason="adaptive_disabled")
                 if not errors:
                     return self.async_create_entry(title="", data={**user_input})
 
@@ -77,8 +88,8 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             data_schema=vol.Schema(
                 {
                     vol.Optional(
-                        "experience_preheat_enabled",
-                        default=current_data.get("experience_preheat_enabled", False),
+                        "adaptive_control_enabled",
+                        default=current_data.get("adaptive_control_enabled", False),
                     ): selector({"boolean": {}}),
                     vol.Optional("heatpump_observations"): data_entry_flow.section(
                         vol.Schema(fields),

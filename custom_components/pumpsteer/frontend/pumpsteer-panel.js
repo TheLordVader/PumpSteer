@@ -518,6 +518,35 @@ class PumpSteerPanel extends HTMLElement {
     return parts.length ? '<p class="small muted">' + parts.join(" · ") + '</p>' : "";
   }
 
+  _adaptiveExplanation(a) {
+    const sv = this._t === TEXT.sv;
+    if (a.adaptive_reason === "fallback")
+      return sv ? " Base används eftersom aktuellt beslutsunderlag saknas." : " Base is in use because current decision data is unavailable.";
+    if (a.adaptive_reason === "base")
+      return sv ? " Anpassningen använder ordinarie Base-signal." : " Adaptation is using the ordinary Base signal.";
+    const reasons = sv ? {
+      cheaper: "en billigare halvtimme väntas före bromsen",
+      aux: "tillsatsvärmen är aktiv under rumsvärme",
+      pi_rise: "temperaturen steg tidigare med vanlig PI",
+      brake: "rummet ligger under mål under bromsning",
+      recovery: "rummet ligger under mål när bromsen släpper",
+      deficit: "pumpen rapporterar värmeunderskott och rummet ligger under mål"
+    } : {
+      cheaper: "a cheaper half hour is available before braking",
+      aux: "auxiliary heat is active during space heating",
+      pi_rise: "the room previously warmed under ordinary PI",
+      brake: "the room is below target during braking",
+      recovery: "the room is below target as the brake releases",
+      deficit: "the pump reports a heat deficit and the room is below target"
+    };
+    const why = reasons[a.adaptive_reason];
+    if (!why || !a.adaptive_delta_c) return "";
+    const delta = this._fmt(Math.abs(a.adaptive_delta_c), 2);
+    const n = Number(a.adaptive_completed_recoveries) || 0;
+    return sv ? ` Signalen ligger ${delta} °C närmare PI eftersom ${why}. Avslutade återhämtningar i minnet: ${n}.`
+              : ` The signal is ${delta} °C closer to PI because ${why}. Completed recoveries in memory: ${n}.`;
+  }
+
   _explain(mode, a) {
     const t = this._t;
     const sv = t === TEXT.sv;
@@ -540,6 +569,11 @@ class PumpSteerPanel extends HTMLElement {
           ? `Kort billigare paus mellan två dyra perioder – bromsen hålls kvar i stället för att släppa och ta i igen.`
           : `Short cheaper gap between two expensive periods – the brake is held instead of releasing and re-engaging.`;
       case "preheating": {
+        if (!a.adaptive_reason && a.experience_boost_factor == null) {
+          return sv
+            ? `Dyr el om ${minTxt} och kallt väder väntas. Huset värms ${this._fmt(a.preheat_boost_c)}° extra medan elen är billigare.`
+            : `Expensive power in ${minTxt} and cold weather ahead. The house is heated ${this._fmt(a.preheat_boost_c)}° extra while power is cheaper.`;
+        }
         const factor = num(a.experience_boost_factor);
         const reduction = factor !== null && factor < 1 ? Math.round(100 * (1 - factor)) : 0;
         const reason = reduction ? (sv
@@ -1235,7 +1269,7 @@ class PumpSteerPanel extends HTMLElement {
             </section>
             <section class="card why">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 8v5"></path><path d="M12 16h.01"></path></svg>
-              <div><h2>${t.why}</h2><p>${this._explain(mode, a)}</p>${this._pumpReport(a.heatpump_advice)}</div>
+              <div><h2>${t.why}</h2><p>${this._explain(mode, a)}${this._adaptiveExplanation(a)}</p>${a.adaptive_reason ? "" : this._pumpReport(a.heatpump_advice)}</div>
             </section>
             ${this._historySection()}
             ${this._savingsSection()}

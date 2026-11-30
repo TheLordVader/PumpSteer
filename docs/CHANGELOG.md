@@ -15,6 +15,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [2.3.1-adaptive.1] — Local experimental candidate
+
+Optional bounded price-control adjustments and recovery learning in the existing panel.
+
 ## [2.3.0] — Built-in sidebar panel
 
 ### Added
