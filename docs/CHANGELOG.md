@@ -15,7 +15,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [2.3.1-adaptive.2] — Local migration candidate
+## [3.0.0-beta.2] — Local migration candidate
 
 - Retain configured temperature sources, weights, fallback, freshness limits and passive zone monitoring across migration and option edits.
 - Apply adaptive bounds at the Ohmigo half-degree output. Base continues from its own ramp state if learning history is unavailable.

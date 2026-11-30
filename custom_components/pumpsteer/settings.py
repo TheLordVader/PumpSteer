@@ -3,7 +3,7 @@ from typing import Final, List
 
 _LOGGER = logging.getLogger(__name__)
 
-PUMPSTEER_VERSION: Final[str] = "2.3.1-adaptive.2"
+PUMPSTEER_VERSION: Final[str] = "3.0.0-beta.2"
 
 # === TEMPERATURE INPUT QUALIFICATION ===
 # After a Home Assistant start, temperature inputs must report after the start
