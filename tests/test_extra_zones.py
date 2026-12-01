@@ -38,22 +38,6 @@ def test_alarm_requires_continuous_reports_and_hysteresis():
     )
 
 
-def test_missing_reports_do_not_prove_low_temperature():
-    monitor = ExtraZones()
-    now = datetime(2026, 10, 31, tzinfo=timezone.utc)
-    cfg = [{"entity": "sensor.garage", "threshold": 5, "enabled": True}]
-    state = SimpleNamespace(
-        state="4", attributes={"unit_of_measurement": "°C"}, last_reported=now
-    )
-    monitor.observe(now, cfg, {"sensor.garage": state})
-    result, alerts = monitor.observe(
-        now + timedelta(minutes=61), cfg, {"sensor.garage": state}
-    )
-    assert result["1"]["status"] == "pending"
-    assert not alerts
-    assert not result["1"]["alarm_active"]
-
-
 def test_restart_keeps_dispatched_alarm_but_restarts_unqualified_interval():
     now = datetime(2026, 10, 31, tzinfo=timezone.utc)
     cfg = [{"entity": "sensor.garage", "threshold": 5, "enabled": True}]
@@ -447,27 +431,6 @@ def test_disabling_alarms_keeps_passive_temperature_trend_available():
     assert not any(result["1"]["events"].values())
 
 
-@pytest.mark.parametrize("interval", [10, 15, 30])
-def test_sparse_reports_confirm_alarm_without_reusing_old_report(interval):
-    start = datetime(2026, 10, 31, tzinfo=timezone.utc)
-    monitor = ExtraZones()
-    cfg = [{"entity": "sensor.z", "threshold": 5, "enabled": True}]
-    state = SimpleNamespace(
-        state="4", attributes={"unit_of_measurement": "°C"}, last_reported=start
-    )
-    monitor.observe(start, cfg, {"sensor.z": state})
-    result, alerts = monitor.observe(
-        start + timedelta(minutes=interval), cfg, {"sensor.z": state}
-    )
-    assert not result["1"]["alarm_active"] and not alerts
-    state.last_reported = start + timedelta(minutes=interval)
-    result, _ = monitor.observe(state.last_reported, cfg, {"sensor.z": state})
-    if interval < 15:
-        state.last_reported += timedelta(minutes=interval)
-        result, _ = monitor.observe(state.last_reported, cfg, {"sensor.z": state})
-    assert result["1"]["alarm_active"]
-
-
 def test_startup_grace_then_sensor_fault():
     start = datetime(2026, 10, 31, tzinfo=timezone.utc)
     monitor = ExtraZones()
@@ -631,7 +594,7 @@ def test_invalid_high_temperature_cannot_clear_alarm():
 
 
 @pytest.mark.parametrize("interval", [40, 61])
-def test_temperature_alarm_uses_report_freshness_not_trend_gap(interval):
+def test_temperature_alarm_expires_before_the_next_sensor_report(interval):
     monitor = ExtraZones()
     start = datetime(2026, 10, 31, tzinfo=timezone.utc)
     cfg = [{"entity": "sensor.room", "threshold": 5, "enabled": True}]
@@ -648,5 +611,5 @@ def test_temperature_alarm_uses_report_freshness_not_trend_gap(interval):
             if alert["event"] == "temperature":
                 temperature_alerts.append(minute)
                 monitor.mark_sent(1)
-    assert temperature_alerts == [interval]
+    assert temperature_alerts == [15]
     assert result["1"]["status"] == "alarm"

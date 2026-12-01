@@ -130,6 +130,7 @@ def async_track_time_interval(hass, action, interval):
     return lambda: None
 
 
+event_mod.async_call_later = lambda hass, delay, action: lambda: None
 event_mod.async_track_state_change_event = async_track_state_change_event
 event_mod.async_track_time_interval = async_track_time_interval
 sys.modules["homeassistant.helpers.event"] = event_mod

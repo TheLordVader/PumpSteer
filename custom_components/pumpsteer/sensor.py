@@ -17,6 +17,7 @@ from homeassistant.helpers.dispatcher import (
     async_dispatcher_send,
 )
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.typing import StateType
 
@@ -154,6 +155,9 @@ class PumpSteerSensor(RestoreEntity):
         self._zone_diagnostics = {}
         self._zone_restore = {}
         self._zone_started_at = None
+        self._zone_entities = frozenset()
+        self._zone_unsubscribe = None
+        self._zone_alarm_cancel = None
         self._state: Optional[float] = None
         self._attributes: Dict[str, Any] = {}
         self._experience = PreheatExperience()
@@ -521,6 +525,8 @@ class PumpSteerSensor(RestoreEntity):
     async def async_will_remove_from_hass(self) -> None:
         """Cancel options update listener on unload."""
         self._temperature_unloaded = True
+        self._watch_zone_entities(frozenset())
+        self._schedule_zone_alarm(None, dt_util.now())
         self._temperature_cycle = None
         self._primary_recovery = 0
         pending = list(getattr(self, "_zone_notify_tasks", {}).values())
@@ -1362,13 +1368,48 @@ class PumpSteerSensor(RestoreEntity):
             self._update_in_progress = False
             async_dispatcher_send(self.hass, self._input_temperature_signal)
 
+    @callback
+    def _refresh_zones(self, _event_or_time):
+        """Observe zone changes and alarm deadlines without running Base."""
+        self._observe_zones()
+        if not self._update_in_progress and getattr(self, "platform", None) is not None:
+            self.async_write_ha_state()
+
+    def _watch_zone_entities(self, entities):
+        if entities == self._zone_entities:
+            return
+        if self._zone_unsubscribe is not None:
+            self._zone_unsubscribe()
+        self._zone_entities = entities
+        self._zone_unsubscribe = (
+            async_track_state_change_event(self.hass, entities, self._refresh_zones)
+            if entities
+            else None
+        )
+
+    def _schedule_zone_alarm(self, deadline, now):
+        if self._zone_alarm_cancel is not None:
+            self._zone_alarm_cancel()
+        self._zone_alarm_cancel = (
+            async_call_later(
+                self.hass, (deadline - now).total_seconds(), self._refresh_zones
+            )
+            if deadline is not None
+            else None
+        )
+
     def _observe_zones(self):
         """Update passive zone evidence after ordinary control has finished."""
         if self._temperature_unloaded:
             return
         now = dt_util.now()
         cfg = self._entry_options()
-        if any(cfg.get(f"zone_{i}_entity") for i in range(1, 5)):
+        entities = frozenset(
+            entity for i in range(1, 5) if (entity := cfg.get(f"zone_{i}_entity"))
+        )
+        self._watch_zone_entities(entities)
+        deadline = None
+        if entities:
             try:
                 if not hasattr(self, "_extra_zones"):
                     self._extra_zones = ExtraZones(
@@ -1414,6 +1455,7 @@ class PumpSteerSensor(RestoreEntity):
                         None,
                     ),
                 )
+                deadline = self._extra_zones.alarm_deadline()
                 for alert in alerts:
                     event = alert["event"]
                     if event in ("forecast", "heat_shortage") and not cfg.get(
@@ -1441,6 +1483,7 @@ class PumpSteerSensor(RestoreEntity):
             self._attributes.pop("extra_temperature_zones", None)
             if hasattr(self, "_extra_zones"):
                 del self._extra_zones
+        self._schedule_zone_alarm(deadline, now)
 
     def _queue_zone_notification(self, monitor, alert, service):
         """Deliver outside the control task; acknowledge only a current event."""

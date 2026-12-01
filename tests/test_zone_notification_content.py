@@ -722,3 +722,64 @@ def test_fault_notification_requires_opt_in_and_is_sent_once(control, enabled):
         assert len(messages) == (2 if enabled else 0)
 
     asyncio.run(cycle())
+
+
+@pytest.mark.parametrize("interrupt", [None, "5", "unavailable"])
+def test_zone_timer_and_state_changes_without_a_second_low_report(
+    control, monkeypatch, interrupt
+):
+    from custom_components.pumpsteer import sensor as sensor_module
+
+    sensor, states, clock = control
+    cfg = sensor._config_entry.options
+    cfg.update(
+        zone_1_entity="sensor.zone",
+        zone_1_enabled=True,
+        zone_1_threshold=5,
+        zone_1_alarm_delay_minutes=2,
+        zone_notify_service="notify.family",
+    )
+    room = states["sensor.zone"] = SimpleNamespace(
+        state="4", attributes={"unit_of_measurement": "°C"}, last_reported=clock[0]
+    )
+    listeners = {}
+    timers = {}
+
+    def listen(_hass, entities, callback):
+        assert entities == {"sensor.zone"}
+        listeners["change"] = callback
+        return lambda: listeners.pop("change", None)
+
+    def schedule(_hass, delay, callback):
+        assert delay == 120
+        timers["alarm"] = callback
+        return lambda: timers.pop("alarm", None)
+
+    monkeypatch.setattr(sensor_module, "async_track_state_change_event", listen)
+    monkeypatch.setattr(sensor_module, "async_call_later", schedule)
+
+    async def cycle():
+        sensor._observe_zones()
+        assert "alarm" in timers
+        clock[0] += timedelta(minutes=1)
+        if interrupt is not None:
+            room.state = interrupt
+            room.last_reported = clock[0]
+            listeners["change"](None)
+            assert "alarm" not in timers
+        clock[0] += timedelta(minutes=1)
+        if "alarm" in timers:
+            timers["alarm"](clock[0])
+        await asyncio.gather(
+            *(task for _, task in getattr(sensor, "_zone_notify_tasks", {}).values())
+        )
+        messages = [
+            data["message"]
+            for domain, _, data in sensor.hass.services.calls
+            if domain == "notify"
+        ]
+        assert len(messages) == (1 if interrupt is None else 0)
+        await sensor.async_will_remove_from_hass()
+        assert not timers and not listeners
+
+    asyncio.run(cycle())

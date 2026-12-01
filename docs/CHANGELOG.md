@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.0.0-beta.8] — Simpler notifications
+
+- Monitored rooms alert after a valid reading stays below the limit for the configured delay. Recovery or invalid input cancels a pending alert.
+- Sparse reports no longer trigger sensor alerts. Trend and sensor notifications are optional, with details available in the sidebar.
+- Notifications use concise Swedish and English copy. An existing price mode at startup no longer triggers a new notice.
+
 ## [3.0.0-beta.7] — Sensor recovery and temperature alarms
 
 - Resume control from valid live sensors after reload and retain the original startup grace. Confirm low-temperature alarms from fresh sparse reports independently of trend estimation.

@@ -135,6 +135,13 @@ class ExtraZones:
         self._zones = {}
         self._restored = restored if isinstance(restored, dict) else {}
 
+    def alarm_deadline(self):
+        """Return the next pending temperature alarm across configured zones."""
+        return min(
+            (zone["alarm_due"] for zone in self._zones.values() if zone["alarm_due"]),
+            default=None,
+        )
+
     def mark_sent(self, slot, event="temperature"):
         self._zones[slot]["sent"][event] = True
         if event == "recovery":
@@ -304,7 +311,7 @@ class ExtraZones:
                 zone = {
                     "signature": signature,
                     "generation": object(),
-                    "since": None,
+                    "alarm_due": None,
                     "started": now,
                     "restored_active": bool(
                         same
@@ -421,13 +428,12 @@ class ExtraZones:
                 if valid
                 else False
             )
-            # A basic alarm needs fresh, ordered reports. Only trend
-            # estimation needs the denser report history above.
+            # An invalid or out-of-order state breaks a pending alarm.
             if not valid or (
                 zone["report"] is not None
                 and (now < zone["last"] or report < zone["report"])
             ):
-                zone["since"] = None
+                zone["alarm_due"] = None
             if not continuous:
                 zone["heat_since"] = None
                 zone["samples"].clear()
@@ -451,14 +457,14 @@ class ExtraZones:
                 ][-128:]
             if valid and enabled:
                 if value < threshold:
-                    if zone["since"] is None:
-                        zone["since"] = report
-                    if new_report and report - zone["since"] >= timedelta(
-                        minutes=delay
-                    ):
-                        zone["events"]["temperature"] = True
+                    if not zone["events"]["temperature"]:
+                        if zone["alarm_due"] is None:
+                            zone["alarm_due"] = now + timedelta(minutes=delay)
+                        if now >= zone["alarm_due"]:
+                            zone["events"]["temperature"] = True
+                            zone["alarm_due"] = None
                 else:
-                    zone["since"] = None
+                    zone["alarm_due"] = None
                     if value >= threshold + 0.5:
                         zone["events"]["temperature"] = False
                 if demand is True:
@@ -591,6 +597,8 @@ class ExtraZones:
                 )
                 if event in ("temperature", "forecast", "heat_shortage") and not valid:
                     raised = False
+                if event == "temperature" and valid and value >= threshold:
+                    raised = False
                 if event == "forecast" and eta is None:
                     raised = False
                 if event == "heat_shortage" and (
@@ -653,7 +661,7 @@ class ExtraZones:
                 else "forecast"
                 if events["forecast"]
                 else "pending"
-                if zone["since"]
+                if zone["alarm_due"]
                 else "normal"
             )
             result[str(slot)] = {
