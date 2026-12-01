@@ -49,8 +49,8 @@ def test_missing_reports_do_not_prove_low_temperature():
     result, alerts = monitor.observe(
         now + timedelta(minutes=61), cfg, {"sensor.garage": state}
     )
-    assert result["1"]["status"] == "unavailable"
-    assert [a["event"] for a in alerts] == ["sensor_fault"]
+    assert result["1"]["status"] == "pending"
+    assert not alerts
     assert not result["1"]["alarm_active"]
 
 
@@ -648,5 +648,5 @@ def test_temperature_alarm_uses_report_freshness_not_trend_gap(interval):
             if alert["event"] == "temperature":
                 temperature_alerts.append(minute)
                 monitor.mark_sent(1)
-    assert temperature_alerts == ([40] if interval == 40 else [])
-    assert result["1"]["status"] == ("alarm" if interval == 40 else "pending")
+    assert temperature_alerts == [interval]
+    assert result["1"]["status"] == "alarm"

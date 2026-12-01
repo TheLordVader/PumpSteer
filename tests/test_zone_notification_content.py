@@ -29,34 +29,7 @@ def test_temperature_notice_with_qualified_thermostat_and_heat_response():
         "heat_response_qualified": True,
     }
     message = zone_notification_message(alert, "sv")
-    for fragment in (
-        "Annex",
-        "18,2 °C",
-        "19,0 °C",
-        "20,0 °C",
-        "begär värme",
-        "endast övervakat",
-        "Kontrollera",
-    ):
-        assert fragment in message
-    assert "ventilen är öppen" not in message.lower()
-
-
-@pytest.mark.parametrize(
-    "action,claimed", [("heating", "värmedrift"), ("idle", "ingen pågående värmedrift")]
-)
-def test_hvac_action_is_not_presented_as_an_explicit_heat_request(action, claimed):
-    alert = {
-        "event": "temperature",
-        "name": "Rum",
-        "temperature": 4,
-        "threshold": 5,
-        "heat_demand": action == "heating",
-        "heat_demand_source": "hvac_action",
-    }
-    message = zone_notification_message(alert, "sv")
-    assert claimed in message
-    assert "begär värme" not in message
+    assert message == "Annex: Temperaturlarm. 18,2 °C. Gräns 19,0 °C."
 
 
 @pytest.mark.parametrize(
@@ -88,7 +61,7 @@ def test_contradictory_explicit_thermostat_signals_are_unknown(attributes):
     sensor.last_reported = climate.last_reported = now + timedelta(minutes=1)
     _, alerts = monitor.observe(sensor.last_reported, cfg, live)
     assert alerts[0]["heat_demand"] is None
-    assert "värmebegäran är okänd" in zone_notification_message(alerts[0], "sv")
+    assert "värmebegäran" not in zone_notification_message(alerts[0], "sv")
 
 
 def test_unknown_thermostat_and_unqualified_trend_are_not_guessed():
@@ -103,7 +76,7 @@ def test_unknown_thermostat_and_unqualified_trend_are_not_guessed():
         "heat_response_qualified": False,
     }
     msg = zone_notification_message(alert, "en")
-    assert "unknown" in msg.lower() and "monitor" in msg.lower()
+    assert msg == "Room: Low temperature. 4.0 °C. Limit 5.0 °C."
     assert "trend" not in msg.lower()
     assert "no recovery" not in msg.lower()
     assert "valve is open" not in msg.lower()
@@ -447,7 +420,7 @@ def test_controller_sends_one_combined_alert_and_one_recovery(control):
         ]
         assert len(messages) == 1
         assert "Temperaturlarm" in messages[0]
-        assert "20,0 °C" in messages[0] and "ingen tydlig återhämtning" in messages[0]
+        assert "20,0 °C" not in messages[0]
         assert sensor._zone_diagnostics["1"]["notifications_sent"]["heat_shortage"]
         clock[0] += timedelta(minutes=1)
         _report(all_states, clock)
@@ -702,3 +675,50 @@ def test_zone_delivery_failure_retries_and_unload_cancels_pending_retry(
         ]
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_fault_notification_requires_opt_in_and_is_sent_once(control, enabled):
+    sensor, states, clock = control
+    cfg = sensor._config_entry.options
+    cfg.update(
+        zone_1_entity="sensor.zone",
+        zone_1_enabled=True,
+        zone_1_threshold=5,
+        zone_notify_service="notify.family",
+    )
+    if enabled:
+        cfg["zone_fault_notifications"] = True
+    room = states["sensor.zone"] = SimpleNamespace(
+        state="8", attributes={"unit_of_measurement": "°C"}, last_reported=clock[0]
+    )
+
+    async def cycle():
+        sensor._observe_zones()
+        clock[0] += timedelta(hours=2)
+        sensor._observe_zones()
+        assert not sensor._zone_diagnostics["1"]["events"]["sensor_fault"]
+        room.state = "unavailable"
+        for _ in range(2):
+            sensor._observe_zones()
+            await asyncio.gather(
+                *(
+                    task
+                    for _, task in getattr(sensor, "_zone_notify_tasks", {}).values()
+                )
+            )
+        assert sensor._zone_diagnostics["1"]["events"]["sensor_fault"]
+        room.state = "8"
+        room.last_reported = clock[0]
+        sensor._observe_zones()
+        await asyncio.gather(
+            *(task for _, task in getattr(sensor, "_zone_notify_tasks", {}).values())
+        )
+        messages = [
+            data["message"]
+            for domain, _, data in sensor.hass.services.calls
+            if domain == "notify"
+        ]
+        assert len(messages) == (2 if enabled else 0)
+
+    asyncio.run(cycle())

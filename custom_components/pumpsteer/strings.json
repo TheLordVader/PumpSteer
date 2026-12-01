@@ -225,6 +225,8 @@
           "notify_service": "Notification action",
           "notification_level": "Price alerts",
           "notification_cooldown_minutes": "Time between repeated price alerts",
+          "zone_trend_notifications": "Temperature trend and weak heating response warnings",
+          "zone_fault_notifications": "Notify when a room sensor is unavailable",
           "zone_notify_service": "Default action for room alerts"
         },
         "data_description": {

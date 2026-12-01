@@ -474,6 +474,8 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                 [str(n) for n in NOTIFICATION_COOLDOWN_CHOICES], "notification_cooldown"
             ),
             "zone_notify_service": TEXT,
+            "zone_trend_notifications": BOOLEAN,
+            "zone_fault_notifications": BOOLEAN,
         }
         return self._form(
             "notifications",

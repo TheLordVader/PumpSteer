@@ -63,7 +63,8 @@ def _fresh(state, now, max_age=_MAX_AGE):
             state is not None
             and getattr(state, "state", None) not in (None, "unknown", "unavailable")
             and not attrs.get("restored")
-            and timedelta(0) <= now - state.last_reported <= max_age
+            and timedelta(0) <= now - state.last_reported
+            and (max_age is None or now - state.last_reported <= max_age)
         )
     except (TypeError, AttributeError, OverflowError):
         return False
@@ -103,135 +104,29 @@ def zone_notification_message(alert, language="sv"):
 
     event = alert["event"]
     value, threshold = alert.get("temperature"), alert.get("threshold")
-    source = alert.get("heat_demand_source")
-    if swedish:
-        reasons = {
-            "temperature": "Temperaturlarm",
-            "forecast": "Förvarning",
-            "heat_shortage": "Misstänkt värmebrist",
-            "sensor_fault": "Givarfel: temperaturdata saknas eller är för gamla",
-            "recovery": "Återhämtning: zonens larm har upphört",
-        }
-        parts = [f"{alert['name']}: {reasons[event]}."]
-        if value is not None:
-            detail = f"Temperaturen är {number(value)} °C"
-            if threshold is not None:
-                detail += (
-                    f", under larmgränsen {number(threshold)} °C"
-                    if event in ("temperature", "heat_shortage") and value < threshold
-                    else f", larmgränsen är {number(threshold)} °C"
-                )
-            parts.append(detail + ".")
-        if event == "forecast" and alert.get("estimated_hours") is not None:
-            parts.append(
-                f"Gränsen kan nås inom {number(alert['estimated_hours'])} timmar enligt trenden."
-            )
-        if alert.get("trend_c_per_hour") is not None:
-            parts.append(
-                f"Observerad trend: {number(alert['trend_c_per_hour'])} °C/timme."
-            )
-        if alert.get("climate_setpoint") is not None and alert.get(
-            "climate_temperature_unit"
-        ) in ("°C", "°F"):
-            parts.append(
-                f"Termostatens börvärde är {number(alert['climate_setpoint'])} {alert['climate_temperature_unit']}."
-            )
-        if event in ("temperature", "heat_shortage", "forecast"):
-            parts.append(
-                "Termostaten rapporterar värmedrift."
-                if source == "hvac_action" and alert.get("heat_demand") is True
-                else "Termostaten rapporterar ingen pågående värmedrift."
-                if source == "hvac_action" and alert.get("heat_demand") is False
-                else "Termostaten rapporterar att den begär värme."
-                if source in ("heating_demand", "pi_heating_demand")
-                and alert.get("heat_demand") is True
-                else "Termostaten rapporterar att den inte begär värme."
-                if source in ("heating_demand", "pi_heating_demand")
-                and alert.get("heat_demand") is False
-                else "Termostaten rapporterar ett ventilläge; värmebegäran kan inte fastställas enbart från detta."
-                if source == "valve_position"
-                else "Termostatens värmebegäran är okänd."
-            )
-        if alert.get("heat_response_qualified"):
-            parts.append(
-                "Temperaturen visar ingen tydlig återhämtning enligt de tillgängliga mätningarna."
-            )
-        parts.append(
-            "PumpSteers zonfunktion har endast övervakat; den har inte ändrat termostaten eller central styrning utifrån zonen."
-        )
-        if event == "sensor_fault":
-            parts.append("Kontrollera temperaturgivaren och dess rapportering.")
-        elif event in ("temperature", "heat_shortage", "forecast"):
-            parts.append(
-                "Kontrollera radiator och värmetillförsel."
-                if alert.get("heat_demand") is True
-                else "Kontrollera termostatens inställning och läge."
-                if alert.get("heat_demand") is False
-                else "Kontrollera rumsgivare, termostat och värmetillförsel."
-            )
-        return " ".join(parts)
-
-    reasons = {
-        "temperature": "Low temperature alarm",
-        "forecast": "Early warning",
-        "heat_shortage": "Possible insufficient heat",
-        "sensor_fault": "Sensor fault: temperature data is missing or stale",
-        "recovery": "Recovery: the zone alarm has cleared",
+    labels = {
+        "temperature": ("Temperaturlarm", "Low temperature"),
+        "forecast": ("Temperaturen sjunker", "Temperature falling"),
+        "heat_shortage": ("Svag värmerespons", "Weak heating response"),
+        "sensor_fault": (
+            "Temperaturgivaren är otillgänglig",
+            "Temperature sensor unavailable",
+        ),
+        "recovery": ("Återhämtning", "Alert cleared"),
     }
-    parts = [f"{alert['name']}: {reasons[event]}."]
+    label = labels[event][0 if swedish else 1]
+    message = f"{alert['name']}: {label}."
     if value is not None:
-        detail = f"Temperature is {number(value)} °C"
-        if threshold is not None:
-            detail += (
-                f", below the alarm limit of {number(threshold)} °C"
-                if event in ("temperature", "heat_shortage") and value < threshold
-                else f", the alarm limit is {number(threshold)} °C"
-            )
-        parts.append(detail + ".")
+        message += f" {number(value)} °C."
+    if event in ("temperature", "forecast") and threshold is not None:
+        limit = "Gräns" if swedish else "Limit"
+        message += f" {limit} {number(threshold)} °C."
     if event == "forecast" and alert.get("estimated_hours") is not None:
-        parts.append(
-            f"The trend suggests the limit may be reached within {number(alert['estimated_hours'])} hours."
+        hours = number(alert["estimated_hours"])
+        message += (
+            f" Möjligen inom {hours} h." if swedish else f" Possibly within {hours} h."
         )
-    if alert.get("trend_c_per_hour") is not None:
-        parts.append(f"Observed trend: {number(alert['trend_c_per_hour'])} °C/hour.")
-    if alert.get("climate_setpoint") is not None and alert.get(
-        "climate_temperature_unit"
-    ) in ("°C", "°F"):
-        parts.append(
-            f"Thermostat setpoint is {number(alert['climate_setpoint'])} {alert['climate_temperature_unit']}."
-        )
-    if event in ("temperature", "heat_shortage", "forecast"):
-        parts.append(
-            "The thermostat reports heating operation."
-            if source == "hvac_action" and alert.get("heat_demand") is True
-            else "The thermostat reports no ongoing heating operation."
-            if source == "hvac_action" and alert.get("heat_demand") is False
-            else "The thermostat reports a heat request."
-            if source in ("heating_demand", "pi_heating_demand")
-            and alert.get("heat_demand") is True
-            else "The thermostat reports no heat request."
-            if source in ("heating_demand", "pi_heating_demand")
-            and alert.get("heat_demand") is False
-            else "The thermostat reports a valve position; a heat request cannot be verified from this alone."
-            if source == "valve_position"
-            else "The thermostat's heat request is unknown."
-        )
-    if alert.get("heat_response_qualified"):
-        parts.append("The available measurements show no clear temperature recovery.")
-    parts.append(
-        "PumpSteer's zone function has only monitored; it has not changed the thermostat or central control based on this zone."
-    )
-    if event == "sensor_fault":
-        parts.append("Check the temperature sensor and its reports.")
-    elif event in ("temperature", "heat_shortage", "forecast"):
-        parts.append(
-            "Check the radiator and heat supply."
-            if alert.get("heat_demand") is True
-            else "Check the thermostat setpoint and mode."
-            if alert.get("heat_demand") is False
-            else "Check the room sensor, thermostat and heat supply."
-        )
-    return " ".join(parts)
+    return message
 
 
 class ExtraZones:
@@ -304,7 +199,7 @@ class ExtraZones:
         zone = self._zones[alert["slot"]]
         entity, threshold, _, _, climate_entity, _ = zone["signature"]
         state = states.get(entity)
-        value = _temperature(state, now)
+        value = _temperature(state, now, None)
         event = alert["event"]
         if event == "sensor_fault":
             if value is not None:
@@ -447,7 +342,7 @@ class ExtraZones:
                 }
                 self._zones[slot] = zone
             state = states.get(entity)
-            value = _temperature(state, now)
+            value = _temperature(state, now, None)
             valid = value is not None and threshold is not None
             report = getattr(state, "last_reported", None)
             if isinstance(report, datetime) and report.utcoffset() is not None:
@@ -530,10 +425,7 @@ class ExtraZones:
             # estimation needs the denser report history above.
             if not valid or (
                 zone["report"] is not None
-                and (
-                    now < zone["last"]
-                    or not timedelta(0) <= report - zone["report"] <= _MAX_AGE
-                )
+                and (now < zone["last"] or report < zone["report"])
             ):
                 zone["since"] = None
             if not continuous:
@@ -686,7 +578,9 @@ class ExtraZones:
                 zone["last_event"] = "recovery"
                 zone["last_event_at"] = now.isoformat()
             for event in _EVENTS:
-                if not events[event]:
+                if not events[event] and (
+                    event == "temperature" or not zone["episode"]
+                ):
                     zone["sent"][event] = False
             slot_alert_start = len(alerts)
             for event in (*_EVENTS, "recovery"):

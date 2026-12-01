@@ -225,6 +225,8 @@
           "notify_service": "Åtgärd för notiser",
           "notification_level": "Prisnotiser",
           "notification_cooldown_minutes": "Tid mellan upprepade prisnotiser",
+          "zone_trend_notifications": "Förvarningar om temperaturtrend och svag värmerespons",
+          "zone_fault_notifications": "Notis när en rumsgivare är otillgänglig",
           "zone_notify_service": "Förvald åtgärd för rumslarm"
         },
         "data_description": {

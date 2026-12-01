@@ -9,7 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
-from .notify import async_send_notification
+from .notify import async_send_notification, swedish_language
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -100,8 +100,11 @@ async def async_update_holiday(
         await async_send_notification(
             hass,
             entry,
-            "🏖️ Holiday mode activated",
-            f"PumpSteer holiday mode is now active.\nHoliday ends: {end_dt.strftime('%d/%m/%Y %H:%M')}",
+            "Semesterläge aktiverat"
+            if swedish_language(hass)
+            else "Holiday mode activated",
+            ("Avslutas " if swedish_language(hass) else "Ends ")
+            + end_dt.strftime("%Y-%m-%d %H:%M"),
             notification_id="pumpsteer_holiday",
         )
         return True
@@ -113,8 +116,10 @@ async def async_update_holiday(
         await async_send_notification(
             hass,
             entry,
-            "🏠 Holiday mode ended",
-            "PumpSteer is back to normal operation.\nWelcome home!",
+            "Semesterläge avslutat" if swedish_language(hass) else "Holiday mode ended",
+            "Ordinarie styrning är aktiv."
+            if swedish_language(hass)
+            else "Normal control resumed.",
             notification_id="pumpsteer_holiday",
         )
         return False

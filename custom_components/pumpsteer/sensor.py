@@ -1415,6 +1415,15 @@ class PumpSteerSensor(RestoreEntity):
                     ),
                 )
                 for alert in alerts:
+                    event = alert["event"]
+                    if event in ("forecast", "heat_shortage") and not cfg.get(
+                        "zone_trend_notifications"
+                    ):
+                        continue
+                    if event == "sensor_fault" and not cfg.get(
+                        "zone_fault_notifications"
+                    ):
+                        continue
                     slot = alert["slot"]
                     service = zones[slot - 1].get("notify_service") or cfg.get(
                         "zone_notify_service", ""

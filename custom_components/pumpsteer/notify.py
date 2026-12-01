@@ -78,9 +78,20 @@ def _get_main_sensor_entity_id(hass: HomeAssistant, entry: ConfigEntry) -> str |
     return registry.async_get_entity_id("sensor", DOMAIN, entry.entry_id)
 
 
-def _notification_content(mode: str, state) -> tuple[str, str]:
+def swedish_language(hass):
+    language = getattr(getattr(hass, "config", None), "language", "en")
+    return str(language).lower().split("-")[0] in ("sv", "se")
+
+
+def _notification_content(mode: str, state, swedish=False) -> tuple[str, str]:
     """Build notification content from the state that triggered the transition."""
     title, message = MODE_NOTIFICATIONS[mode]
+
+    if swedish:
+        title, message = {
+            "braking": ("Prisbroms aktiv", "Värmen sänks under dyr el."),
+            "preheating": ("Förvärmning startad", "Värmen höjs inför dyr el."),
+        }[mode]
 
     raw_price = state.attributes.get("current_price")
     try:
@@ -93,6 +104,9 @@ def _notification_content(mode: str, state) -> tuple[str, str]:
 
     unit = state.attributes.get("current_price_unit")
     unit_suffix = f" {unit.strip()}" if isinstance(unit, str) and unit.strip() else ""
+    if swedish:
+        amount = f"{price:.2f}".replace(".", ",")
+        return title, f"{message} Pris: {amount}{unit_suffix}"
     return title, f"{message}\nCurrent price: {price:.2f}{unit_suffix}"
 
 
@@ -119,7 +133,7 @@ def async_setup_notifications(hass: HomeAssistant, entry: ConfigEntry):
         old_mode = old_state.attributes.get("mode") if old_state else None
         new_mode = new_state.attributes.get("mode")
 
-        if new_mode == old_mode:
+        if old_mode is None or new_mode == old_mode:
             return  # mode unchanged — nothing to notify
 
         if new_mode not in MODE_NOTIFICATIONS:
@@ -160,7 +174,9 @@ def async_setup_notifications(hass: HomeAssistant, entry: ConfigEntry):
             )
             return
 
-        title, message = _notification_content(new_mode, new_state)
+        title, message = _notification_content(
+            new_mode, new_state, swedish_language(hass)
+        )
         last_sent_by_mode[new_mode] = now
         hass.async_create_task(
             async_send_notification(hass, entry, title, message, "pumpsteer_price")

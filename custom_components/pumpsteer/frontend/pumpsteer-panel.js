@@ -1503,7 +1503,20 @@ class PumpSteerPanel extends HTMLElement {
         Object.hasOwn(coverage, "outdoor_active") ? coverage.outdoor_active === id : null, cfg?.outdoor_names?.[role]));
     }
     for (const {slot, entity_id, name} of cfg?.zones || []) {
-      sources.push(sensor(entity_id, `${t.zone} ${slot} · ${t.monitored}`, undefined, name));
+      const zone = a.extra_temperature_zones?.[slot];
+      const details = [t.monitored];
+      if (zone?.enabled) {
+        const sv = t === TEXT.sv;
+        if (num(zone.threshold) !== null) details.push(`${sv ? "Larmgräns" : "Alert limit"} ${this._temp(zone.threshold)}`);
+        if (zone.events?.temperature) details.push(sv ? "Temperaturlarm" : "Low temperature");
+        if (zone.events?.sensor_fault) details.push(sv ? "Givaren är otillgänglig" : "Sensor unavailable");
+        if (zone.events?.heat_shortage) details.push(sv ? "Svag värmerespons" : "Weak heating response");
+        if (zone.events?.forecast && num(zone.estimated_hours_to_threshold) !== null)
+          details.push(`${sv ? "Kan nå gränsen inom" : "May reach the limit within"} ${this._fmt(zone.estimated_hours_to_threshold)} h`);
+        const reported = Date.parse(zone.last_reported);
+        if (Number.isFinite(reported)) details.push(`${sv ? "Senast rapporterad" : "Last reported"} ${new Date(reported).toLocaleString(this._lang)}`);
+      }
+      sources.push(sensor(entity_id, `${t.zone} ${slot} · ${details.join(" · ")}`, undefined, name));
     }
     const telemetry = Object.entries(cfg?.telemetry || {}).filter(([role, id]) => id && Object.hasOwn(t.telemetryLabels, role));
     const pumpRows = telemetry.map(([role, id]) => sensor(id, t.telemetryLabels[role])).join("");
