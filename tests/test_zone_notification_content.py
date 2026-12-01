@@ -378,19 +378,24 @@ def test_old_heat_shortage_is_not_renotified_without_new_trend_coverage():
     assert not any(alert["event"] == "heat_shortage" for alert in alerts)
 
 
-def test_controller_sends_one_combined_alert_and_one_recovery(control):
+@pytest.mark.parametrize("recipient", ["notify.family", "entity:notify.family"])
+@pytest.mark.parametrize("alias", ["Garage", ""])
+def test_controller_sends_one_combined_alert_and_one_recovery(
+    control, recipient, alias
+):
     sensor, all_states, clock = control
     sensor._config_entry.options.update(
         zone_1_entity="sensor.zone",
-        zone_1_name="Garage",
+        zone_1_name=alias,
         zone_1_threshold=10,
         zone_1_enabled=True,
         zone_1_climate="climate.zone",
         zone_1_alarm_delay_minutes=30,
-        zone_1_notify_service="notify.family",
+        zone_1_notify_service=recipient,
+        zone_notify_service="notify.other",
     )
     all_states["sensor.zone"] = SimpleNamespace(
-        state="9", attributes={"unit_of_measurement": "°C"}
+        state="9", attributes={"unit_of_measurement": "°C", "friendly_name": "Annex"}
     )
     all_states["climate.zone"] = SimpleNamespace(
         state="heat",
@@ -419,7 +424,12 @@ def test_controller_sends_one_combined_alert_and_one_recovery(control):
             c[2]["message"] for c in sensor.hass.services.calls if c[0] == "notify"
         ]
         assert len(messages) == 1
-        assert "Temperaturlarm" in messages[0]
+        call = next(c for c in sensor.hass.services.calls if c[0] == "notify")
+        if recipient.startswith("entity:"):
+            assert call[1] == "send_message" and call[2]["entity_id"] == "notify.family"
+        else:
+            assert call[1] == "family" and "entity_id" not in call[2]
+        assert messages[0].startswith(f"{alias or 'Annex'}: Temperaturlarm")
         assert "20,0 °C" not in messages[0]
         assert sensor._zone_diagnostics["1"]["notifications_sent"]["heat_shortage"]
         clock[0] += timedelta(minutes=1)
@@ -515,15 +525,17 @@ def test_four_zone_options_edit_preserves_adaptive_context_and_base_outputs(cont
         states[entity] = SimpleNamespace(
             state="10", attributes={"unit_of_measurement": "°C"}, last_reported=clock[0]
         )
+    options["zone_3_minimum_temperature"] = 11
     asyncio.run(sensor.async_options_update_listener(sensor.hass, sensor._config_entry))
     zones = sensor.extra_state_attributes["extra_temperature_zones"]
     assert list(zones) == ["1", "2", "3", "4"]
     assert [zone["status"] for zone in zones.values()] == [
         "normal",
         "disabled",
-        "normal",
+        "pending",
         "pending",
     ]
+    assert [zone["threshold"] for zone in zones.values()] == [5, 5, 11, 18]
     assert sensor._cfg() == base_config
     assert sensor._recovery is history and sensor._experience is experience
     assert sensor.hass.services.calls == calls

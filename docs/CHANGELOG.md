@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.0.0-beta.9] — Settings and optional heat pump signals
+
+- Edit existing settings in one expandable HA form. Room labels prefer the HA area, and duplicate labels use more specific names or entity IDs.
+- Choose installed notification recipients and configure one minimum temperature per monitored room. Existing room profiles retain their effective minimum.
+- Adaptive price control can use ordinary HA reports, including repeated values. Where a pump documents exclusive heating, a running compressor and a mapped diverter valve can establish heating together. Balance calibration uses the entity’s reported unit. [Beta.9 review and screenshots](review/3.0.0-beta.9/README.md)
+
 ## [3.0.0-beta.8] — Simpler notifications
 
 - Monitored rooms alert after a valid reading stays below the limit for the configured delay. Recovery or invalid input cancels a pending alert.

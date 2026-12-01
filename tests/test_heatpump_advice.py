@@ -69,12 +69,10 @@ def test_only_extra_boost(value, unit):
     [
         "no_mode",
         "off",
-        "no_clock",
         "republished",
         "future",
         "stale",
         "restored",
-        "skew",
         "before_mode",
         "restart",
         "alias",
@@ -94,18 +92,14 @@ def test_unqualified_keeps_base(case):
         heat = None
     if case == "off":
         heat.state = "off"
-    if case == "no_clock":
-        del balance.attributes["measurement_time"]
     if case == "republished":
-        balance.attributes["measurement_time"] = (T - timedelta(minutes=9)).isoformat()
+        balance.attributes["measurement_time"] = (T - timedelta(minutes=61)).isoformat()
     if case == "future":
         balance.attributes["measurement_time"] = (T + timedelta(seconds=1)).isoformat()
     if case == "stale":
-        balance = state("-200", "DM", 301)
+        balance = state("-200", "DM", 3601)
     if case == "restored":
         heat.attributes["restored"] = True
-    if case == "skew":
-        heat = state("on", age=121)
     if case == "before_mode":
         heat.last_changed = T
         balance = state("-200", "DM", 2)
@@ -138,11 +132,11 @@ def test_differences_without_extra_sensors():
 
     d = reported(state("29", "°C"), state("36", "°C"))
     assert (d["supply_minus_return_c"], d["supply_minus_target_c"]) == (3, -4)
-    d = reported(state("29", "°C", 121), state("90", "°F"))
+    d = reported(state("29", "°C", 301), state("90", "°F"))
     assert "supply_minus_target_c" not in d and "supply_minus_return_c" not in d
 
 
-@pytest.mark.parametrize("source_age", [121, 301, -1, None])
+@pytest.mark.parametrize("source_age", [301, 3601, -1, None])
 def test_reported_differences_do_not_hide_conflicting_source_times(source_age):
     supply = state("32", "°C")
     supply.attributes["measurement_time"] = (
@@ -153,7 +147,7 @@ def test_reported_differences_do_not_hide_conflicting_source_times(source_age):
     assert "supply_minus_return_c" not in raw
 
 
-def test_native_ha_reports_can_display_a_difference_without_qualifying_heat():
+def test_native_ha_reports_qualify_without_claiming_physical_measurement_time():
     states = {
         "supply": state("32", "°C"),
         "return": state("29", "°C", age=75),
@@ -165,7 +159,7 @@ def test_native_ha_reports_can_display_a_difference_without_qualifying_heat():
     result = evaluate(**states)
     assert result["reported"]["supply_minus_return_c"] == 3
     assert result["measurement_time_epoch"] == {}
-    assert result["decision"] == "base"
+    assert result["decision"] == "ease_price_brake"
 
 
 @pytest.mark.parametrize(
@@ -173,8 +167,8 @@ def test_native_ha_reports_can_display_a_difference_without_qualifying_heat():
     [
         (0, 900, 245, True),
         (0, 150, 245, False),
-        (0, 900, 301, False),
-        (121, 900, 0, False),
+        (0, 5400, 3601, False),
+        (2400, 5400, 0, True),
         (50, 20, 0, False),
     ],
 )
@@ -210,6 +204,133 @@ def test_heat_interval_qualification_agrees_in_passive_and_active_paths(
         assert evaluate(base, **states)["decision"] == (
             decision if expected else "base"
         )
+
+
+@pytest.mark.parametrize(
+    ("running", "unit", "valve", "mapping", "qualified"),
+    [
+        ("on", None, "off", "off", True),
+        ("28", "Hz", "Heating", "Heating", True),
+        ("32", "%", "on", "on", True),
+        ("off", None, "off", "off", False),
+        ("0", "Hz", "off", "off", False),
+        ("1", "kW", "off", "off", False),
+        ("on", None, "dhw", "heating", False),
+        ("on", None, "defrost", "heating", False),
+        ("on", None, "unknown", "unknown", False),
+        ("on", None, "off", None, False),
+    ],
+)
+def test_independent_compressor_and_mapped_valve(
+    running, unit, valve, mapping, qualified
+):
+    states = {
+        "compressor": state(running, unit, age=1200),
+        "valve": state(valve, age=2450),
+        "balance": state("-175", "DM", age=330),
+    }
+    for item in states.values():
+        del item.attributes["measurement_time"]
+    result = evaluate(cfg={"valve_heat_state": mapping}, **states)
+    assert result.get("candidate_brake_factor") == (0.5 if qualified else None)
+    assert result["measurement_time_epoch"] == {}
+
+
+def test_mode_switch_dropout_and_recovery_with_unchanged_native_reports():
+    states = {
+        "compressor": state("on"),
+        "valve": state("space"),
+        "balance": state("-200", "DM", age=300),
+    }
+    for item in states.values():
+        del item.attributes["measurement_time"]
+    states["valve"].last_changed = T - timedelta(minutes=2)
+    cfg = {"valve_heat_state": "space"}
+    assert evaluate(cfg=cfg, **states)["decision"] == "base"
+    states["balance"].last_reported = T
+    assert evaluate(cfg=cfg, **states)["decision"] == "ease_price_brake"
+    states["compressor"].state = "unavailable"
+    assert evaluate(cfg=cfg, **states)["decision"] == "base"
+    states["compressor"].state = "on"
+    states["compressor"].last_changed = T
+    assert evaluate(cfg=cfg, **states)["decision"] == "ease_price_brake"
+    assert evaluate(cfg=cfg, space_heating=state("off"), **states)["decision"] == "base"
+
+
+@pytest.mark.parametrize(("running", "unit"), [("on", None), ("32", "Hz"), ("45", "%")])
+def test_held_valve_survives_compressor_start_or_modulation(request, running, unit):
+    sensor, states, _ = request.getfixturevalue("setup_sensor")
+    roles = {
+        "valve": "sensor.valve",
+        "valve_heat_state": "heat",
+        "compressor": "sensor.compressor",
+        "supply": "sensor.supply",
+        "return": "sensor.return",
+    }
+    states.update(
+        {
+            "sensor.valve": state("heat", age=2400),
+            "sensor.compressor": state(running, unit, age=1200),
+            "sensor.supply": state("33", "°C", age=900),
+            "sensor.return": state("29", "°C", age=890),
+        }
+    )
+    for name in ("valve", "compressor", "supply", "return"):
+        del states[roles[name]].attributes["measurement_time"]
+    compressor = states["sensor.compressor"]
+    compressor.last_changed = compressor.last_reported
+    sensor._advice_config = roles
+    sensor._advice_since = T - timedelta(hours=2)
+
+    def water():
+        return sensor._adaptive_pump_inputs(
+            {"heatpump_observations": roles}, T
+        ).water_delta
+
+    assert water() == 4
+    # New speed or observed restart. Old pipe samples belonged to the previous
+    # interval, but the valve can remain in the same position throughout.
+    compressor.last_changed = compressor.last_reported = T - timedelta(minutes=2)
+    assert water() is None
+    states["sensor.supply"].last_reported = states["sensor.return"].last_reported = T
+    assert water() == 4
+    states["sensor.valve"].last_reported = T - timedelta(minutes=61)
+    assert water() is None
+
+
+def test_new_valve_position_can_pair_with_held_running_compressor():
+    readings = {
+        "valve": state("heat"),
+        "compressor": state("on", age=180),
+        "auxiliary": state("on", age=120),
+    }
+    readings["valve"].last_changed = T - timedelta(seconds=60)
+    cfg = {"valve_heat_state": "heat"}
+    assert evaluate(BOOST, cfg, **readings)["decision"] == "base"
+    readings["auxiliary"] = state("on", age=30)
+    assert evaluate(BOOST, cfg, **readings)["decision"] == "omit_extra_preheat"
+
+
+def test_exclusive_mode_cannot_override_a_mapped_hot_water_valve():
+    result = evaluate(
+        BOOST,
+        {"valve_heat_state": "heat"},
+        space_heating=state("on"),
+        valve=state("dhw"),
+        auxiliary=state("on"),
+    )
+    assert result["decision"] == "base"
+
+
+def test_unitless_or_uncalibrated_balance_remains_diagnostic():
+    for unit, calibration in ((None, None), ("DM", None), ("°min", "DM")):
+        result = evaluate(
+            cfg={"balance_unit": calibration},
+            space_heating=state("on"),
+            balance=state("-250", unit),
+        )
+        assert result["decision"] == "base"
+        assert result["reported"]["balance"] == -250
 
 
 def test_controller_observation_is_optional_and_can_be_removed(request):

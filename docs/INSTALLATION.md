@@ -47,7 +47,7 @@ adaptive control off before considering activation.
 
 Before installing, make sure you have:
 
-- **Home Assistant** 2024.4 or later
+- **Home Assistant** 2025.5 or later (native settings sections with localized room names and calibration readings)
 - A **Nordpool** (or compatible) electricity price source with `today` / `raw_today` and `tomorrow` / `raw_tomorrow` price lists
 - An **indoor temperature** sensor
 - An **outdoor temperature** sensor

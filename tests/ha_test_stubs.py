@@ -17,6 +17,18 @@ import types
 ha = types.ModuleType("homeassistant")
 sys.modules.setdefault("homeassistant", ha)
 
+flow_mod = types.ModuleType("homeassistant.data_entry_flow")
+
+
+class Section:
+    def __init__(self, schema, options):
+        self.schema = schema
+        self.options = options
+
+
+flow_mod.section = Section
+sys.modules["homeassistant.data_entry_flow"] = flow_mod
+
 # ── config_entries ────────────────────────────────────────────────────────────
 config_entries = types.ModuleType("homeassistant.config_entries")
 

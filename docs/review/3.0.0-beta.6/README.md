@@ -1,5 +1,7 @@
 # PumpSteer 3.0.0-beta.6 review
 
+For the current settings dialog, pump-signal handling and screenshots, see the [beta.9 review](../3.0.0-beta.9/README.md). The verification below applies to beta.6.
+
 This preview builds on [Johan's v2.3.0](https://github.com/JohanAlvedal/PumpSteer/releases/tag/v2.3.0). It includes the full integration, regression suite and development history from that release. The integration was verified against the deployed beta.6 build. The public integration differs by one anonymized Python comment and a CI fix that imports the same temperature helper directly from its defining module. The public history also uses generic names in two test files.
 
 ## What changed since v2.3.0

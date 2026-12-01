@@ -44,7 +44,7 @@ class PumpSteerHolidaySwitch(RestoreEntity, SwitchEntity):
     def __init__(self, entry: ConfigEntry) -> None:
         self._entry = entry
         self._attr_unique_id = f"{entry.entry_id}_holiday_mode"
-        self._attr_name = "Holiday Mode"
+        self._attr_translation_key = "holiday_mode"
         self._attr_icon = "mdi:beach"
         self._attr_is_on = False
         self._attr_device_info = DeviceInfo(
@@ -81,7 +81,7 @@ class PumpSteerNotificationsSwitch(RestoreEntity, SwitchEntity):
     def __init__(self, entry: ConfigEntry) -> None:
         self._entry = entry
         self._attr_unique_id = f"{entry.entry_id}_notifications_enabled"
-        self._attr_name = "Notifications"
+        self._attr_translation_key = "notifications_enabled"
         self._attr_icon = "mdi:bell"
         self._attr_is_on = True
         self._attr_device_info = DeviceInfo(
@@ -118,7 +118,7 @@ class PumpSteerPreheatSwitch(RestoreEntity, SwitchEntity):
     def __init__(self, entry: ConfigEntry) -> None:
         self._entry = entry
         self._attr_unique_id = f"{entry.entry_id}_preheat_enabled"
-        self._attr_name = "Preheat Boost"
+        self._attr_translation_key = "preheat_enabled"
         self._attr_icon = "mdi:radiator"
         self._attr_is_on = True
         self._attr_device_info = DeviceInfo(
@@ -155,7 +155,7 @@ class PumpSteerOhmigoSwitch(RestoreEntity, SwitchEntity):
     def __init__(self, entry: ConfigEntry) -> None:
         self._entry = entry
         self._attr_unique_id = f"{entry.entry_id}_ohmigo_enabled"
-        self._attr_name = "Ohmigo Push"
+        self._attr_translation_key = "ohmigo_enabled"
         self._attr_icon = "mdi:thermometer-lines"
         self._attr_is_on = True
         self._attr_device_info = DeviceInfo(
@@ -199,7 +199,7 @@ class PumpSteerOhmigoRelayGuardSwitch(RestoreEntity, SwitchEntity):
         self._remove_guard_listener = None
 
         self._attr_unique_id = f"{entry.entry_id}_ohmigo_relay_guard"
-        self._attr_name = "Ohmigo Relay Guard"
+        self._attr_translation_key = "ohmigo_relay_guard"
         self._attr_icon = "mdi:shield-check"
         self._attr_is_on = False
         self._attr_should_poll = False

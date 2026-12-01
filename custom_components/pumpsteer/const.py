@@ -5,6 +5,7 @@ OHMIGO_RELAY_ENTITY = "ohmigo_relay_entity"
 
 # Dashboard panel and savings estimate (optional, observational only).
 SHOW_PANEL_OPTION = "show_panel"
+SHOW_ESTIMATED_SAVINGS_OPTION = "show_estimated_savings"
 SAVINGS_KWH_OPTION = "savings_kwh_per_c_hour"
 
 # Price-notification preferences (optional; legacy defaults stay unchanged).

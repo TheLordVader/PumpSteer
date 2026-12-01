@@ -188,7 +188,7 @@ def test_sensor_only_and_pump_qualification(pair):
     inputs("on")
     del states["sensor.balance"].attributes["measurement_time"]
     tick(20.8)
-    assert s.extra_state_attributes["adaptive_reason"] == "brake"
+    assert s.extra_state_attributes["adaptive_reason"] == "deficit"
 
 
 def observe_transfer(model, now, mode, shortfall, reported_at):
@@ -529,7 +529,10 @@ def test_passive_options_preserve_experience_and_control_edits_reset_it(pair):
     learner = sensor._recovery
     learner.history.append((clock[0].timestamp(), 0.8))
     sensor._config_entry.options.update(
-        show_panel=True, savings_kwh_per_c_hour=0.12, notification_level="off"
+        show_panel=True,
+        show_estimated_savings=False,
+        savings_kwh_per_c_hour=0.12,
+        notification_level="off",
     )
     asyncio.run(sensor.async_options_update_listener(sensor.hass, sensor._config_entry))
     assert sensor._recovery is learner and len(learner.history) == 1
@@ -626,7 +629,7 @@ def test_delayed_decision_drops_expired_pump_input_but_keeps_room_control(
     pair, monkeypatch
 ):
     _, sensor, states, clock, _, tick = pair
-    clock[0] = clock[0].replace(hour=0, minute=1, second=0, microsecond=0)
+    clock[0] = clock[0].replace(hour=0, minute=7, second=0, microsecond=0)
     roles = {"space_heating": "binary_sensor.heat", "auxiliary": "sensor.aux"}
     sensor._config_entry.options["heatpump_observations"] = roles
     tick()
@@ -642,6 +645,10 @@ def test_delayed_decision_drops_expired_pump_input_but_keeps_room_control(
             attributes={"measurement_time": clock[0], "unit_of_measurement": unit},
         )
     tick()
+    assert sensor.extra_state_attributes["adaptive_reason"] == "aux"
+
+    for _ in range(55):
+        tick()
     assert sensor.extra_state_attributes["adaptive_reason"] == "aux"
 
     async def delayed_forecast():

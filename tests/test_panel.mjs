@@ -87,6 +87,47 @@ test("physical safety and unknown startup have distinct presentation in both lan
   }
 });
 
+test("savings visibility affects only the selected installation's history card and statistics request", async () => {
+  const {p, ids} = panel("sv");
+  const calls = [];
+  p._hass.callWS = async (msg) => { calls.push(msg.type); return {}; };
+  const enabled = p._entries[0];
+  const hidden = {...enabled, entry_id: "cabin", entities: {...ids, savings: null}};
+  p._entries = [hidden, enabled];
+  p._view = "history";
+  p._render();
+  assert.match(p.shadowRoot.innerHTML, /Komfort och styrning/);
+  assert.doesNotMatch(p.shadowRoot.innerHTML, /Uppskattad besparing/);
+  assert.deepEqual(calls, ["history/history_during_period"]);
+  await Promise.resolve();
+  p._entryIndex = 1;
+  p._render();
+  assert.match(p.shadowRoot.innerHTML, /Uppskattad besparing/);
+  assert.ok(calls.includes("recorder/statistics_during_period"));
+});
+
+test("compressor, valve and safe-mode explanations use the panel language", () => {
+  for (const [lang, compressor, valve, missing] of [
+    ["sv", "Kompressor", "Växelventil", "Elprisunderlag saknas."],
+    ["en", "Compressor", "Diverter valve", "Electricity price data is missing."],
+  ]) {
+    const {p, states, ids} = panel(lang);
+    const telemetry = {compressor: "sensor.speed", valve: "binary_sensor.valve"};
+    const html = p._sources({}, {telemetry});
+    assert.ok(html.includes(compressor) && html.includes(valve));
+    states[ids.control].attributes = {mode: "safe_mode", status: "safe_mode: No price data from today='sensor.price'", safe_mode_reason: "missing_prices"};
+    p._render();
+    assert.ok(p.shadowRoot.innerHTML.includes(missing));
+    assert.doesNotMatch(p.shadowRoot.innerHTML, /safe_mode: No price data/);
+    states[ids.control].state = "unavailable";
+    states[ids.control].attributes = {status: "error"};
+    p._lastSig = null;
+    p._render();
+    assert.match(p.shadowRoot.innerHTML, /class="card hero warning"/);
+    assert.ok(p.shadowRoot.innerHTML.includes(p._t.modes.error));
+  }
+});
+
 test("source disclosure reports the selected indoor mix, reserve, missing sensors and telemetry", () => {
   const {p, states} = panel();
   Object.assign(states, {

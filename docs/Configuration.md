@@ -33,7 +33,7 @@ These are set when you first add the integration. You can change them later via
 | **Outdoor temperature sensor** | ✅ | The real outdoor temperature. PumpSteer manipulates this signal before sending it to the heat pump. |
 | **Electricity price sensor** | ✅ | Today's hourly or 15-minute prices (e.g. Nordpool). PumpSteer accepts a `today` or `raw_today` list with plain numeric entries or objects containing `value` / `price`. |
 
-If the price entity also supplies tomorrow’s prices, PumpSteer reads them from that entity. In the price and weather settings you can select a separate tomorrow source and a weather forecast for forecast-based preheat and precool.
+If the price entity also supplies tomorrow’s prices, PumpSteer reads them from that entity. In the basic settings you can select a separate tomorrow source and a weather forecast for forecast-based preheat and precool.
 
 Each price list must cover its complete local calendar day at a consistent interval,
 including shorter or longer days at daylight saving time changes. Invalid entries
@@ -60,20 +60,22 @@ entries. This cannot prove whether a list of 48 values is genuinely made of
 These can be changed at any time without restarting HA. They take effect on the next
 polling cycle after saving.
 
-Choose the task you want to change. Saving a task retains the rest of the installation.
+Open the sections you need in the Configure dialog, then save your changes together.
 
-- **Temperature sensors** groups indoor inputs, relative weights, the backup outdoor sensor and report age. Select a sensor to edit its optional display name and, for an indoor sensor, its weight. The panel shows which sensors contributed to the last calculation.
-- **Electricity prices and weather** selects the price source and optional forecast.
-- **Heat pump** groups optional telemetry, calibration and the switch for adaptive price control. The panel explains the current decision and shows the observed experience available to the controller.
-- **Monitored rooms** configures up to four extra zones for observation and alerts. Each zone also has an optional display name.
-- **Output connections** configures how the control signal reaches a receiver.
-- **Panel and notifications** controls sidebar visibility and alerts.
+- **Basic settings** include the primary indoor and outdoor sensors, price and weather sources, and the Ohmigo receiver.
+- **Additional temperature sources** include two more indoor sensors with relative weights, a backup outdoor sensor, and maximum report ages. The sidebar shows which sources contributed.
+- **Heat pump observations**, **calibration** and **adaptive price control** cover optional pump signals. Set the two calibration thresholds in the pump’s reported unit. [Source selection and calibration example](TUNING.md#optional-heat-pump-observations)
+- **Monitored rooms** each have a temperature source, optional name, minimum temperature, alarm switch and delay. The effective limit of an existing frost or comfort profile carries forward. A separate advanced section offers a climate entity and notification recipient for each room.
+- **Notifications** lets you select an installed HA notification destination for price events and a shared recipient for room alerts. A room-specific recipient takes precedence. Without a room recipient, the sidebar still shows room status.
+- **Output settings** include receiver intervals and generic output settings. **Display** controls the sidebar and savings display.
 
-When a display name is empty, PumpSteer uses the Home Assistant area and entity name together, then the device name, then the entity’s display name, and finally its ID. Sensors that would have the same caption show their entity IDs alongside it. Renaming a sensor in PumpSteer only changes how it is displayed.
+An optional display name takes precedence. Otherwise PumpSteer starts with the
+HA area and uses a distinctive entity or device name when sensors share an area.
+The entity ID distinguishes sensors when their available names still coincide.
 
 | Field | Description | Default |
 |---|---|---|
-| **Notification service** | Push service for price alerts, e.g. `notify.mobile_app_my_phone`. Leave empty to use HA persistent notifications. | — |
+| **Notification service** | Choose an installed notification service or notification entity for price alerts. Leave empty to use HA persistent notifications. | — |
 | **Price notification level** | All price alerts, braking only, or none. The Notifications switch remains the master on/off control. | All |
 | **Repeat notification cooldown** | Minimum time between repeated alerts of the *same mode*: none (0), 30, 60 or 120 min. Preheating never suppresses the first braking alert, or vice versa. | 0 min (legacy behavior); 60 min recommended |
 | **Ohmigo entity** | Number entity to push the fake outdoor temperature to. Leave empty to disable. | — |

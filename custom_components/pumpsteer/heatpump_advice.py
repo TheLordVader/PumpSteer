@@ -1,4 +1,4 @@
-"""Passive advice on Base decisions. Timestamp checks and bounds from 591ee6f."""
+"""Optional observations for passive advice and bounded adaptive control."""
 
 from datetime import datetime
 from typing import NamedTuple
@@ -11,12 +11,17 @@ ROLES = (
     "return",
     "balance",
     "space_heating",
+    "compressor",
+    "valve",
     "auxiliary",
 )
 
 
-MAX_AGE_SECONDS = 300
-MAX_SKEW_SECONDS = 120
+# Reuse the optional telemetry windows from 591ee6f. A held status may be
+# reported sparsely. Subtracting two transient water temperatures requires
+# closer alignment than checking the status of an uninterrupted run.
+MAX_AGE_SECONDS = 3600
+WATER_PAIR_SKEW_SECONDS = 300
 
 
 class PumpInputs(NamedTuple):
@@ -42,7 +47,7 @@ def report(now, state):
         not isinstance(when, datetime)
         or when.utcoffset() is None
         or state.attributes.get("restored")
-        or not 0 <= now.timestamp() - when.timestamp() <= MAX_AGE_SECONDS
+        or not 0 <= now.timestamp() - when.timestamp() < MAX_AGE_SECONDS
     ):
         return None
     return when
@@ -66,13 +71,13 @@ def _measurement_time(state, when, oldest):
 
 
 def read_observations(now, since, cfg, states):
-    """Read native HA reports and qualify source-timed inputs for this heat run."""
+    """Use device time when provided, otherwise the time HA received the report."""
     ids = [cfg[k] for k in ROLES if cfg.get(k)]
     if not all(isinstance(e, str) for e in ids) or len(set(ids)) != len(ids):
         return {"basis": "signal_alias"}, PumpInputs()
     reported_at = {}
     comparison_times = {}
-    qualified = {}
+    measured_at = {}
     values = {}
     oldest = now.timestamp() - MAX_AGE_SECONDS
     for role, state in states.items():
@@ -84,20 +89,26 @@ def read_observations(now, since, cfg, states):
             measured = _measurement_time(state, when, oldest)
             if measured is not None:
                 comparison_times[role] = measured
-                if measured > since.timestamp():
-                    qualified[role] = measured
+                measured_at[role] = measured
         else:
-            # A native HA report can support a displayed difference only.
             comparison_times[role] = when.timestamp()
         unit = state.attributes.get("unit_of_measurement")
-        if role in ("auxiliary", "space_heating"):
+        if role == "valve":
+            if state.state not in (None, "", "unknown", "unavailable"):
+                values[role] = state.state
+        elif role in ("auxiliary", "space_heating", "compressor"):
             if state.state in ("off", "on"):
                 values[role] = state.state
-            elif role == "auxiliary" and unit == "%":
+            elif role in ("auxiliary", "compressor") and unit == "%":
                 percent = number(state.state, 0, 100)
                 if percent is not None:
-                    values["auxiliary_percent"] = percent
+                    values[f"{role}_percent"] = percent
                     values[role] = "on" if percent > 0 else "off"
+            elif role == "compressor" and unit == "Hz":
+                frequency = number(state.state, 0)
+                if frequency is not None:
+                    values["compressor_hz"] = frequency
+                    values[role] = "on" if frequency > 0 else "off"
         elif role == "balance":
             value = number(state.state)
             if value is not None:
@@ -117,33 +128,55 @@ def read_observations(now, since, cfg, states):
             and "supply" in comparison_times
             and other in comparison_times
             and abs(comparison_times["supply"] - comparison_times[other])
-            <= MAX_SKEW_SECONDS
+            <= WATER_PAIR_SKEW_SECONDS
         ):
             values[field] = round(values["supply"] - values[other], 2)
     details = {
         "basis": "reports_only",
         "reported": values,
         "reported_at": reported_at,
-        "measurement_time_epoch": qualified,
+        "measurement_time_epoch": measured_at,
     }
-    heat_clock = qualified.get("space_heating")
-    changed = getattr(states.get("space_heating"), "last_changed", None)
-    if (
-        values.get("space_heating") != "on"
-        or heat_clock is None
-        or not isinstance(changed, datetime)
-        or changed.utcoffset() is None
-        or changed.timestamp() > heat_clock
-    ):
+    # The valve must have an explicitly mapped space-heating position. The
+    # pair is suitable only on installations where it also excludes defrost.
+    mode_roles = []
+    if cfg.get("space_heating"):
+        if values.get("space_heating") != "on":
+            return details, PumpInputs()
+        mode_roles.append("space_heating")
+    if cfg.get("valve") and cfg.get("valve_heat_state"):
+        if values.get("valve") != cfg["valve_heat_state"]:
+            return details, PumpInputs()
+        mode_roles.append("valve")
+    if cfg.get("compressor") and "valve" in mode_roles:
+        if values.get("compressor") != "on":
+            return details, PumpInputs()
+        mode_roles.append("compressor")
+    if "space_heating" not in mode_roles and "compressor" not in mode_roles:
         return details, PumpInputs()
 
-    # An exclusive mode report can confirm earlier samples from this run. For
-    # samples taken after that confirmation, retain the two-minute skew limit.
+    # Each held mode is current on its own reporting cadence. Its last change
+    # bounds the samples we can attribute to this run. For Hz/% this is
+    # conservative: the speed may have changed without a compressor restart.
+    run_start = since.timestamp()
+    for role in mode_roles:
+        observed = comparison_times.get(role)
+        changed = getattr(states.get(role), "last_changed", None)
+        if (
+            observed is None
+            or observed <= since.timestamp()
+            or not isinstance(changed, datetime)
+            or changed.utcoffset() is None
+            or changed.timestamp() > observed
+        ):
+            return details, PumpInputs()
+        run_start = max(run_start, changed.timestamp())
     in_run = {
         role
-        for role, ts in qualified.items()
-        if changed.timestamp() <= ts <= heat_clock + MAX_SKEW_SECONDS
+        for role, ts in comparison_times.items()
+        if ts > since.timestamp() and ts >= run_start
     }
+    details["space_heat_basis"] = mode_roles
     water = None
     if {"supply", "return"} <= in_run and "supply_minus_return_c" in values:
         water = values["supply"] - values["return"]
@@ -175,7 +208,7 @@ def advice(now, since, base, cfg, states):
         result.update(
             decision="omit_extra_preheat",
             candidate_boost_c=0,
-            basis="verified_space_heat_and_aux",
+            basis="reported_space_heat_and_aux",
         )
     factor = number(base.get("brake_factor"))
     if (
@@ -186,7 +219,7 @@ def advice(now, since, base, cfg, states):
     ):
         result.update(
             decision="ease_price_brake",
-            basis="verified_heat_deficit",
+            basis="calibrated_heat_deficit",
             candidate_brake_factor=round(factor * (1 - inputs.heat_deficit * 0.5), 4),
         )
     return result

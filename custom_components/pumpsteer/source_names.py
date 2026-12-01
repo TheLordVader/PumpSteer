@@ -13,7 +13,11 @@ def _text(value):
     return value.strip() if isinstance(value, str) else ""
 
 
-def _ha_name(hass, entity_id):
+def _normalized(label):
+    return " ".join(label.casefold().split())
+
+
+def _ha_names(hass, entity_id):
     entity = er.async_get(hass).async_get(entity_id)
     device_id = entity.device_id if entity else None
     device = dr.async_get(hass).async_get(device_id) if device_id else None
@@ -22,18 +26,18 @@ def _ha_name(hass, entity_id):
     )
     area = ar.async_get(hass).async_get_area(area_id) if area_id else None
     state = hass.states.get(entity_id)
-    friendly = _text(getattr(state, "attributes", {}).get("friendly_name"))
-    entity_override = _text(entity.name) if entity else ""
-    original = _text(entity.original_name) if entity else ""
-    entity_name = entity_override or original or friendly
-    if area and _text(area.name) and entity_name:
-        return f"{area.name.strip()} · {entity_name}"
-    device_name = (_text(device.name_by_user) or _text(device.name)) if device else ""
-    return device_name or entity_override or friendly or original or entity_id
+    candidates = [
+        _text(area.name) if area else "",
+        _text(entity.name) if entity else "",
+        (_text(device.name_by_user) or _text(device.name)) if device else "",
+        _text(getattr(state, "attributes", {}).get("friendly_name")),
+        _text(entity.original_name) if entity else "",
+    ]
+    return [label for label in candidates if label] or [entity_id]
 
 
 def source_labels(hass, cfg, can_read=None):
-    """Resolve visible slots together so duplicate names have stable entity-ID suffixes."""
+    """Prefer a short room name, then a distinctive HA name for shared rooms."""
     sensors = {
         key: entity
         for key in NAME_KEYS
@@ -41,33 +45,46 @@ def source_labels(hass, cfg, can_read=None):
         and entity
         and (can_read is None or can_read(entity))
     }
-    names = {
-        key: _text(cfg.get(NAME_KEYS[key])) or _ha_name(hass, entity)
-        for key, entity in sensors.items()
-    }
+    candidates = {}
+    primary = defaultdict(set)
+    alternatives = defaultdict(set)
+    aliases = defaultdict(set)
+    for key, entity in sensors.items():
+        alias = _text(cfg.get(NAME_KEYS[key]))
+        choices = [alias] if alias else _ha_names(hass, entity)
+        candidates[key] = choices
+        primary[_normalized(choices[0])].add(entity)
+        if alias:
+            aliases[_normalized(alias)].add(entity)
+        for label in choices[1:]:
+            alternatives[_normalized(label)].add(entity)
 
-    # Reserve existing captions first: an alias can look exactly like a suffixed caption.
-    def normalized(label):
-        return " ".join(label.casefold().split())
-
-    groups = defaultdict(set)
-    for key, label in names.items():
-        groups[normalized(label)].add(sensors[key])
-    reserved = set(groups)
+    names = {}
+    reserved = set(primary) | set(alternatives)
     qualified = {}
-    for key, label in names.items():
-        group = normalized(label)
-        if len(groups[group]) == 1:
+    for key, choices in candidates.items():
+        entity = sensors[key]
+        first = choices[0]
+        group = _normalized(first)
+        if len(primary[group]) == 1 or aliases.get(group) == {entity}:
+            names[key] = first
             continue
-        ident = (group, sensors[key])
-        if ident not in qualified:
-            base = f"{label} [{sensors[key]}]"
-            candidate = base
-            n = 1
-            while normalized(candidate) in reserved:
-                n += 1
-                candidate = f"{base} ({n})"
-            qualified[ident] = candidate
-            reserved.add(normalized(candidate))
-        names[key] = qualified[ident]
+        for label in choices[1:]:
+            detail = _normalized(label)
+            if detail not in primary and alternatives[detail] == {entity}:
+                names[key] = label
+                break
+        else:
+            # Even a manual alias can look exactly like a qualified caption.
+            ident = (group, entity)
+            if ident not in qualified:
+                base = f"{first} [{entity}]"
+                candidate = base
+                n = 1
+                while _normalized(candidate) in reserved:
+                    n += 1
+                    candidate = f"{base} ({n})"
+                qualified[ident] = candidate
+                reserved.add(_normalized(candidate))
+            names[key] = qualified[ident]
     return names

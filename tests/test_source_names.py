@@ -47,20 +47,20 @@ def test_priority_and_live_registry_changes(registries):
 
     assert label() == "Min egen"
     cfg[alias] = "   "
-    assert label() == "Kontor · Temperatur"
+    assert label() == "Kontor"
     entry.name = "Rumsgivare"
-    assert label() == "Kontor · Rumsgivare"
+    assert label() == "Kontor"
     entry.area_id = None
-    assert label() == "Vardagsrum · Rumsgivare"
+    assert label() == "Vardagsrum"
     areas["living"].name = "Salong"
-    assert label() == "Salong · Rumsgivare"
+    assert label() == "Salong"
     dev.area_id = None
+    assert label() == "Rumsgivare"
+    entry.name = None
     assert label() == "Skrivbord"
     dev.name_by_user = " "
     assert label() == "Kort"
     dev.name = None
-    assert label() == "Rumsgivare"
-    entry.name = None
     assert label() == "Kort temperatur"
     del hass.states[ident]
     assert label() == "Temperatur"
@@ -79,7 +79,8 @@ def test_all_roles_collisions_and_read_permissions(registries):
     cfg[names.NAME_KEYS[keys[0]]] = "Temperatur"
     labels = names.source_labels(hass, cfg)
     assert len(labels) == len(set(labels.values())) == 9
-    assert all(label == f"Temperatur [{cfg[key]}]" for key, label in labels.items())
+    assert labels[keys[0]] == "Temperatur"
+    assert all(labels[key] == f"Temperatur [{cfg[key]}]" for key in keys[1:])
     # No indication of another user's sensor, including via collision suffixes.
     assert names.source_labels(hass, cfg, lambda entity: entity == cfg[keys[0]]) == {
         keys[0]: "Temperatur"
@@ -92,6 +93,26 @@ def test_all_roles_collisions_and_read_permissions(registries):
         "zone_3_entity": None,
     }
     assert set(names.source_labels(hass, cfg).values()) == {"sensor.out"}
+
+
+def test_roommates_use_distinct_device_names_before_entity_ids(registries):
+    hass, entities, devices, areas = registries
+    areas["room"] = SimpleNamespace(name="Kök")
+    cfg = {"indoor_temp_entity": "sensor.a", "zone_1_entity": "sensor.b"}
+    for ident, label in [("sensor.a", "Köksfönster"), ("sensor.b", "Köksdörr")]:
+        entities[ident] = SimpleNamespace(
+            name=None, original_name="Temperatur", device_id=ident, area_id=None
+        )
+        devices[ident] = SimpleNamespace(name=label, name_by_user=None, area_id="room")
+    assert names.source_labels(hass, cfg) == {
+        "indoor_temp_entity": "Köksfönster",
+        "zone_1_entity": "Köksdörr",
+    }
+    cfg["zone_1_name"] = "Kök"
+    assert names.source_labels(hass, cfg) == {
+        "indoor_temp_entity": "Köksfönster",
+        "zone_1_entity": "Kök",
+    }
 
 
 def test_user_labels_that_look_like_a_disambiguated_name(registries):

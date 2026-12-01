@@ -7,6 +7,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.selector import selector
 
 from .const import (
     NOTIFICATION_COOLDOWN_CHOICES,
@@ -34,6 +35,43 @@ MODE_NOTIFICATIONS = {
         "Heating is being boosted ahead of an upcoming expensive period.",
     ),
 }
+
+
+def recipient_selector(hass, current=None):
+    """Offer installed notification destinations and preserve the saved choice."""
+    services = hass.services.async_services().get("notify", {})
+    labels = {
+        f"notify.{name}": name.replace("_", " ").capitalize()
+        for name in services
+        if name != "send_message"
+    }
+    if "send_message" in services:
+        # A legacy notify action and a modern notify entity can have the same ID.
+        for state in hass.states.async_all("notify"):
+            labels[f"entity:{state.entity_id}"] = state.name
+    if isinstance(current, str) and current:
+        labels.setdefault(current, current)
+    return selector(
+        {
+            "select": {
+                "mode": "dropdown",
+                "options": [
+                    {"value": value, "label": label}
+                    for value, label in sorted(labels.items(), key=lambda item: item[1])
+                ],
+            }
+        }
+    )
+
+
+def notification_action(recipient, data):
+    """Resolve the destination chosen in Configure, including older action names."""
+    if recipient.startswith("entity:notify."):
+        return "notify", "send_message", {**data, "entity_id": recipient[7:]}
+    if "." in recipient:
+        domain, service = recipient.split(".", 1)
+        return domain, service, data
+    return "notify", recipient, data
 
 
 def _notifications_enabled(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -197,11 +235,10 @@ async def async_send_notification(
     service = {**entry.data, **entry.options}.get("notify_service", "")
 
     if service:
-        domain, svc = service.split(".", 1) if "." in service else ("notify", service)
         try:
             async with asyncio.timeout(20):
                 await hass.services.async_call(
-                    domain, svc, {"title": title, "message": message}
+                    *notification_action(service, {"title": title, "message": message})
                 )
             return
         except Exception as err:

@@ -14,6 +14,10 @@ It reduces energy costs during peak price hours while maintaining indoor comfort
 
 Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://johanalvedal.github.io/PumpSteer/)**
 
+### Fork prerelease review
+
+The fork’s beta.9 review covers changes since beta.8, the settings dialog, optional pump observations and the limits of the offline tests. [Review guide and synthetic screenshots](docs/review/3.0.0-beta.9/README.md)
+
 ### 🚀 Getting Started
 
 [![Open your Home Assistant instance and open PumpSteer in HACS / the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=JohanAlvedal&repository=PumpSteer&category=integration)

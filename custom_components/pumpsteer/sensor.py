@@ -33,6 +33,7 @@ from .const import (
     NOTIFICATION_COOLDOWN_OPTION,
     NOTIFICATION_LEVEL_OPTION,
     SAVINGS_KWH_OPTION,
+    SHOW_ESTIMATED_SAVINGS_OPTION,
     SHOW_PANEL_OPTION,
 )
 from .control import PIController
@@ -52,6 +53,7 @@ from .electricity_price import (
     price_cache_transition,
 )
 from .holiday import async_update_holiday
+from .notify import notification_action
 from .ohmigo import (
     adaptive_output_ready,
     async_push_ohmigo,
@@ -66,6 +68,7 @@ from .savings import (
     price_scale_to_currency,
     savings_signal,
 )
+from .source_names import source_labels
 from .settings import (
     BRAKE_DELTA_C,
     BRAKE_HOLD_MINUTES,
@@ -609,6 +612,7 @@ class PumpSteerSensor(RestoreEntity):
         # Display, notifications and accounting do not change a heating decision.
         passive = {
             SHOW_PANEL_OPTION,
+            SHOW_ESTIMATED_SAVINGS_OPTION,
             SAVINGS_KWH_OPTION,
             NOTIFICATION_LEVEL_OPTION,
             NOTIFICATION_COOLDOWN_OPTION,
@@ -1065,6 +1069,8 @@ class PumpSteerSensor(RestoreEntity):
         reason: str,
         outdoor: Optional[float],
         now: datetime,
+        *,
+        reason_code: str | None = None,
     ) -> None:
         self._thermal_model.cancel_validation_session()
         self._thermal_learning_active = False
@@ -1096,6 +1102,7 @@ class PumpSteerSensor(RestoreEntity):
                 "mode": MODE_SAFE,
                 "fake_outdoor_temperature": self._state,
                 "status": f"safe_mode: {reason}",
+                "safe_mode_reason": reason_code,
                 "last_updated": now.isoformat(),
                 "outdoor_temperature": outdoor,
                 "controller_state": "reset",
@@ -1108,6 +1115,7 @@ class PumpSteerSensor(RestoreEntity):
             self._attributes = {
                 "mode": MODE_SAFE,
                 "status": f"safe_mode (no data): {reason}",
+                "safe_mode_reason": reason_code,
                 "last_updated": now.isoformat(),
                 "receiver_state": "unverified",
                 "controller_state": "reset",
@@ -1186,7 +1194,10 @@ class PumpSteerSensor(RestoreEntity):
             return
         # No receiver reset/bypass is implied: its physical fallback is unknown.
         await self._enter_safe_mode(
-            "Temperature inputs changed during update", None, dt_util.now()
+            "Temperature inputs changed during update",
+            None,
+            dt_util.now(),
+            reason_code="temperatures_changed",
         )
         self._attributes["temperature_input_status"] = "interrupted"
 
@@ -1321,7 +1332,10 @@ class PumpSteerSensor(RestoreEntity):
                         self.hass, "is_running", True
                     ):
                         await self._enter_safe_mode(
-                            "Waiting for Home Assistant startup", None, dt_util.now()
+                            "Waiting for Home Assistant startup",
+                            None,
+                            dt_util.now(),
+                            reason_code="starting",
                         )
                         return
                     await self._do_update()
@@ -1429,6 +1443,7 @@ class PumpSteerSensor(RestoreEntity):
                             "climate",
                             "profile",
                             "comfort_threshold",
+                            "minimum_temperature",
                             "notify_service",
                             "alarm_delay_minutes",
                         )
@@ -1470,7 +1485,9 @@ class PumpSteerSensor(RestoreEntity):
                     service = zones[slot - 1].get("notify_service") or cfg.get(
                         "zone_notify_service", ""
                     )
-                    if isinstance(service, str) and service.startswith("notify."):
+                    if isinstance(service, str) and service.startswith(
+                        ("notify.", "entity:notify.")
+                    ):
                         self._queue_zone_notification(self._extra_zones, alert, service)
             except Exception:
                 self._zone_diagnostics = {}
@@ -1516,13 +1533,16 @@ class PumpSteerSensor(RestoreEntity):
             )
             if payload is None:
                 return
+            cfg = self._entry_options()
+            source = f"zone_{slot}_entity"
+            if cfg.get(source) != payload["entity"]:
+                return
+            payload["name"] = source_labels(self.hass, cfg)[source]
             language = getattr(getattr(self.hass, "config", None), "language", "sv")
             message = zone_notification_message(payload, language)
             async with asyncio.timeout(30):
                 await self.hass.services.async_call(
-                    "notify",
-                    service[7:],
-                    {"message": message},
+                    *notification_action(service, {"message": message}),
                     blocking=True,
                 )
             if getattr(self, "_extra_zones", None) is not monitor:
@@ -1552,7 +1572,6 @@ class PumpSteerSensor(RestoreEntity):
         roles = cfg.get("heatpump_observations") or {}
         if (
             not isinstance(roles, dict)
-            or not roles.get("space_heating")
             or roles != self._advice_config
             or self._advice_since is None
         ):
@@ -1762,6 +1781,7 @@ class PumpSteerSensor(RestoreEntity):
                 "Missing sensors: " + ", ".join(missing),
                 outdoor,
                 now,
+                reason_code="missing_temperatures",
             )
             return
 
@@ -1792,6 +1812,7 @@ class PumpSteerSensor(RestoreEntity):
                 f"tomorrow='{tomorrow_entity_id}'",
                 outdoor,
                 now,
+                reason_code="missing_prices",
             )
             return
 
@@ -3013,7 +3034,7 @@ class ThermalOutlookSensor(SensorEntity):
     """Exposes ThermalOutlook as a HA sensor for visualization and debugging."""
 
     _attr_has_entity_name = True
-    _attr_name = "Thermal Outlook"
+    _attr_translation_key = "thermal_outlook"
     _attr_icon = "mdi:weather-partly-cloudy"
     _attr_should_poll = True
 

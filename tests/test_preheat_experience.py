@@ -26,6 +26,34 @@ def hour(model, start, change=0.2, water=None, margin=0.2):
         )
 
 
+def test_single_water_pair_can_only_train_one_pi_hour(request):
+    sensor, states, _ = request.getfixturevalue("setup_sensor")
+    roles = {
+        "space_heating": "binary_sensor.heat",
+        "supply": "sensor.supply",
+        "return": "sensor.return",
+    }
+    cfg = {"heatpump_observations": roles}
+    sensor._advice_config = roles
+    sensor._advice_since = T - timedelta(hours=2)
+    states["sensor.supply"] = state("33", "°C")
+    states["sensor.return"] = state("29", "°C")
+    del states["sensor.supply"].attributes["measurement_time"]
+    del states["sensor.return"].attributes["measurement_time"]
+    heat = states["binary_sensor.heat"] = state("on")
+    del heat.attributes["measurement_time"]
+    model = PreheatExperience()
+    for minute in range(121):
+        now = T + timedelta(minutes=minute)
+        heat.last_reported = now
+        inputs = sensor._adaptive_pump_inputs(cfg, now)
+        model.begin(now.timestamp(), "config")
+        model.observe(
+            now.timestamp(), 0.2, -3, inputs.water_delta, True, now.timestamp()
+        )
+    assert [row.inputs[2] for row in model.hours] == [4, None]
+
+
 def test_score_requires_previously_completed_predictions_and_falls_back():
     model = PreheatExperience()
     for i in range(2):
@@ -269,11 +297,11 @@ def test_optional_water_qualification(request, bad):
     elif bad == "wrong_unit":
         states["sensor.flow"].attributes["unit_of_measurement"] = "°F"
     elif bad == "skew":
-        states["sensor.flow"] = state("33", "°C", 121)
+        states["sensor.flow"] = state("33", "°C", 301)
     elif bad == "future":
         states["sensor.flow"].attributes["measurement_time"] = T + timedelta(seconds=1)
     elif bad == "old_source":
-        states["sensor.flow"].attributes["measurement_time"] = T - timedelta(minutes=7)
+        states["sensor.flow"].attributes["measurement_time"] = T - timedelta(minutes=61)
     elif bad == "restored":
         states["sensor.flow"].attributes["restored"] = True
     elif bad == "alias":
@@ -387,7 +415,7 @@ def test_controller_uses_water_only_while_verified(request, monkeypatch):
                 state=value,
                 last_changed=changed_at,
                 last_reported=clock[0],
-                attributes={"unit_of_measurement": unit, "measurement_time": clock[0]},
+                attributes={"unit_of_measurement": unit},
             )
         asyncio.run(sensor.async_update())
         return sensor.extra_state_attributes

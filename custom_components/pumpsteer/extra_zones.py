@@ -13,6 +13,19 @@ _MAX_AGE = timedelta(minutes=60)
 _CLIMATE_GAP = timedelta(minutes=5)
 
 
+def zone_minimum_temperature(config, prefix=""):
+    """Read the room minimum or the active limit from an older installation."""
+    minimum = config.get(prefix + "minimum_temperature")
+    if minimum is not None:
+        return safe_float(minimum)
+    legacy_key = (
+        "comfort_threshold"
+        if config.get(prefix + "profile") == "comfort"
+        else "threshold"
+    )
+    return safe_float(config.get(prefix + legacy_key))
+
+
 def zone_restore_data(diagnostics):
     """Keep only four zone signatures and their alarm delivery state across reloads."""
     saved = {}
@@ -204,7 +217,7 @@ class ExtraZones:
             return None
         now = now.astimezone(timezone.utc)
         zone = self._zones[alert["slot"]]
-        entity, threshold, _, _, climate_entity, _ = zone["signature"]
+        entity, threshold, _, climate_entity, _ = zone["signature"]
         state = states.get(entity)
         value = _temperature(state, now, None)
         event = alert["event"]
@@ -222,7 +235,7 @@ class ExtraZones:
                 return None
             if event in ("forecast", "heat_shortage") and now - zone["report"] > _GAP:
                 return None
-        payload = dict(alert)
+        payload = {**alert, "entity": entity}
         climate = states.get(climate_entity) if climate_entity else None
         if (
             not _fresh(climate, now, _CLIMATE_GAP)
@@ -259,17 +272,13 @@ class ExtraZones:
             if not entity:
                 continue
             active.add(slot)
-            profile = cfg.get("profile") or "maintenance"
-            threshold = safe_float(
-                cfg.get("comfort_threshold" if profile == "comfort" else "threshold")
-            )
+            threshold = zone_minimum_temperature(cfg)
             delay = safe_float(cfg.get("alarm_delay_minutes"))
             delay = min(240, max(1, delay if delay is not None else 15))
             signature = (
                 entity,
                 threshold,
                 bool(cfg.get("enabled")),
-                profile,
                 cfg.get("climate"),
                 delay,
             )
@@ -279,7 +288,6 @@ class ExtraZones:
                 same = isinstance(saved, dict) and (
                     saved.get("entity") == entity
                     and saved.get("threshold") == threshold
-                    and saved.get("profile", "maintenance") == profile
                     and bool(saved.get("enabled")) == bool(cfg.get("enabled"))
                     and saved.get("climate") == cfg.get("climate")
                     and saved.get("alarm_delay_minutes", 15) == delay
@@ -687,7 +695,6 @@ class ExtraZones:
                 if eta is not None
                 else "insufficient_evidence",
                 "threshold": threshold,
-                "profile": profile,
                 "enabled": cfg.get("enabled"),
                 "alarm_delay_minutes": delay,
                 "events": dict(events),
@@ -725,6 +732,9 @@ class ExtraZones:
                 if events["heat_shortage"]
                 else "observational",
             }
+            # Preserve the signature read by older versions on rollback.
+            if cfg.get("profile"):
+                result[str(slot)]["profile"] = cfg["profile"]
         for slot in set(self._zones) - active:
             del self._zones[slot]
         return result, alerts

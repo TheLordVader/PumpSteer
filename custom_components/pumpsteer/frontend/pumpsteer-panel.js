@@ -32,7 +32,8 @@ const TEXT = {
     thermalHelp: "Modellen lär sig hur snabbt huset svalnar när PumpSteer bromsar värmen.",
     tech: "Tekniska uppgifter", baseSignal: "Ordinarie Base-signal", signalChange: "Adaptiv ändring",
     recentDecision: "Senaste styrbeslut", noRanges: "Elpriset saknas för perioden.", commandError: "Home Assistant kunde inte utföra ändringen.",
-    telemetryLabels: { supply: "Framledning", calculated_supply: "Beräknad framledning", return: "Retur", balance: "Pumpbalans", auxiliary: "Tillsats", space_heating: "Rumsvärme" },
+    safeReasons: { temperatures_changed: "Temperaturunderlaget ändrades under beräkningen.", starting: "Väntar på att Home Assistant startar.", missing_temperatures: "Temperaturunderlag saknas.", missing_prices: "Elprisunderlag saknas." },
+    telemetryLabels: { compressor: "Kompressor", valve: "Växelventil", supply: "Framledning", calculated_supply: "Beräknad framledning", return: "Retur", balance: "Pumpbalans", auxiliary: "Tillsats", space_heating: "Rumsvärme" },
     yes: "På", no: "Av", planTitle: "Elpris och värmeplan", thresholds: "Prisgränser", outlookStates: { preheat: "Förvärmning kan löna sig", precool: "Risk för övervärme", idle: "Ingen särskild åtgärd" },
     historyPoint: "Välj tidpunkt i diagrammet", temperatureDiff: "Skillnad mot ute",
     title: "PumpSteer",
@@ -156,7 +157,8 @@ const TEXT = {
     thermalHelp: "The model learns how quickly the house cools while PumpSteer brakes heating.",
     tech: "Technical details", baseSignal: "Ordinary Base signal", signalChange: "Adaptive change",
     recentDecision: "Last control decision", noRanges: "No prices for this period.", commandError: "Home Assistant could not apply the change.",
-    telemetryLabels: { supply: "Supply", calculated_supply: "Calculated supply", return: "Return", balance: "Pump balance", auxiliary: "Auxiliary heat", space_heating: "Space heating" },
+    safeReasons: { temperatures_changed: "The temperature inputs changed during the calculation.", starting: "Waiting for Home Assistant to start.", missing_temperatures: "Temperature data is missing.", missing_prices: "Electricity price data is missing." },
+    telemetryLabels: { compressor: "Compressor", valve: "Diverter valve", supply: "Supply", calculated_supply: "Calculated supply", return: "Return", balance: "Pump balance", auxiliary: "Auxiliary heat", space_heating: "Space heating" },
     yes: "On", no: "Off", planTitle: "Electricity price and heating plan", thresholds: "Price thresholds", outlookStates: { preheat: "Preheating may help", precool: "Overheating risk", idle: "No action indicated" },
     historyPoint: "Select a point in the chart", temperatureDiff: "Difference from outdoor",
     title: "PumpSteer",
@@ -720,6 +722,13 @@ class PumpSteerPanel extends HTMLElement {
               : ` The signal is ${delta} °C closer to PI because ${why}.`;
   }
 
+  _statusText(a) {
+    if (Object.hasOwn(this._t.safeReasons, a.safe_mode_reason)) return this._t.safeReasons[a.safe_mode_reason];
+    if (a.status === "ok") return "OK";
+    if (a.status === "error") return this._t.modes.error;
+    return a.status || "";
+  }
+
   _explain(mode, a) {
     const t = this._t;
     const sv = t === TEXT.sv;
@@ -771,11 +780,12 @@ class PumpSteerPanel extends HTMLElement {
           : `Outdoor is above the summer threshold – the real outdoor temperature is passed through.`;
       case "holiday":
         return sv ? `Semesterläge: lägre måltemperatur, annars samma prislogik.` : `Holiday mode: lower target, otherwise the same price logic.`;
-      case "safe_mode":
       case "error":
+        return sv ? "PumpSteer kunde inte slutföra styrberäkningen." : "PumpSteer could not complete the control calculation.";
+      case "safe_mode":
         return sv
-          ? `Säkert läge – optimeringen är pausad. ${esc(a.status || "")}`
-          : `Safe mode – optimisation paused. ${esc(a.status || "")}`;
+          ? `Säkert läge – optimeringen är pausad. ${esc(this._statusText(a))}`
+          : `Safe mode – optimisation paused. ${esc(this._statusText(a))}`;
       default: {
         if (num(a.aggressiveness) === 0) {
           return sv ? `Prisstyrning avstängd (aggressivitet 0). PumpSteer håller bara inomhustemperaturen.` : `Price control off (aggressiveness 0). PumpSteer only holds the indoor temperature.`;
@@ -1553,7 +1563,7 @@ class PumpSteerPanel extends HTMLElement {
     const outdoor = num(a.outdoor_temperature);
     const signal = num(a.fake_outdoor_temperature) ?? (mode === "unknown" ? null : num(ctrl.state));
     const delta = (value) => `${value > 0 ? "+" : ""}${this._fmt(value, 2)} °C`;
-    const body = this._stat(t.recentDecision, esc(updated)) + this._stat(t.status, esc(a.status || "–"))
+    const body = this._stat(t.recentDecision, esc(updated)) + this._stat(t.status, esc(this._statusText(a) || "–"))
       + (outdoor !== null && signal !== null ? this._stat(t.temperatureDiff, delta(signal - outdoor)) : "")
       + (num(a.adaptive_base_signal_c) !== null ? this._stat(t.baseSignal, this._temp(a.adaptive_base_signal_c)) : "")
       + (num(a.adaptive_delta_c) !== null ? this._stat(t.signalChange, delta(a.adaptive_delta_c)) : "")
@@ -1598,9 +1608,10 @@ class PumpSteerPanel extends HTMLElement {
     else if (this._view === "history") body = this._historySection() + this._savingsSection();
     else {
       const attrs = ctrl.attributes || {};
-      const offline = attrs.restored || (num(ctrl.state) === null && !["safe_mode", "error"].includes(attrs.mode));
+      const reportedMode = attrs.status === "error" ? "error" : attrs.mode;
+      const offline = attrs.restored || (num(ctrl.state) === null && !["safe_mode", "error"].includes(reportedMode));
       const a = offline ? {} : attrs;
-      const mode = Object.hasOwn(t.modes, a.mode) ? a.mode : "unknown";
+      const mode = !offline && Object.hasOwn(t.modes, reportedMode) ? reportedMode : "unknown";
       const cfg = this._entries[this._entryIndex]?.sources;
       body = `<div class="overview-top">${this._hero(ctrl, a, mode)}${this._settings()}</div>
         <section class="insights">${this._sources(a, cfg)}${this._learning(a, cfg)}</section>

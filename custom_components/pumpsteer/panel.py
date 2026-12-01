@@ -17,7 +17,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 
-from .const import DOMAIN, SHOW_PANEL_OPTION
+from .const import DOMAIN, SHOW_ESTIMATED_SAVINGS_OPTION, SHOW_PANEL_OPTION
 from .heatpump_advice import ROLES
 from .settings import PUMPSTEER_VERSION
 from .source_names import source_labels
@@ -106,6 +106,11 @@ def _ws_entities(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
             )
             for key, (domain, suffix) in _ENTITY_MAP.items()
         }
+        if not entry.options.get(
+            SHOW_ESTIMATED_SAVINGS_OPTION,
+            entry.data.get(SHOW_ESTIMATED_SAVINGS_OPTION, True),
+        ):
+            entities["savings"] = None
         result.append(
             {
                 "entry_id": entry.entry_id,

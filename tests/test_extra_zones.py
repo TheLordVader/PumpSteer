@@ -1,7 +1,7 @@
 import pytest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from custom_components.pumpsteer.extra_zones import ExtraZones
+from custom_components.pumpsteer.extra_zones import ExtraZones, zone_restore_data
 
 
 def test_alarm_requires_continuous_reports_and_hysteresis():
@@ -613,3 +613,49 @@ def test_temperature_alarm_expires_before_the_next_sensor_report(interval):
                 monitor.mark_sent(1)
     assert temperature_alerts == [15]
     assert result["1"]["status"] == "alarm"
+
+
+def test_saving_effective_minimum_keeps_active_alarm_and_trend():
+    now = datetime(2026, 10, 31, tzinfo=timezone.utc)
+    cfg = {
+        "entity": "sensor.room",
+        "enabled": True,
+        "profile": "comfort",
+        "threshold": 5,
+        "comfort_threshold": 18,
+    }
+    state = SimpleNamespace(
+        state="17", attributes={"unit_of_measurement": "°C"}, last_reported=now
+    )
+    states = {"sensor.room": state}
+    monitor = ExtraZones()
+    for minute in range(31):
+        state.last_reported = now + timedelta(minutes=minute)
+        active, alerts = monitor.observe(state.last_reported, [cfg], states)
+        for alert in alerts:
+            monitor.mark_delivered(alert)
+    assert active["1"]["threshold"] == 18
+    assert active["1"]["trend_quality"] == "observational"
+    saved_time = active["1"]["last_event_at"]
+    cfg["minimum_temperature"] = 18
+    active, alerts = monitor.observe(state.last_reported, [cfg], states)
+    assert not alerts and active["1"]["notification_sent"]
+    assert active["1"]["last_event_at"] == saved_time
+    assert active["1"]["trend_quality"] == "observational"
+
+    # Beta 8 compares both the profile name and active threshold on rollback.
+    snapshot = zone_restore_data(active)
+    assert snapshot["1"]["profile"] == "comfort"
+    assert snapshot["1"]["threshold"] == cfg["comfort_threshold"]
+    assert snapshot["1"]["notification_sent"]
+    del cfg["profile"], cfg["comfort_threshold"]
+    restored = ExtraZones(snapshot)
+    active, alerts = restored.observe(state.last_reported, [cfg], states)
+    assert (
+        not alerts and active["1"]["alarm_active"] and active["1"]["notification_sent"]
+    )
+    assert active["1"]["last_event_at"] == saved_time
+    cfg["minimum_temperature"] = 16
+    active, alerts = restored.observe(state.last_reported, [cfg], states)
+    assert not alerts and active["1"]["status"] == "normal"
+    assert active["1"]["threshold"] == 16
