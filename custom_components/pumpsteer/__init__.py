@@ -48,13 +48,22 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Preserve the previous implicit brake delta when upgrading a v1 entry."""
+    """Keep the former brake default when the entry identifies an older beta."""
     if entry.version != 1:
         return False
     if entry.minor_version < 2:
-        hass.config_entries.async_update_entry(
-            entry, data={**entry.data, "legacy_brake_delta_c": 10.0}, minor_version=2
+        config = {**entry.data, **entry.options}
+        beta_options = {"adaptive_control_enabled", "heatpump_observations"}
+        # The official v2.3.0 creation flow requires tomorrow's price sensor.
+        # The older beta creation flow omitted it and enabled the sidebar.
+        beta_entry = bool(beta_options.intersection(config)) or (
+            "price_tomorrow_entity" not in entry.data
+            and entry.options.get("show_panel") is True
         )
+        data = dict(entry.data)
+        if beta_entry and "legacy_brake_delta_c" not in config:
+            data["legacy_brake_delta_c"] = 10.0
+        hass.config_entries.async_update_entry(entry, data=data, minor_version=2)
     return True
 
 

@@ -1,4 +1,4 @@
-"""Existing entries retain the brake delta they had before beta.10."""
+"""Preserve the previous brake target on both supported upgrade paths."""
 
 import asyncio
 from types import SimpleNamespace
@@ -9,32 +9,57 @@ import pytest
 from custom_components.pumpsteer import async_migrate_entry
 from custom_components.pumpsteer.sensor import PumpSteerSensor
 
+# Required data fields of the official v2.3.0 setup flow.
+UPSTREAM = {
+    "indoor_temp_entity": "sensor.room",
+    "real_outdoor_entity": "sensor.outside",
+    "electricity_price_entity": "sensor.today",
+    "price_tomorrow_entity": "sensor.tomorrow",
+}
+BETA = {k: v for k, v in UPSTREAM.items() if k != "price_tomorrow_entity"}
 
-@pytest.mark.parametrize("override", [None, 12.0])
-def test_upgrade_retains_implicit_default_and_explicit_override(override):
+
+@pytest.mark.parametrize(
+    ("data", "options", "expected"),
+    [
+        (UPSTREAM, {}, 15.0),
+        (UPSTREAM, {"show_panel": True, "brake_delta_c": 12.0}, 15.0),
+        (UPSTREAM, {"adaptive_control_enabled": False}, 10.0),
+        (BETA, {"show_panel": True}, 10.0),
+        (BETA, {"show_panel": True, "brake_delta_c": 12.0}, 10.0),
+    ],
+)
+def test_direct_upgrade(data, options, expected):
     update = Mock()
     hass = SimpleNamespace(config_entries=SimpleNamespace(async_update_entry=update))
-    options = {} if override is None else {"brake_delta_c": override}
-    entry = SimpleNamespace(
-        version=1, minor_version=1, data={"price": "sensor.price"}, options=options
-    )
+    entry = SimpleNamespace(version=1, minor_version=1, data=data, options=options)
+
     assert asyncio.run(async_migrate_entry(hass, entry))
-    update.assert_called_once_with(
-        entry,
-        data={"price": "sensor.price", "legacy_brake_delta_c": 10.0},
-        minor_version=2,
+    update.assert_called_once()
+    changed = update.call_args.kwargs
+    assert changed["minor_version"] == 2
+    assert changed.get("data", data) == (
+        {**data, "legacy_brake_delta_c": 10.0} if expected == 10.0 else data
     )
-    entry.data = update.call_args.kwargs["data"]
-    entry.minor_version = update.call_args.kwargs["minor_version"]
+    entry.data = changed.get("data", data)
+    entry.minor_version = changed["minor_version"]
     sensor = SimpleNamespace(_cfg=lambda: {**entry.data, **entry.options})
-    assert PumpSteerSensor._brake_temp(sensor, 0.0) == 10.0
+    assert PumpSteerSensor._brake_temp(sensor, 0.0) == expected
     assert PumpSteerSensor._brake_temp(sensor, 0.0, options.get("brake_delta_c")) == (
-        10.0 if override is None else override
+        options.get("brake_delta_c", expected)
     )
+
     assert asyncio.run(async_migrate_entry(hass, entry))
     update.assert_called_once()
 
 
-def test_new_entry_uses_upstream_default():
-    sensor = SimpleNamespace(_cfg=lambda: {})
-    assert PumpSteerSensor._brake_temp(sensor, 0.0) == 15.0
+@pytest.mark.parametrize("legacy", [None, 10.0, 15.0])
+def test_beta10_entries_are_untouched(legacy):
+    update = Mock()
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_update_entry=update))
+    data = {} if legacy is None else {"legacy_brake_delta_c": legacy}
+    entry = SimpleNamespace(version=1, minor_version=2, data=data, options={})
+    assert asyncio.run(async_migrate_entry(hass, entry))
+    update.assert_not_called()
+    sensor = SimpleNamespace(_cfg=lambda: entry.data)
+    assert PumpSteerSensor._brake_temp(sensor, 0.0) == (legacy or 15.0)

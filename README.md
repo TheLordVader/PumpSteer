@@ -16,7 +16,7 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork prerelease review
 
-The fork’s beta.10 review documents Base parity against official v2.3.0, migration and the remaining differences. [Review guide](docs/review/3.0.0-beta.10/README.md)
+The beta.11 review describes the brake migration fix and its compatibility limits. [Review guide](docs/review/3.0.0-beta.11/README.md)
 
 ### 🚀 Getting Started
 

@@ -15,6 +15,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.0.0-beta.11] — Preserve upstream brake defaults
+
+- Direct upgrades from official v2.3.0 retain the 15 °C brake default. Entries identifiable as older fork betas retain 10 °C. Explicit overrides and already migrated values are retained.
+
 ## [3.0.0-beta.10] — Base parity with upstream v2.3.0
 
 - Preserve PI memory and ramps through short sensor outages. Long outages and old restored ramps start clean.
