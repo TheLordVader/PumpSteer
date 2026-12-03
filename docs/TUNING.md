@@ -196,3 +196,116 @@ If safe mode reports missing price data, check that:
 - today's prices are present in `today` or `raw_today`
 - tomorrow prices, when used for lookahead, are present in `tomorrow` or `raw_tomorrow`
 - list entries are plain numbers or objects containing a numeric `value` / `price`
+
+## Optional heat pump observations
+
+In **Configure**, select the sources your installation provides. The sidebar
+shows reported pump values. The control sensor’s `heatpump_advice` attribute
+contains the values, their HA receipt times and a passive suggestion. Enabling
+adaptive price control separately allows qualified observations to influence
+the bounded adjustment described below.
+
+| Source | How PumpSteer uses it |
+| --- | --- |
+| Supply, calculated supply target and return | In °C. Supply minus target shows how far the current supply is from its target. Supply minus return can inform comparisons of earlier PI heating periods. A flow measurement would also be needed to calculate delivered heat in kW. |
+| Exclusive space heating | A binary signal that is on only during space heating. Select a source that excludes domestic hot water and defrost. |
+| Compressor and diverter valve | Alternatively, select both entities and enter the valve’s exact HA **state** for space heating, such as `off` if that is the documented position. A running compressor can report `on`, positive Hz or 0–100% above zero. Use this pair only when its combined states also exclude defrost on your pump. A mapped valve in another position blocks the suggestion. |
+| Auxiliary heat | On/off or 0–100%. During confirmed space heating, active auxiliary heat can reduce extra price-driven preheat. |
+| Pump balance | Displayed in the source’s native unit. With calibration, a growing deficit can ease price braking. |
+
+**Calibrating a balance sensor.** Check the unit and sign in the pump documentation.
+Enter the signed value where relief should start and the value where relief
+should reach its maximum. Both must have the same sign, with the full threshold
+farther from zero. For example, on a *synthetic* sensor reporting `DM` where a more
+negative value means a larger debt, start `-100` and full `-200` put `-150`
+halfway through the range. These numbers illustrate the calculation. Choose
+thresholds for the actual installation. The form records the unit reported by
+the selected entity when calibration is saved. A unit change suspends deficit
+adjustments. Clear the old calibration before assigning it to another sensor.
+A unitless or uncalibrated balance can still be displayed.
+
+**Report timing.** An ordinary HA report can carry an unchanged value. PumpSteer
+uses `last_reported` as its receipt time. If the device supplies
+`measurement_time` (an aware ISO timestamp or epoch seconds), that timestamp
+takes precedence for comparisons. Only device times appear in
+`measurement_time_epoch`. A malformed, future or expired device timestamp
+disqualifies the reading even if HA has just received it. Restored reports also
+stay out of decisions.
+
+A held valve position, binary status or compressor reading remains usable for
+less than one hour after its report. Each mode signal follows its own cadence.
+A valve that stays in the heating position can therefore remain valid across
+a compressor start or speed change. A missing, unavailable or conflicting mode
+signal interrupts qualification.
+
+Water, auxiliary and balance readings must also belong to the current heating
+interval and be less than one hour old. PumpSteer uses the latest HA change in
+the participating mode signals as the earliest eligible sample time. For a
+compressor reporting Hz or %, a speed change therefore requires fresh samples
+before they can influence a decision. A pair of water temperatures must be
+within five minutes of each other. A pair can support at most one hour’s
+training start. After startup or reconfiguration, each contributing source must
+report again. Other room and price controls continue when a pump observation
+cannot qualify.
+
+## Experimental adaptive price control
+
+The **Adapt Base price control** option is off by default. Base continues to choose
+the mode, PI output, ramps, comfort limits and output transport. Once enabled, the
+option can move the current price signal toward PI by **at most 1 °C and 25% of
+its actual offset**. Both limits also apply to the half-degree values sent to Ohmigo,
+using the independently rounded PI and Base values. If a half-degree step is too
+large, Ohmigo receives the same setpoint as under Base. A custom GOS template or downstream
+device can apply its own conversion. The sidebar explains an applied
+change in the existing decision card.
+
+* **Preheat** at or above target can use a smaller boost when a cheaper half hour
+  remains before pre-braking, when qualified auxiliary heat is active, or when
+  previous PI hours predict a continued rise. The PI-hour comparison can use
+  qualified supply minus return. Earlier cold recoveries reduce price-based deferral.
+* **Expensive slots** below target can use less braking. The distance from target
+  is scaled by Base's own comfort band. A qualified, locally calibrated heat
+  deficit may increase the relief within the same cap.
+* **Recovery** after an observed expensive brake can ease the residual price offset
+  below target. Once the ramp reaches zero the signal is pure PI.
+* **Learning** follows a price brake into uninterrupted normal operation. The
+  same output must accept both the brake and a normal release command.
+  Ohmigo uses its half-degree setpoint, GOS uses the temperature passed to the
+  accepted service template, and sensor-only operation uses its displayed
+  tenth of a degree. The learner records the first confirmed room deficit
+  30–60 minutes after release. Every contributing indoor sensor must have
+  reported during that half-hour. Later
+  temperatures describe a different stage of recovery. The median of the last
+  five recent outcomes (up to seven days) sets maximum relief from 12.5% to 25%.
+  Completed outcomes survive restart in the same control context. Upgrading
+  from the polling-time learner starts a new history because its stored outcomes
+  lack indoor report evidence.
+* **PI-hour experience** uses room changes between real reports during ordinary
+  PI. Each configured output must first receive ordinary PI on its own write
+  schedule. The controller observes the weighted temperature at its control
+  tick and uses the oldest contributing receipt to confirm all rooms have reported.
+  Around the one-hour mark it accepts a report received since the preceding
+  tick, or waits for the next real report. It scales the observed change to an
+  hourly rate. A window spanning two whole hours starts again at the new
+  observation because it averages several forecast hours. Confirmations of an
+  unchanged temperature can establish a zero rise. Predictions must be scored
+  on at least two later, separate windows and beat a zero-rise baseline.
+  Water-assisted predictions also have to beat the room-only forecast on
+  paired windows. This comparison starts again after restart.
+* **Sensor selection** follows Base, including its configured report ages,
+  remaining valid rooms and backup outdoor sensor. Base can keep using a valid
+  temperature between reports. Changing the contributing sources interrupts
+  the current learning episode. Panel, notification and savings-display edits
+  preserve experience. Missing pump telemetry leaves room-based adaptation available.
+* **Outputs** keep the Base ramp on restart. Adaptation waits for the configured
+  transports to be ready. Changing the Ohmigo number, GOS service or payload
+  preserves the normal write schedule. The new destination must accept a Base
+  write before adjustments resume. A failed write requires a successful Base retry. Relay
+  Guard can wait between scheduled writes after confirming the relay is on. Each
+  ACTIVE command still requires its own validated temperature write. Transport
+  acceptance and the physical receiver's reported temperature are separate checks.
+* **Return to Base** by switching off the option in the integration's settings.
+  Base resumes on the next control update, with its PI and ramps intact.
+  The receiver follows on the next eligible output interval. Disabling works even
+  if a configured sensor is currently unavailable. To roll back the
+  installed software, restore the saved pre-install integration and configuration.

@@ -42,12 +42,10 @@ class ForecastPoint:
     source_weather: str = "unknown"
 
 
-# Preheat is only worthwhile if it is about to get colder than it is now.
-# Steady cold alone is not a reason to preheat (the heat pump curve already
-# handles it); a coming drop means higher demand / lower COP later.
-PREHEAT_DROP_HOURS = 12  # Look-ahead window for the expected drop
-PREHEAT_MIN_DROP_C = 2.0  # Minimum drop (now -> coldest point) to enable preheat
-PREHEAT_FULL_DROP_C = 6.0  # Drop that gives preheat_strength = 1.0
+# Window for the dashboard's expected outdoor temperature drop.
+PREHEAT_DROP_HOURS = 12
+PREHEAT_MIN_DROP_C = 2.0
+PREHEAT_FULL_DROP_C = 6.0
 
 
 @dataclass
@@ -422,7 +420,6 @@ def analyze_thermal_outlook(
     precool_risk = day_max is not None and day_max >= summer_threshold + precool_margin
 
     # Expected drop from now to the coldest point within drop_hours.
-    # Preheating only pays off if it is about to get colder than it is now.
     now_temp = next(
         (point.outdoor_temp for point in points[:2] if point.outdoor_temp is not None),
         None,

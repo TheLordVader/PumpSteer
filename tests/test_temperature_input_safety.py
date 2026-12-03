@@ -8,7 +8,6 @@ import pytest
 from test_safe_mode_output import setup_sensor  # noqa: F401 -- shared HA boundary
 
 from custom_components.pumpsteer.sensor import MODE_PI, MODE_SAFE
-from custom_components.pumpsteer.settings import STARTUP_REPORT_GRACE_MINUTES
 
 
 @pytest.fixture
@@ -150,18 +149,34 @@ def _prepare_reload(sensor, monkeypatch):
     return subscriptions
 
 
-@pytest.mark.parametrize("report_age", [timedelta(0), timedelta(hours=3)])
-def test_reload_uses_live_unchanged_values(control, monkeypatch, report_age):
-    """#290: change-only sensors must not hold a reload in safe mode."""
+def test_reload_accepts_existing_live_change_only_values(control, monkeypatch):
     sensor, states, clock = control
     _report(states, clock)
     for key in ("sensor.indoor", "sensor.outdoor"):
-        states[key].last_reported = clock[0] - report_age
+        states[key].last_reported = clock[0] - timedelta(hours=3)
     subscriptions = _prepare_reload(sensor, monkeypatch)
     asyncio.run(sensor.async_added_to_hass())
     assert subscriptions == []  # HA is already running
     assert sensor.extra_state_attributes["mode"] == MODE_PI
     assert len(sensor.hass.services.calls) == 2
+
+
+def test_reload_keeps_live_outdoor_passthrough_when_indoor_missing(
+    control, monkeypatch
+):
+    sensor, states, clock = control
+    _report(states, clock)
+    states["sensor.indoor"].state = "unavailable"
+    states["sensor.outdoor"].last_reported -= timedelta(hours=3)
+    _prepare_reload(sensor, monkeypatch)
+    asyncio.run(sensor.async_added_to_hass())
+    assert sensor.extra_state_attributes["mode"] == MODE_SAFE
+    assert {
+        domain: data["value"] for domain, _, data in sensor.hass.services.calls
+    } == {
+        "test_output": -3.3,
+        "number": -3.5,
+    }
 
 
 def test_reload_still_rejects_restored_values(control, monkeypatch):
@@ -178,18 +193,17 @@ def test_reload_still_rejects_restored_values(control, monkeypatch):
     assert len(sensor.hass.services.calls) == 2
 
 
-def _grace():
-    return timedelta(minutes=STARTUP_REPORT_GRACE_MINUTES)
+def _silent_period():
+    return timedelta(minutes=5)
 
 
-def test_start_grace_releases_change_only_sensor(control):
-    """#290: a silent sensor is accepted once the startup window has elapsed."""
+def test_silent_sensor_can_resume_after_startup_grace(control):
     sensor, states, clock = control
     _report(states, clock)  # Last report before HA start, never repeated.
     event = SimpleNamespace(time_fired=clock[0])
     asyncio.run(sensor._handle_ha_started(event))
     assert sensor.hass.services.calls == []
-    clock[0] += _grace() - timedelta(seconds=1)
+    clock[0] += _silent_period() - timedelta(seconds=1)
     asyncio.run(sensor.async_update())
     assert sensor.hass.services.calls == []
     assert sensor.extra_state_attributes["mode"] != MODE_PI
@@ -197,26 +211,25 @@ def test_start_grace_releases_change_only_sensor(control):
     asyncio.run(sensor.async_update())
     assert sensor.extra_state_attributes["mode"] == MODE_PI
     assert len(sensor.hass.services.calls) == 2
-    assert sensor._temperature_reported_after is None
 
 
-def test_start_grace_is_measured_from_start_event(control):
+def test_startup_grace_counts_from_event_even_if_callback_is_delayed(control):
     sensor, states, clock = control
     _report(states, clock)
     event = SimpleNamespace(time_fired=clock[0])
     clock[0] += timedelta(minutes=1)  # Handler runs after the event.
     asyncio.run(sensor._handle_ha_started(event))
-    clock[0] = event.time_fired + _grace()
+    clock[0] = event.time_fired + _silent_period()
     asyncio.run(sensor.async_update())
     assert len(sensor.hass.services.calls) == 2
 
 
 @pytest.mark.parametrize("value", ["unavailable", "unknown", "nan"])
-def test_start_grace_does_not_accept_restored_or_invalid(control, value):
+def test_start_does_not_accept_restored_or_invalid(control, value):
     sensor, states, clock = control
     _report(states, clock, restored=True)
     asyncio.run(sensor._handle_ha_started(SimpleNamespace(time_fired=clock[0])))
-    clock[0] += _grace()
+    clock[0] += _silent_period()
     asyncio.run(sensor.async_update())
     assert sensor.hass.services.calls == []
     _report(states, clock)
@@ -231,7 +244,7 @@ def test_start_grace_does_not_accept_restored_or_invalid(control, value):
     assert sensor.extra_state_attributes["mode"] == MODE_PI
 
 
-def test_fresh_report_within_grace_still_qualifies_immediately(control):
+def test_fresh_report_qualifies_immediately(control):
     sensor, states, clock = control
     _report(states, clock)
     asyncio.run(sensor._handle_ha_started(SimpleNamespace(time_fired=clock[0])))
@@ -239,7 +252,7 @@ def test_fresh_report_within_grace_still_qualifies_immediately(control):
     _report(states, clock)
     asyncio.run(sensor.async_update())
     assert len(sensor.hass.services.calls) == 2
-    # Cutoff stays active until the window ends; only the elapsed window clears it.
+    # Later cycles continue to require a post-start report.
     assert sensor._temperature_reported_after is not None
 
 

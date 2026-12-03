@@ -1,0 +1,365 @@
+// Run with node --test tests/test_panel.mjs. The panel normally gets these primitives from HA.
+import assert from "node:assert/strict";
+import test from "node:test";
+
+let Panel;
+globalThis.HTMLElement = class {
+  attachShadow() {
+    this.shadowRoot = {innerHTML: "", addEventListener() {}, querySelector() { return null; }};
+  }
+  addEventListener() {}
+};
+globalThis.customElements = {get() {}, define(_name, ctor) { Panel = ctor; }};
+await import("../custom_components/pumpsteer/frontend/pumpsteer-panel.js");
+
+function panel(language = "en") {
+  const p = new Panel();
+  const service = [];
+  const ids = {
+    control: "sensor.control", savings: "sensor.savings", target_temperature: "number.target",
+    aggressiveness: "number.level", house_inertia: "number.inertia", summer_threshold: "number.summer",
+    holiday: "switch.holiday", preheat: "switch.preheat",
+    holiday_start: "datetime.start", holiday_end: "datetime.end",
+  };
+  const states = {};
+  for (const [key, id] of Object.entries(ids)) {
+    const state = {
+      control: "3", savings: "20", target_temperature: "21", aggressiveness: "3", house_inertia: "2",
+      summer_threshold: "17", holiday: "off", preheat: "on", holiday_start: "unknown", holiday_end: "unknown",
+    }[key];
+    states[id] = {state, attributes: {}, last_updated: "2026-01-01T12:00:00Z"};
+  }
+  Object.assign(states[ids.control].attributes, {
+    mode: "normal", indoor_temperature: 20.5, target_temperature: 21, outdoor_temperature: 4,
+    fake_outdoor_temperature: 3, price_category: "normal", thermal_confidence_percent: 30,
+  });
+  p._scheduleRender = () => {};
+  p._hass = {
+    states, language, user: {is_admin: true},
+    callService: async (...args) => { service.push(args); },
+    callWS: async () => ({}),
+  };
+  p._entries = [{entry_id: "house", title: "House", entities: ids}];
+  const click = async (action, data = {}) => p._onClick({composedPath: () => [{dataset: {action, ...data}}]});
+  return {p, states, ids, service, click};
+}
+
+test("overview exposes the active target, current decision and native options without fetching Recorder data", () => {
+  const {p, ids, states} = panel();
+  const requested = [];
+  p._hass.callWS = async (msg) => { requested.push(msg.type); return {}; };
+  p._render();
+  let html = p.shadowRoot.innerHTML;
+  assert.match(html, /20\.5<span>°C/);
+  assert.match(html, /Active target<\/small><strong>21\.0°/);
+  assert.match(html, /0\.5° below target/);
+  assert.match(html, /Current control/);
+  assert.match(html, /href="\/config\/integrations\/integration\/pumpsteer"/);
+  assert.deepEqual(requested, []);
+  p._view = "history";
+  p._render();
+  assert.deepEqual(requested.sort(), ["history/history_during_period", "recorder/statistics_during_period"]);
+  assert.match(p.shadowRoot.innerHTML, /Estimated savings \(beta\)/);
+  p._view = "overview";
+  p._hass.user.is_admin = false;
+  states[ids.control].attributes = {mode: "normal", restored: true};
+  p._render();
+  html = p.shadowRoot.innerHTML;
+  assert.match(html, /Waiting for a current control decision/);
+  assert.doesNotMatch(html, /href="\/config|class="card hero warning"|0\.0°/);
+});
+
+test("physical safety and unknown startup have distinct presentation in both languages", () => {
+  for (const [language, warning, unknown] of [["en", "Safe mode", "Mode unknown"], ["sv", "Säkert läge", "Driftläge okänt"]]) {
+    const {p, ids, states} = panel(language);
+    const st = states[ids.control];
+    st.state = "unavailable";
+    st.attributes = {mode: "safe_mode", status: "<escaped>", receiver_state: "unverified"};
+    p._render();
+    assert.ok(p.shadowRoot.innerHTML.includes(warning));
+    assert.match(p.shadowRoot.innerHTML, /class="card hero warning"/);
+    assert.match(p.shadowRoot.innerHTML, /&lt;escaped&gt;/);
+    st.attributes = {mode: "normal", indoor_temperature: 22};
+    p._lastSig = null;
+    p._render();
+    assert.ok(p.shadowRoot.innerHTML.includes(unknown));
+    assert.doesNotMatch(p.shadowRoot.innerHTML, /class="card hero warning"|22\.0<span>/);
+  }
+});
+
+test("savings visibility affects only the selected installation's history card and statistics request", async () => {
+  const {p, ids} = panel("sv");
+  const calls = [];
+  p._hass.callWS = async (msg) => { calls.push(msg.type); return {}; };
+  const enabled = p._entries[0];
+  const hidden = {...enabled, entry_id: "cabin", entities: {...ids, savings: null}};
+  p._entries = [hidden, enabled];
+  p._view = "history";
+  p._render();
+  assert.match(p.shadowRoot.innerHTML, /Komfort och styrning/);
+  assert.doesNotMatch(p.shadowRoot.innerHTML, /Uppskattad besparing/);
+  assert.deepEqual(calls, ["history/history_during_period"]);
+  await Promise.resolve();
+  p._entryIndex = 1;
+  p._render();
+  assert.match(p.shadowRoot.innerHTML, /Uppskattad besparing/);
+  assert.ok(calls.includes("recorder/statistics_during_period"));
+});
+
+test("compressor, valve and safe-mode explanations use the panel language", () => {
+  for (const [lang, compressor, valve, missing] of [
+    ["sv", "Kompressor", "Växelventil", "Elprisunderlag saknas."],
+    ["en", "Compressor", "Diverter valve", "Electricity price data is missing."],
+  ]) {
+    const {p, states, ids} = panel(lang);
+    const telemetry = {compressor: "sensor.speed", valve: "binary_sensor.valve"};
+    const html = p._sources({}, {telemetry});
+    assert.ok(html.includes(compressor) && html.includes(valve));
+    states[ids.control].attributes = {mode: "safe_mode", status: "safe_mode: No price data from today='sensor.price'", safe_mode_reason: "missing_prices"};
+    p._render();
+    assert.ok(p.shadowRoot.innerHTML.includes(missing));
+    assert.doesNotMatch(p.shadowRoot.innerHTML, /safe_mode: No price data/);
+    states[ids.control].state = "unavailable";
+    states[ids.control].attributes = {status: "error"};
+    p._lastSig = null;
+    p._render();
+    assert.match(p.shadowRoot.innerHTML, /class="card hero warning"/);
+    assert.ok(p.shadowRoot.innerHTML.includes(p._t.modes.error));
+  }
+});
+
+test("source disclosure reports the selected indoor mix, reserve, missing sensors and telemetry", () => {
+  const {p, states} = panel();
+  Object.assign(states, {
+    "sensor.room": {state: "20.25", attributes: {friendly_name: "<Room>", unit_of_measurement: "°C"}},
+    "sensor.reserve": {state: "4", attributes: {friendly_name: "Reserve", unit_of_measurement: "°C"}},
+  });
+  const cfg = {indoor: [{entity_id: "sensor.room", weight: 0.01}, {entity_id: "sensor.missing", weight: 2.5}],
+    outdoor: {primary: "sensor.missing_outdoor", backup: "sensor.reserve"}, telemetry: {supply: "sensor.supply"}};
+  const a = {temperature_sources: {indoor_active: ["sensor.room", "sensor.hidden_private"], outdoor_active: "sensor.reserve"}};
+  const html = p._sources(a, cfg);
+  assert.match(html, /1\/2 indoor sensors in use/);
+  assert.match(html, /&lt;Room&gt;/);
+  assert.match(html, /Weight 0\.01 · In use/);
+  assert.match(html, /remaining sensors share/);
+  assert.match(html, /Backup · In use/);
+  assert.match(html, /Not in use<\/small><\/div><b>Unavailable/);
+  assert.match(html, /Heat pump signals/);
+  assert.doesNotMatch(html, /sensor.hidden_private/);
+  assert.doesNotMatch(p._sources(a, {indoor: [], outdoor: {}}), /sensor.room|sensor.hidden_private|sensor.reserve/);
+  assert.doesNotMatch(p._sources(a), /sensor.hidden_private/);
+  assert.match(p._sources({}, cfg), /Selection unknown/);
+  assert.match(p._sources({temperature_sources: {outdoor_active: "sensor.missing_outdoor"}}, cfg), /Backup · Not in use<\/small><\/div><b>4.0 °C/);
+});
+
+test("slot names take precedence even when unavailable and zones stay outside the control mix", () => {
+  for (const [language, mix, zone] of [["sv", "1/1 innegivare används", "Zon 4 · Endast övervakning"],
+    ["en", "1/1 indoor sensors in use", "Zone 4 · Monitoring only"]]) {
+    const {p, states} = panel(language);
+    const cfg = {
+      indoor: [{entity_id: "sensor.room", weight: 1, name: "Dining <Room>"}],
+      outdoor: {primary: "sensor.out", backup: "sensor.reserve"},
+      outdoor_names: {primary: "North wall", backup: "Garden & shed"},
+      zones: [{slot: 4, entity_id: "sensor.cellar", name: "Cellar <East>"}],
+    };
+    p._entries[0].sources = cfg;
+    for (const id of ["sensor.room", "sensor.out", "sensor.cellar"]) {
+      states[id] = {state: "19", attributes: {friendly_name: "Old HA name"}, last_updated: "t1"};
+    }
+    const a = {temperature_sources: {indoor_active: ["sensor.room", "sensor.cellar"], outdoor_active: "sensor.out"}};
+    const html = p._sources(a, cfg);
+    for (const text of [mix, zone, "Dining &lt;Room&gt;", "North wall", "Garden &amp; shed", "Cellar &lt;East&gt;"]) {
+      assert.ok(html.includes(text), text);
+    }
+    assert.ok(html.includes(zone + "</small>"));
+    assert.doesNotMatch(html, /Old HA name|sensor.reserve|<Room>|<East>/);
+    const signature = p._signature();
+    states["sensor.cellar"].last_updated = "t2";
+    assert.notEqual(p._signature(), signature);
+  }
+});
+
+test("thermal confidence, adaptive memory, Base and fallback explanations reflect the available evidence", () => {
+  const {p} = panel();
+  const a = {thermal_confidence_percent: 50, thermal_validated_sessions: 2,
+    adaptive_learning: {recoveries: 3, pi_hours: 13, pi_change_c_per_hour: -0.2, recovery_shortfall_pct: 40}};
+  const html = p._learning(a, {adaptive_enabled: true});
+  for (const text of ["13 PI hours", "3 completed recoveries", "Model confidence", "50 %", "-0.20 °C/h", "40 %"]) {
+    assert.ok(html.includes(text), text);
+  }
+  assert.match(p._learning({}, {adaptive_enabled: true}), /Waiting for learning data/);
+  assert.doesNotMatch(p._learning({}, {}), /0 %|0 PI hours/);
+  for (const [code, text] of [["output_unconfirmed", "output path"], ["temperatures_changed", "temperature inputs"],
+    ["cycle_changed", "cycle changed"], ["error", "could not finish"]]) {
+    assert.ok(p._adaptiveExplanation({adaptive_reason: "fallback", adaptive_fallback_reason: code}).includes(text));
+  }
+  for (const code of ["signal_limit", "no_price_offset", "below_target", "at_target", "no_trigger"]) {
+    assert.ok(p._adaptiveExplanation({adaptive_reason: "base", adaptive_base_reason: code}).trim().length
+      > p._adaptiveExplanation({adaptive_reason: "base"}).trim().length);
+  }
+});
+
+test("Johan's helper actions, contextual help and holiday confirmations stay on native HA services", async () => {
+  const {p, states, ids, click, service} = panel("sv");
+  const settings = p._settings();
+  for (const key of ["aggressiveness", "target_temperature", "preheat", "holiday", "house_inertia", "summer_threshold"]) {
+    assert.ok(settings.includes('data-action="help" data-key="' + key + '"'));
+  }
+  await click("aggr", {value: "2"});
+  await click("step", {key: "target_temperature", dir: "1"});
+  await click("toggle", {key: "preheat"});
+  assert.deepEqual(service, [
+    ["number", "set_value", {entity_id: ids.aggressiveness, value: 2}],
+    ["number", "set_value", {entity_id: ids.target_temperature, value: 21.5}],
+    ["switch", "toggle", {entity_id: ids.preheat}],
+  ]);
+  states[ids.target_temperature].state = "unavailable";
+  await click("step", {key: "target_temperature", dir: "1"});
+  assert.equal(service.length, 3);
+  states[ids.preheat].state = "unavailable";
+  await click("toggle", {key: "preheat"});
+  assert.equal(service.length, 3);
+  await click("toggle", {key: "holiday"});
+  assert.equal(service.length, 3);
+  assert.match(p._confirmDialog(), /Slå på semesterläge/);
+  await click("confirm-no");
+  assert.equal(service.length, 3);
+  await click("toggle", {key: "holiday"});
+  await click("confirm-yes");
+  assert.deepEqual(service.at(-1), ["switch", "turn_on", {entity_id: ids.holiday}]);
+  const start = new Date(Date.now() + 86400000);
+  const end = new Date(Date.now() + 2 * 86400000);
+  p._confirm = {on: true, useDates: true, start: start.toISOString(), end: end.toISOString()};
+  await p._confirmHoliday();
+  assert.deepEqual(service.slice(-2), [
+    ["datetime", "set_value", {entity_id: ids.holiday_start, datetime: start.toISOString()}],
+    ["datetime", "set_value", {entity_id: ids.holiday_end, datetime: end.toISOString()}],
+  ]);
+  await click("help", {key: "aggressiveness"});
+  assert.match(p._settings(), /nivå 3/);
+});
+
+test("ignores recorder results for a previous installation and range", async () => {
+  const {p} = panel();
+  let resolve;
+  p._hass.callWS = () => new Promise((done) => { resolve = done; });
+  const history = p._loadHistory();
+  p._entries[0].entities.control = "sensor.other";
+  resolve({"sensor.control": [{s: "9", lu: Date.now() / 1000, a: {mode: "normal"}}]});
+  await history;
+  assert.equal(p._hist, null);
+  assert.equal(p._histKey, null);
+  const stats = p._loadStats();
+  p._range = 7;
+  resolve({"sensor.savings": [{start: Date.now(), change: 999}]});
+  await stats;
+  assert.equal(p._stats, null);
+  assert.equal(p._statsKey, null);
+});
+
+test("entity refresh preserves the selected installation, closes a stale confirmation, and retries WS errors", async () => {
+  const {p, ids} = panel();
+  const house = p._entries[0];
+  const cabin = {entry_id: "cabin", title: "Cabin", entities: {...ids, holiday: "switch.cabin"}};
+  p._hass.callWS = async () => [cabin, house];
+  await p._loadEntities();
+  assert.equal(p._entryIndex, 1);
+  p._confirm = {key: "holiday"};
+  p._hass.callWS = async () => [cabin];
+  await p._loadEntities();
+  assert.equal(p._entryIndex, 0);
+  assert.equal(p._confirm, null);
+  const orig = console.error;
+  try {
+    console.error = () => {};
+    p._hass.callWS = async () => { throw Error("offline"); };
+    await p._loadEntities();
+    p._render();
+    assert.match(p.shadowRoot.innerHTML, /data-action="retry"/);
+    p._hass.callWS = async () => [cabin];
+    await p._loadEntities();
+    p._render();
+    assert.doesNotMatch(p.shadowRoot.innerHTML, /data-action="retry"/);
+  } finally {
+    console.error = orig;
+  }
+});
+
+test("running a refresh twice coalesces the call and ignores results from a disconnected session", async () => {
+  const {p} = panel();
+  const resolvers = [];
+  p._hass.callWS = () => new Promise((resolve) => resolvers.push(resolve));
+  const first = p._loadEntities();
+  await p._loadEntities();
+  assert.equal(resolvers.length, 1);
+  p._hass.connection = {};
+  const second = p._loadEntities();
+  const expected = [{entry_id: "current", title: "Current", entities: {}}];
+  resolvers[1](expected);
+  await second;
+  resolvers[0]([{entry_id: "old", title: "Old", entities: {}}]);
+  await first;
+  assert.deepEqual(p._entries, expected);
+});
+
+test("registry changes refresh rendered names without a state change, including during an active request", async () => {
+  const {p} = panel();
+  p.isConnected = true;
+  const resolvers = [];
+  p._hass.callWS = () => new Promise((resolve) => resolvers.push(resolve));
+  const result = (name) => [{...p._entries[0], sources: {zones: [{slot: 1, entity_id: "sensor.cellar", name}]}}];
+  p.hass = {...p.hass, areas: {}};
+  p.hass = {...p.hass, devices: {}};
+  p.hass = {...p.hass, entities: {}};
+  assert.equal(resolvers.length, 1);
+  resolvers[0](result("Former name"));
+  await Promise.resolve();
+  assert.equal(resolvers.length, 2);
+  resolvers[1](result("New area name"));
+  await Promise.resolve();
+  p._render();
+  assert.match(p.shadowRoot.innerHTML, /New area name/);
+  assert.doesNotMatch(p.shadowRoot.innerHTML, /Former name/);
+  p.hass = {...p.hass, states: {...p.hass.states}};
+  assert.equal(resolvers.length, 2);
+});
+
+test("holiday dates are cleared on exit and invalid or stale confirmations cannot send a service", async () => {
+  const {p, ids, states, click, service} = panel();
+  states[ids.holiday].state = "on";
+  states[ids.holiday_start].state = "2040-01-01T10:00:00Z";
+  states[ids.holiday_end].state = "2040-01-02T10:00:00Z";
+  await click("toggle", {key: "holiday"});
+  assert.match(p._confirmDialog(), /holiday dates are cleared/);
+  await click("confirm-yes");
+  assert.deepEqual(service, [
+    ["switch", "turn_off", {entity_id: ids.holiday}],
+    ["datetime", "set_value", {entity_id: ids.holiday_start, datetime: "1970-01-01T00:00:00+00:00"}],
+    ["datetime", "set_value", {entity_id: ids.holiday_end, datetime: "1970-01-01T00:00:00+00:00"}],
+  ]);
+  states[ids.holiday].state = "off";
+  await click("toggle", {key: "holiday"});
+  p._confirm.end = p._confirm.start;
+  await click("confirm-yes");
+  assert.equal(p._confirm.error, p._t.errEnd);
+  assert.equal(service.length, 3);
+  states[ids.holiday].state = "unavailable";
+  await click("confirm-yes");
+  assert.equal(service.length, 3);
+  assert.equal(p._confirm, null);
+});
+
+test("a missing forecast or empty comparison cannot announce an all-clear or imply a zero price", () => {
+  const {p, states, ids} = panel("sv");
+  ids.outlook = "sensor.weather";
+  states[ids.outlook] = {state: "idle", attributes: {night_min_temp: null, day_max_temp: null}};
+  assert.doesNotMatch(p._plan({}), /Ingen särskild åtgärd|Natt min/);
+  states[ids.outlook].attributes.night_min_temp = -4.5;
+  assert.match(p._plan({}), /Natt min −?[-\d,]+°/);
+  const reason = p._explain("braking", {current_price: 0.92, current_price_unit: "SEK/kWh", comfort_floor_c: 20});
+  assert.match(reason, /0,92 SEK\/kWh/);
+  assert.match(reason, /gräns för dyr el/);
+  assert.doesNotMatch(reason, /P80|lägger till/);
+  const snapshot = {price_offset_c: 2.1, outdoor_temperature: -4.2, fake_outdoor_temperature: -2.3};
+  assert.match(p._explain("braking", snapshot), /Prisbromsen lägger till 2,1 °C/);
+});

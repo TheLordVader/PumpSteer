@@ -1,7 +1,10 @@
 import asyncio
+import hashlib
+import json
 import logging
 import math
 from datetime import datetime, timedelta, timezone
+from statistics import median
 from typing import Any, Dict, List, Optional, Tuple
 
 import homeassistant.util.dt as dt_util
@@ -14,22 +17,50 @@ from homeassistant.helpers.dispatcher import (
     async_dispatcher_send,
 )
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.typing import StateType
 
-from .thermal_model import ThermalModel
+from .adaptive import RecoveryExperience, bounded_price_signal, cheaper_window
+from .heatpump_advice import ROLES, PumpInputs, advice, read_observations
+from .extra_zones import ExtraZones, zone_notification_message, zone_restore_data
+from .preheat_experience import PreheatExperience
+from .temperature_inputs import read_inputs, report_cutoff
+from .thermal_model import ThermalModel, VALIDATION_BASIS
 
-from .const import SAVINGS_KWH_OPTION
+from .const import (
+    NAME_OPTIONS,
+    NOTIFICATION_COOLDOWN_OPTION,
+    NOTIFICATION_LEVEL_OPTION,
+    SAVINGS_KWH_OPTION,
+    SHOW_ESTIMATED_SAVINGS_OPTION,
+    SHOW_PANEL_OPTION,
+)
 from .control import PIController
+from .control_ramps import (
+    BRAKE_RAMP_MAX_DT_SECONDS as _BRAKE_RAMP_MAX_DT_SECONDS,
+    PREHEAT_RAMP_MAX_DT_SECONDS as _PREHEAT_RAMP_MAX_DT_SECONDS,
+    brake_ramp_step,
+    preheat_ramp_step,
+)
 from .electricity_price import (
     PRICE_EXPENSIVE,
     PRICE_NORMAL,
     async_get_price_thresholds,
     classify_price_list,
     filter_short_peaks,
+    price_cache_refresh_due,
+    price_cache_transition,
 )
 from .holiday import async_update_holiday
-from .ohmigo import async_push_ohmigo
+from .notify import notification_action
+from .ohmigo import (
+    adaptive_output_ready,
+    async_push_ohmigo,
+    ohmigo_setpoint,
+    output_destinations,
+    output_receipts,
+)
 from .pump_log import log_event, log_mode_change
 from .savings import (
     DEFAULT_KWH_PER_C_HOUR,
@@ -37,6 +68,7 @@ from .savings import (
     price_scale_to_currency,
     savings_signal,
 )
+from .source_names import source_labels
 from .settings import (
     BRAKE_DELTA_C,
     BRAKE_HOLD_MINUTES,
@@ -64,14 +96,12 @@ from .settings import (
     RAMP_MAX_MINUTES,
     RAMP_MIN_MINUTES,
     RAMP_SCALE,
-    STARTUP_REPORT_GRACE_MINUTES,
 )
 from .utils import (
     compute_price_slot_index,
     detect_price_interval_minutes,
     get_attr,
     get_state,
-    get_temperature,
     get_version,
     safe_float,
 )
@@ -79,6 +109,7 @@ from .utils import (
 _LOGGER = logging.getLogger(__name__)
 
 DOMAIN = "pumpsteer"
+SAFE_MODE_STATE_HOLD_SECONDS = 1800.0
 SW_VERSION = get_version()
 
 # Operating modes.
@@ -98,23 +129,6 @@ _RESTORE_BRAKE_LAST_T = "brake_last_t"
 _RESTORE_BRAKE_LAST_EXPENSIVE_T = "brake_last_expensive_t"
 _RESTORE_WAS_BRAKING = "was_braking_last_cycle"
 _RESTORE_LAST_CONTROL_T = "last_control_t"
-
-# Safe mode keeps controller memory (PI integral, brake/preheat ramps) through
-# short outages: a brief sensor dropout, a restart, or the price-list rollover
-# at midnight. After a longer outage the controller starts clean, as before.
-# Output during safe mode is unchanged (real outdoor passthrough or nothing).
-_SAFE_MODE_STATE_HOLD_SECONDS: float = 1800.0
-
-# Maximum dt_seconds allowed in _update_brake_ramp.
-# Caps the step size so a long gap between mode transitions (e.g. normal →
-# braking at a slot boundary, or braking → normal when price is reclassified)
-# does not cause a large jump in brake_ramp in a single cycle.
-# 60 s = one polling cycle → max ±5% per step at ramp_in/out = 20 min.
-_BRAKE_RAMP_MAX_DT_SECONDS: float = 60.0
-
-# Allow ordinary scheduling gaps and 30–120 s polling, while preventing a
-# long outage from being counted as continuous preheating in one update.
-_PREHEAT_RAMP_MAX_DT_SECONDS: float = 300.0
 
 
 class PumpSteerSensor(RestoreEntity):
@@ -136,13 +150,29 @@ class PumpSteerSensor(RestoreEntity):
     _attr_has_entity_name = True
     _attr_translation_key = "control_temperature"
     # Display-only forecast list; keep it out of the recorder database.
-    _unrecorded_attributes = frozenset({"price_plan"})
+    _unrecorded_attributes = frozenset({"price_plan", "extra_temperature_zones"})
 
     def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry):
         self.hass = hass
         self._config_entry = config_entry
+        self._options_snapshot = self._entry_options()
+        self._zone_diagnostics = {}
+        self._zone_restore = {}
+        self._zone_started_at = None
+        self._zone_entities = frozenset()
+        self._zone_unsubscribe = None
+        self._zone_alarm_cancel = None
         self._state: Optional[float] = None
         self._attributes: Dict[str, Any] = {}
+        self._experience = PreheatExperience()
+        self._recovery = RecoveryExperience()
+        self._pending_recovery = None
+        self._recovery_snapshot = None
+        self._adaptive_inputs = None
+        self._adaptive_transport_ok = False
+        self._confirmed_output_destinations = {}
+        self._advice_config = None
+        self._advice_since = None
         # Only live, qualified inputs; never populated from restored attributes.
         self._input_temperatures: Dict[str, Optional[float]] = {}
         self._input_temperature_signal = (
@@ -152,6 +182,8 @@ class PumpSteerSensor(RestoreEntity):
         self._temperature_reported_after: Optional[datetime] = None
         self._remove_start_listener = None
         self._temperature_unloaded = False
+        self._temperature_cycle = None
+        self._primary_recovery = 0
         self._update_in_progress = False
         self._options_update_pending = False
 
@@ -173,10 +205,9 @@ class PumpSteerSensor(RestoreEntity):
         # Track whether the previous control cycle had active braking.
         # Used to trigger a thermal-model fit only when a brake phase has ended.
         self._was_braking_last_cycle: bool = False
-        # Time of the last cycle that produced a regular (non-safe) output.
         self._last_control_t: Optional[datetime] = None
-        # True while controller memory is kept across an outage (or restored).
-        self._controller_held: bool = False
+        self._controller_held = False
+        self._restored_ramp_pending = False
         self._ramp_in_minutes: float = 15.0
         self._ramp_out_minutes: float = 15.0
 
@@ -244,7 +275,32 @@ class PumpSteerSensor(RestoreEntity):
 
     @property
     def extra_state_attributes(self) -> dict:
-        return self._attributes
+        attrs = dict(self._attributes)
+        if self._zone_diagnostics:
+            attrs["extra_temperature_zones"] = self._zone_diagnostics
+        if self._temperature_cycle is not None and self._input_temperatures:
+            attrs["temperature_sources"] = self._temperature_cycle.coverage
+        if (
+            self._experience.context is not None
+            and self._cfg().get("adaptive_control_enabled") is True
+        ):
+            recoveries = self._recovery.history
+            pi_hours = self._experience.hours
+            attrs["adaptive_learning"] = {
+                "pi_hours": len(pi_hours),
+                "pi_change_c_per_hour": (
+                    round(median(hour.change for hour in pi_hours), 3)
+                    if pi_hours
+                    else None
+                ),
+                "recoveries": len(recoveries),
+                "recovery_shortfall_pct": (
+                    round(100 * median(value for _, value in recoveries))
+                    if recoveries
+                    else None
+                ),
+            }
+        return attrs
 
     @property
     def unit_of_measurement(self) -> str:
@@ -266,10 +322,30 @@ class PumpSteerSensor(RestoreEntity):
     def should_poll(self) -> bool:
         return True
 
+    def _thermal_restore_attributes(self):
+        model = self._thermal_model
+        return {
+            "thermal_k_restore": model.k,
+            "thermal_k_valid": model.is_valid,
+            "thermal_k_samples": model.sample_count,
+            "thermal_fit_rmse_c_per_hour": model.fit_rmse,
+            "thermal_learning_sessions": model.learning_sessions,
+            "thermal_validated_sessions": model.validated_sessions,
+            "thermal_validation_basis": VALIDATION_BASIS,
+            "thermal_prediction_mae_c": model.prediction_mae,
+        }
+
     @property
     def extra_restore_state_data(self):
         """Persist brake ramp state across restarts."""
         from homeassistant.helpers.restore_state import ExtraStoredData
+
+        # Immutable, size-limited JSON prepared after a completed output cycle.
+        # HA may request its Base snapshot even while adaptation is disabled.
+        experience = self._recovery_snapshot
+        last_control = self._last_control_t
+        thermal = self._thermal_restore_attributes()
+        zones = zone_restore_data(self._zone_diagnostics or self._zone_restore)
 
         class _BrakeData(ExtraStoredData):
             def __init__(
@@ -278,16 +354,24 @@ class PumpSteerSensor(RestoreEntity):
                 brake_last_t,
                 brake_last_expensive_t,
                 was_braking,
-                last_control_t,
             ):
                 self.brake_ramp = brake_ramp
                 self.brake_last_t = brake_last_t
                 self.brake_last_expensive_t = brake_last_expensive_t
                 self.was_braking = was_braking
-                self.last_control_t = last_control_t
 
             def as_dict(self):
                 return {
+                    **(
+                        {"adaptive_recovery_json": experience}
+                        if experience is not None
+                        else {}
+                    ),
+                    **({"extra_temperature_zones": zones} if zones else {}),
+                    _RESTORE_LAST_CONTROL_T: last_control.isoformat()
+                    if last_control
+                    else None,
+                    "thermal_model": thermal,
                     _RESTORE_WAS_BRAKING: self.was_braking,
                     _RESTORE_BRAKE_RAMP: self.brake_ramp,
                     _RESTORE_BRAKE_LAST_T: (
@@ -298,9 +382,6 @@ class PumpSteerSensor(RestoreEntity):
                         if self.brake_last_expensive_t
                         else None
                     ),
-                    _RESTORE_LAST_CONTROL_T: (
-                        self.last_control_t.isoformat() if self.last_control_t else None
-                    ),
                 }
 
         return _BrakeData(
@@ -308,17 +389,13 @@ class PumpSteerSensor(RestoreEntity):
             self._brake_last_t,
             self._brake_last_expensive_t,
             self._was_braking_last_cycle,
-            self._last_control_t,
         )
 
     async def async_added_to_hass(self) -> None:
-        # On reload while HA is running, source entities are live: their current
-        # (non-restored) value is valid even if it has not changed since. A
-        # change-only sensor must not hold PumpSteer in safe mode (#290).
-        self._temperature_reported_after = (
-            None if self.hass.is_running else dt_util.now()
-        )
+        now = dt_util.now()
+        self._temperature_reported_after = None if self.hass.is_running else now
         self._temperature_unloaded = False
+        self._zone_started_at = now
         await super().async_added_to_hass()
 
         self._remove_update_listener = self._config_entry.add_update_listener(
@@ -326,54 +403,80 @@ class PumpSteerSensor(RestoreEntity):
         )
 
         # Restore basic state (fake temp + attributes).
-        last = await self.async_get_last_state()
+        try:
+            last = await self.async_get_last_state()
+        except Exception:
+            _LOGGER.warning("Unable to read previous entity state", exc_info=True)
+            last = None
         if last is not None:
+            self._zone_restore = last.attributes.get("extra_temperature_zones", {})
             restored = safe_float(last.state)
             if restored is not None:
                 self._state = restored
                 self._attributes = {
                     key: value
                     for key, value in last.attributes.items()
-                    if key != "friendly_name"
+                    if key
+                    not in (
+                        "temperature_sources",
+                        "friendly_name",
+                        "heatpump_advice",
+                        "extra_temperature_zones",
+                    )
+                    and not key.startswith(("experience_", "adaptive_"))
                 }
 
         # Restore brake ramp state so braking survives HA restarts.
-        extra = await self.async_get_last_extra_data()
-        if extra is not None:
-            data = extra.as_dict()
+        try:
+            extra = await self.async_get_last_extra_data()
+            data = extra.as_dict() if extra is not None else {}
+        except Exception:
+            _LOGGER.warning("Base starting without saved ramp data", exc_info=True)
+            data = {}
+        if isinstance(data, dict) and data:
             # Older timestamps also record pre-brake/precool requests, so they
             # cannot prove that an expensive braking phase actually occurred.
             self._was_braking_last_cycle = data.get(_RESTORE_WAS_BRAKING) is True
-            self._brake_ramp = float(data.get(_RESTORE_BRAKE_RAMP, 0.0))
-            raw_last_t = data.get(_RESTORE_BRAKE_LAST_T)
-            raw_last_exp = data.get(_RESTORE_BRAKE_LAST_EXPENSIVE_T)
-            try:
-                self._brake_last_t = (
-                    datetime.fromisoformat(raw_last_t) if raw_last_t else None
-                )
-            except (ValueError, TypeError):
-                self._brake_last_t = None
-            try:
-                self._brake_last_expensive_t = (
-                    datetime.fromisoformat(raw_last_exp) if raw_last_exp else None
-                )
-            except (ValueError, TypeError):
-                self._brake_last_expensive_t = None
-            raw_last_control = data.get(_RESTORE_LAST_CONTROL_T)
-            try:
-                self._last_control_t = (
-                    datetime.fromisoformat(raw_last_control)
-                    if raw_last_control
-                    else None
-                )
-            except (ValueError, TypeError):
-                self._last_control_t = None
-            # Older stored data has no control timestamp; the brake clock is the
-            # closest record of when PumpSteer last produced regular output.
-            if self._last_control_t is None:
-                self._last_control_t = self._brake_last_t
-            # Restored memory is only reused if the outage proves to be short.
+            self._brake_ramp = safe_float(data.get(_RESTORE_BRAKE_RAMP), 0, 1) or 0.0
+
+            def saved_time(key):
+                try:
+                    value = datetime.fromisoformat(data[key])
+                    return value if value.utcoffset() is not None else None
+                except (KeyError, ValueError, TypeError, OverflowError):
+                    return None
+
+            self._brake_last_t = saved_time(_RESTORE_BRAKE_LAST_T)
+            self._brake_last_expensive_t = saved_time(_RESTORE_BRAKE_LAST_EXPENSIVE_T)
+            self._last_control_t = (
+                saved_time(_RESTORE_LAST_CONTROL_T)
+                if _RESTORE_LAST_CONTROL_T in data
+                else self._brake_last_t
+            )
             self._controller_held = True
+            self._restored_ramp_pending = (
+                self._brake_ramp > 0 or self._was_braking_last_cycle
+            )
+            thermal = data.get("thermal_model")
+            if isinstance(thermal, dict):
+                self._attributes.update(
+                    {
+                        key: thermal[key]
+                        for key in self._thermal_restore_attributes()
+                        if key in thermal
+                    }
+                )
+            if self._cfg().get("adaptive_control_enabled") is True:
+                snapshot = data.get("adaptive_recovery_json")
+                if type(snapshot) is str and len(snapshot) <= 1024:
+                    self._recovery_snapshot = snapshot
+                    self._pending_recovery = snapshot
+                else:
+                    self._pending_recovery = data.get("adaptive_recovery_v1")
+
+            if "extra_temperature_zones" in data:
+                self._zone_restore = data["extra_temperature_zones"]
+        self._zone_restore = zone_restore_data(self._zone_restore)
         _LOGGER.debug(
             "PumpSteer restored brake state: ramp=%.3f last_t=%s last_exp=%s",
             self._brake_ramp,
@@ -381,30 +484,39 @@ class PumpSteerSensor(RestoreEntity):
             self._brake_last_expensive_t,
         )
 
-        saved_k = safe_float(self._attributes.get("thermal_k"))
-        if saved_k is not None:
-            self._thermal_model.restore_k(saved_k)
-            self._thermal_model.restore_diagnostics(
-                sample_count=self._attributes.get("thermal_k_samples", 0),
-                fit_rmse=self._attributes.get("thermal_fit_rmse_c_per_hour"),
-                learning_sessions=self._attributes.get("thermal_learning_sessions", 0),
-                validated_sessions=self._attributes.get(
-                    "thermal_validated_sessions", 0
-                ),
-                prediction_mae=self._attributes.get("thermal_prediction_mae_c"),
-                last_prediction_error=self._attributes.get(
-                    "thermal_last_prediction_error_c"
-                ),
-                last_session_duration_minutes=self._attributes.get(
-                    "thermal_last_session_duration_minutes"
-                ),
-                last_session_actual_drop=self._attributes.get(
-                    "thermal_last_session_actual_drop_c"
-                ),
-                last_session_predicted_drop=self._attributes.get(
-                    "thermal_last_session_predicted_drop_c"
-                ),
-            )
+        saved_k = safe_float(
+            self._attributes.get("thermal_k_restore", self._attributes.get("thermal_k"))
+        )
+        if saved_k is not None and self._attributes.get("thermal_k_valid") is True:
+            try:
+                self._thermal_model.restore_k(saved_k)
+                self._thermal_model.restore_diagnostics(
+                    sample_count=self._attributes.get("thermal_k_samples", 0),
+                    fit_rmse=self._attributes.get("thermal_fit_rmse_c_per_hour"),
+                    learning_sessions=self._attributes.get(
+                        "thermal_learning_sessions", 0
+                    ),
+                    validated_sessions=self._attributes.get(
+                        "thermal_validated_sessions", 0
+                    ),
+                    prediction_mae=self._attributes.get("thermal_prediction_mae_c"),
+                    validation_basis=self._attributes.get("thermal_validation_basis"),
+                    last_prediction_error=self._attributes.get(
+                        "thermal_last_prediction_error_c"
+                    ),
+                    last_session_duration_minutes=self._attributes.get(
+                        "thermal_last_session_duration_minutes"
+                    ),
+                    last_session_actual_drop=self._attributes.get(
+                        "thermal_last_session_actual_drop_c"
+                    ),
+                    last_session_predicted_drop=self._attributes.get(
+                        "thermal_last_session_predicted_drop_c"
+                    ),
+                )
+            except Exception:
+                self._thermal_model = ThermalModel()
+                _LOGGER.warning("Discarded unreadable thermal history", exc_info=True)
 
         # Wait until Home Assistant is fully started before the first real update.
         # If HA is already running (for example on reload), update immediately.
@@ -419,6 +531,16 @@ class PumpSteerSensor(RestoreEntity):
     async def async_will_remove_from_hass(self) -> None:
         """Cancel options update listener on unload."""
         self._temperature_unloaded = True
+        self._watch_zone_entities(frozenset())
+        self._schedule_zone_alarm(None, dt_util.now())
+        self._temperature_cycle = None
+        self._primary_recovery = 0
+        pending = list(getattr(self, "_zone_notify_tasks", {}).values())
+        for _, task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*(task for _, task in pending), return_exceptions=True)
+        self._experience = PreheatExperience()
         self._input_temperatures = {}
         async_dispatcher_send(self.hass, self._input_temperature_signal)
         if self._remove_start_listener is not None:
@@ -434,6 +556,28 @@ class PumpSteerSensor(RestoreEntity):
     ) -> None:
         """Handle updated options."""
         self._config_entry = entry
+        previous, self._options_snapshot = self._options_snapshot, self._entry_options()
+        if previous == self._options_snapshot:
+            return
+        if self._control_options(previous) == self._cfg():
+            if not self._temperature_unloaded and getattr(
+                self.hass, "is_running", True
+            ):
+                self._observe_zones()
+                if getattr(self, "platform", None) is not None:
+                    self.async_write_ha_state()
+            return
+        self._pending_recovery = None
+        self._recovery_snapshot = None
+        self._adaptive_transport_ok = False
+        destinations = output_destinations(self._options_snapshot)
+        self._confirmed_output_destinations = {
+            path: target
+            for path, target in self._confirmed_output_destinations.items()
+            if destinations.get(path) == target
+        }
+        self._recovery = RecoveryExperience()
+        self._experience = PreheatExperience()
         if self._update_in_progress:
             self._options_update_pending = True
             return
@@ -452,38 +596,41 @@ class PumpSteerSensor(RestoreEntity):
             and fired <= now
             else now
         )
+        self._zone_started_at = self._temperature_reported_after
         await self.async_update()
         self.async_write_ha_state()
 
-    def _temperature_cutoff(self) -> Optional[datetime]:
-        """Return the report-time cutoff for temperature inputs, if still active.
-
-        After HA start, inputs must report after the start event. The cutoff is
-        released after STARTUP_REPORT_GRACE_MINUTES so change-only sensors are
-        accepted with their current non-restored value (#290).
-        """
-        cutoff = self._temperature_reported_after
-        if cutoff is None:
-            return None
-        try:
-            expired = dt_util.now() - cutoff >= timedelta(
-                minutes=STARTUP_REPORT_GRACE_MINUTES
-            )
-        except TypeError:
-            # Naive/aware mismatch: keep the conservative cutoff.
-            return cutoff
-        if not expired:
-            return cutoff
-        self._temperature_reported_after = None
-        _LOGGER.info(
-            "PumpSteer: startup report window (%d min) elapsed; "
-            "using current non-restored temperature values",
-            STARTUP_REPORT_GRACE_MINUTES,
+    def _temperature_cutoff(self, cfg=None, *, outdoor=False) -> Optional[datetime]:
+        """Qualify source reports by their age and the current HA lifecycle."""
+        cfg = self._cfg() if cfg is None else cfg
+        return report_cutoff(
+            cfg, dt_util.now(), self._temperature_reported_after, outdoor=outdoor
         )
-        return None
+
+    def _entry_options(self):
+        return {**self._config_entry.data, **self._config_entry.options}
+
+    @staticmethod
+    def _control_options(options):
+        # Display, notifications and accounting do not change a heating decision.
+        passive = {
+            SHOW_PANEL_OPTION,
+            SHOW_ESTIMATED_SAVINGS_OPTION,
+            SAVINGS_KWH_OPTION,
+            NOTIFICATION_LEVEL_OPTION,
+            NOTIFICATION_COOLDOWN_OPTION,
+            "notify_service",
+        }
+        return {
+            key: value
+            for key, value in options.items()
+            if key not in passive
+            and key not in NAME_OPTIONS
+            and not key.startswith("zone_")
+        }
 
     def _cfg(self) -> Dict[str, Any]:
-        return {**self._config_entry.data, **self._config_entry.options}
+        return self._control_options(self._entry_options())
 
     def _read_entity(
         self,
@@ -674,7 +821,11 @@ class PumpSteerSensor(RestoreEntity):
         return max(0.0, min(1.0, (ceiling - indoor) / headroom))
 
     def _brake_temp(self, outdoor: float, delta_c: Optional[float] = None) -> float:
-        delta = delta_c if delta_c is not None else BRAKE_DELTA_C
+        delta = (
+            delta_c
+            if delta_c is not None
+            else self._cfg().get("legacy_brake_delta_c", BRAKE_DELTA_C)
+        )
         return min(max(outdoor + delta, MIN_FAKE_TEMP), MAX_FAKE_TEMP)
 
     def _compute_ramp_minutes(self, house_inertia: float) -> float:
@@ -844,6 +995,8 @@ class PumpSteerSensor(RestoreEntity):
                 else None
             ),
             "thermal_k": round(self._thermal_model.k, 4),
+            "thermal_k_restore": self._thermal_model.k,
+            "thermal_validation_basis": VALIDATION_BASIS,
             "thermal_k_valid": self._thermal_model.is_valid,
             "thermal_k_samples": self._thermal_model.sample_count,
             "thermal_pending_samples": self._thermal_model.pending_samples,
@@ -923,6 +1076,8 @@ class PumpSteerSensor(RestoreEntity):
         reason: str,
         outdoor: Optional[float],
         now: datetime,
+        *,
+        reason_code: str | None = None,
     ) -> None:
         self._thermal_model.cancel_validation_session()
         self._thermal_learning_active = False
@@ -955,6 +1110,7 @@ class PumpSteerSensor(RestoreEntity):
                 "mode": MODE_SAFE,
                 "fake_outdoor_temperature": self._state,
                 "status": f"safe_mode: {reason}",
+                "safe_mode_reason": reason_code,
                 "last_updated": now.isoformat(),
                 "outdoor_temperature": outdoor,
                 "controller_state": controller_state,
@@ -967,6 +1123,7 @@ class PumpSteerSensor(RestoreEntity):
             self._attributes = {
                 "mode": MODE_SAFE,
                 "status": f"safe_mode (no data): {reason}",
+                "safe_mode_reason": reason_code,
                 "last_updated": now.isoformat(),
                 "receiver_state": "unverified",
                 "controller_state": controller_state,
@@ -974,6 +1131,7 @@ class PumpSteerSensor(RestoreEntity):
 
     def _reset_controller_state(self, now: datetime) -> None:
         """Clear PI memory and brake/preheat ramps (clean controller start)."""
+        self._restored_ramp_pending = False
         self._pi.reset(now)
         self._pi_precool_paused = False
         self._brake_ramp = 0.0
@@ -993,30 +1151,85 @@ class PumpSteerSensor(RestoreEntity):
         except (AttributeError, OverflowError, OSError, ValueError):
             return True
         # A large clock jump in either direction cannot prove a short outage.
-        return abs(elapsed) > _SAFE_MODE_STATE_HOLD_SECONDS
+        return abs(elapsed) > SAFE_MODE_STATE_HOLD_SECONDS
+
+    def _read_temperature_inputs(self, cfg, *, prefer_backup):
+        return read_inputs(
+            self.hass,
+            cfg,
+            self._temperature_cutoff(cfg),
+            self._temperature_cutoff(cfg, outdoor=True),
+            prefer_backup,
+        )
+
+    def _select_temperature_inputs(self, cfg, now):
+        previous = self._temperature_cycle
+        backup = cfg.get("outdoor_temp_entity_2")
+        was_backup = bool(previous and backup and previous.outdoor_entity == backup)
+        inputs = self._read_temperature_inputs(
+            cfg, prefer_backup=was_backup and self._primary_recovery < 1
+        )
+        if was_backup and inputs.primary_good and inputs.backup_good:
+            self._primary_recovery += 1
+        else:
+            self._primary_recovery = 0
+        if previous and inputs.source_identity != previous.source_identity:
+            self._thermal_model.cancel_validation_session()
+            self._thermal_model.record_temp(now, None)
+            if cfg.get("adaptive_control_enabled") is True:
+                self._recovery.interrupt()
+                self._experience.start = None
+                self._adaptive_transport_ok = False
+        self._temperature_cycle = inputs
+        return inputs
 
     def _temperature_inputs_match(self, cfg, expected) -> bool:
-        current_cfg = self._cfg()
-        return (
-            not self._temperature_unloaded
-            and current_cfg == cfg
-            and all(
-                value is not None
-                and current_cfg.get(key) == cfg.get(key)
-                and get_temperature(self.hass, cfg.get(key), self._temperature_cutoff())
-                == value
-                for key, value in expected.items()
-            )
+        if self._temperature_unloaded or self._cfg() != cfg:
+            return False
+        cycle = self._temperature_cycle
+        current = self._read_temperature_inputs(
+            cfg,
+            prefer_backup=bool(
+                cycle and cycle.outdoor_entity == cfg.get("outdoor_temp_entity_2")
+            ),
+        )
+        if cycle and current.source_identity != cycle.source_identity:
+            return False
+        if (
+            cycle
+            and cfg.get("adaptive_control_enabled") is True
+            and "indoor_temp_entity" in expected
+            and current.rows != cycle.rows
+        ):
+            return False
+        return all(
+            value is not None
+            and value
+            == (current.outdoor if key == "real_outdoor_entity" else current.indoor)
+            for key, value in expected.items()
+        )
+
+    def _adaptive_temperatures_valid(self, cfg):
+        """Use the same selected, validated temperatures as this Base cycle."""
+        cycle = self._temperature_cycle
+        return cycle is not None and self._temperature_inputs_match(
+            cfg,
+            {"indoor_temp_entity": cycle.indoor, "real_outdoor_entity": cycle.outdoor},
         )
 
     async def _temperature_interrupted(self, cfg) -> None:
         self._input_temperatures = {}
+        self._experience.start = None
+        self._recovery.interrupt()
         # Options invalidation is retried; it must not reset PI/ramp history.
         if self._cfg() != cfg:
             return
         # No receiver reset/bypass is implied: its physical fallback is unknown.
         await self._enter_safe_mode(
-            "Temperature inputs changed during update", None, dt_util.now()
+            "Temperature inputs changed during update",
+            None,
+            dt_util.now(),
+            reason_code="temperatures_changed",
         )
         self._attributes["temperature_input_status"] = "interrupted"
 
@@ -1039,6 +1252,11 @@ class PumpSteerSensor(RestoreEntity):
                 fake_temp,
                 self._ohmigo_last_push,
                 temperature_check=check,
+                temperature_sources=(
+                    self._temperature_cycle.guard_sources
+                    if self._temperature_cycle
+                    else None
+                ),
             )
         if not check():
             await self._temperature_interrupted(cfg)
@@ -1058,29 +1276,19 @@ class PumpSteerSensor(RestoreEntity):
         HA restart — never causes a large jump in brake_ramp in a single step.
         This applies equally to ramp-in and ramp-out.
         """
-        if self._brake_last_t is None:
-            dt_seconds = _BRAKE_RAMP_MAX_DT_SECONDS
-        else:
-            dt_seconds = max((now - self._brake_last_t).total_seconds(), 1.0)
-            dt_seconds = min(dt_seconds, _BRAKE_RAMP_MAX_DT_SECONDS)
-
-        self._brake_last_t = now
-
-        if brake_requested:
-            self._brake_last_expensive_t = now
-            rate = 1.0 / (ramp_in * 60.0)
-            self._brake_ramp += dt_seconds * rate
-        else:
-            hold_active = (
-                self._brake_last_expensive_t is not None
-                and (now - self._brake_last_expensive_t).total_seconds()
-                < hold_minutes * 60.0
+        self._brake_ramp, self._brake_last_t, self._brake_last_expensive_t = (
+            brake_ramp_step(
+                self._brake_ramp,
+                self._brake_last_t,
+                self._brake_last_expensive_t,
+                brake_requested,
+                now,
+                ramp_in,
+                ramp_out,
+                hold_minutes,
+                max_dt_seconds=_BRAKE_RAMP_MAX_DT_SECONDS,
             )
-            if not hold_active:
-                rate = 1.0 / (ramp_out * 60.0)
-                self._brake_ramp -= dt_seconds * rate
-
-        self._brake_ramp = max(0.0, min(1.0, self._brake_ramp))
+        )
         return self._brake_ramp
 
     def _update_preheat_ramp(
@@ -1091,16 +1299,14 @@ class PumpSteerSensor(RestoreEntity):
         dt_seconds: float = 60.0,
     ) -> float:
         """Update preheat ramp factor for smooth preheat entry and exit."""
-        elapsed_minutes = max(0.0, min(dt_seconds, _PREHEAT_RAMP_MAX_DT_SECONDS)) / 60.0
-        step_up = elapsed_minutes / max(ramp_in, 1.0)
-        step_down = elapsed_minutes / max(ramp_out, 1.0)
-
-        if preheat_requested:
-            self._preheat_ramp += step_up
-        else:
-            self._preheat_ramp -= step_down
-
-        self._preheat_ramp = max(0.0, min(1.0, self._preheat_ramp))
+        self._preheat_ramp = preheat_ramp_step(
+            self._preheat_ramp,
+            preheat_requested,
+            ramp_in,
+            ramp_out,
+            dt_seconds,
+            max_dt_seconds=_PREHEAT_RAMP_MAX_DT_SECONDS,
+        )
         return self._preheat_ramp
 
     def _pi_output(
@@ -1150,6 +1356,7 @@ class PumpSteerSensor(RestoreEntity):
         self._update_in_progress = True
         try:
             while True:
+                self._adaptive_inputs = None
                 self._options_update_pending = False
                 self._input_temperatures = {}
                 try:
@@ -1157,10 +1364,20 @@ class PumpSteerSensor(RestoreEntity):
                         self.hass, "is_running", True
                     ):
                         await self._enter_safe_mode(
-                            "Waiting for Home Assistant startup", None, dt_util.now()
+                            "Waiting for Home Assistant startup",
+                            None,
+                            dt_util.now(),
+                            reason_code="starting",
                         )
                         return
                     await self._do_update()
+                    if (
+                        self._attributes.get("mode") != MODE_PI
+                        or self._brake_ramp
+                        or self._attributes.get("price_category") == PRICE_EXPENSIVE
+                        or not self._attributes.get("aggressiveness")
+                    ):
+                        self._experience.start = None
                 except Exception as err:
                     self._input_temperatures = {}
                     self._thermal_model.cancel_validation_session()
@@ -1174,22 +1391,385 @@ class PumpSteerSensor(RestoreEntity):
                         "last_error": str(err),
                         "last_updated": dt_util.now().isoformat(),
                     }
+                # Passive annotation after Base has completed its output path.
+                self._observe_zones()
+                try:
+                    self._annotate_heatpump()
+                except Exception:
+                    self._attributes.pop("heatpump_advice", None)
+                    _LOGGER.debug(
+                        "Optional heat-pump observations unavailable", exc_info=True
+                    )
                 if not self._options_update_pending:
                     break
         except asyncio.CancelledError:
+            self._recovery.interrupt()
+            self._experience.start = None
             self._input_temperatures = {}
             raise
         finally:
+            if self._attributes.get("status") != "ok":
+                self._recovery.interrupt()
+                self._experience.start = None
             self._update_in_progress = False
             async_dispatcher_send(self.hass, self._input_temperature_signal)
+
+    @callback
+    def _refresh_zones(self, _event_or_time):
+        """Observe zone changes and alarm deadlines without running Base."""
+        self._observe_zones()
+        if not self._update_in_progress and getattr(self, "platform", None) is not None:
+            self.async_write_ha_state()
+
+    def _watch_zone_entities(self, entities):
+        if entities == self._zone_entities:
+            return
+        if self._zone_unsubscribe is not None:
+            self._zone_unsubscribe()
+        self._zone_entities = entities
+        self._zone_unsubscribe = (
+            async_track_state_change_event(self.hass, entities, self._refresh_zones)
+            if entities
+            else None
+        )
+
+    def _schedule_zone_alarm(self, deadline, now):
+        if self._zone_alarm_cancel is not None:
+            self._zone_alarm_cancel()
+        self._zone_alarm_cancel = (
+            async_call_later(
+                self.hass, (deadline - now).total_seconds(), self._refresh_zones
+            )
+            if deadline is not None
+            else None
+        )
+
+    def _observe_zones(self):
+        """Update passive zone evidence after ordinary control has finished."""
+        if self._temperature_unloaded:
+            return
+        now = dt_util.now()
+        cfg = self._entry_options()
+        entities = frozenset(
+            entity for i in range(1, 5) if (entity := cfg.get(f"zone_{i}_entity"))
+        )
+        self._watch_zone_entities(entities)
+        deadline = None
+        if entities:
+            try:
+                if not hasattr(self, "_extra_zones"):
+                    self._extra_zones = ExtraZones(
+                        self._zone_restore,
+                        started_at=self._zone_started_at,
+                    )
+                    self._zone_restore = {}
+                    self._attributes.pop("extra_temperature_zones", None)
+                zones = [
+                    {
+                        field: cfg.get(f"zone_{i}_{field}")
+                        for field in (
+                            "name",
+                            "entity",
+                            "threshold",
+                            "enabled",
+                            "climate",
+                            "profile",
+                            "comfort_threshold",
+                            "minimum_temperature",
+                            "notify_service",
+                            "alarm_delay_minutes",
+                        )
+                    }
+                    for i in range(1, 5)
+                ]
+                outdoor_id = getattr(
+                    getattr(self, "_temperature_cycle", None), "outdoor_entity", None
+                )
+                cutoff = (
+                    self._temperature_cutoff(cfg, outdoor=True) if outdoor_id else None
+                )
+                self._zone_diagnostics, alerts = self._extra_zones.observe(
+                    now,
+                    zones,
+                    self.hass.states,
+                    outdoor=self.hass.states.get(outdoor_id) if outdoor_id else None,
+                    outdoor_max_age_minutes=max(0, (now - cutoff).total_seconds() / 60)
+                    if cutoff is not None
+                    else 5,
+                    climate_temperature_unit=getattr(
+                        getattr(getattr(self.hass, "config", None), "units", None),
+                        "temperature_unit",
+                        None,
+                    ),
+                )
+                deadline = self._extra_zones.alarm_deadline()
+                for alert in alerts:
+                    event = alert["event"]
+                    if event in ("forecast", "heat_shortage") and not cfg.get(
+                        "zone_trend_notifications"
+                    ):
+                        continue
+                    if event == "sensor_fault" and not cfg.get(
+                        "zone_fault_notifications"
+                    ):
+                        continue
+                    slot = alert["slot"]
+                    service = zones[slot - 1].get("notify_service") or cfg.get(
+                        "zone_notify_service", ""
+                    )
+                    if isinstance(service, str) and service.startswith(
+                        ("notify.", "entity:notify.")
+                    ):
+                        self._queue_zone_notification(self._extra_zones, alert, service)
+            except Exception:
+                self._zone_diagnostics = {}
+                _LOGGER.exception("Passive extra zone monitoring failed")
+        else:
+            for _, task in list(getattr(self, "_zone_notify_tasks", {}).values()):
+                task.cancel()
+            self._zone_diagnostics = {}
+            self._zone_restore = {}
+            self._attributes.pop("extra_temperature_zones", None)
+            if hasattr(self, "_extra_zones"):
+                del self._extra_zones
+        self._schedule_zone_alarm(deadline, now)
+
+    def _queue_zone_notification(self, monitor, alert, service):
+        """Deliver outside the control task; acknowledge only a current event."""
+        if not hasattr(self, "_zone_notify_tasks"):
+            self._zone_notify_tasks = {}
+        key = (alert["slot"], alert["event"])
+        pending = self._zone_notify_tasks.get(key)
+        if pending is not None:
+            if pending[0]["generation"] is alert["generation"]:
+                return
+            pending[1].cancel()
+        create_task = getattr(self.hass, "async_create_task", asyncio.create_task)
+        task = create_task(self._send_zone_notification(monitor, alert, service))
+        self._zone_notify_tasks[key] = (alert, task)
+
+        def done(finished):
+            if self._zone_notify_tasks.get(key, (None, None))[1] is finished:
+                self._zone_notify_tasks.pop(key, None)
+
+        task.add_done_callback(done)
+
+    async def _send_zone_notification(self, monitor, alert, service):
+        try:
+            if self._temperature_unloaded or not monitor.notification_current(alert):
+                return
+            slot = alert["slot"]
+
+            payload = monitor.notification_payload(
+                alert, dt_util.now(), self.hass.states
+            )
+            if payload is None:
+                return
+            cfg = self._entry_options()
+            source = f"zone_{slot}_entity"
+            if cfg.get(source) != payload["entity"]:
+                return
+            payload["name"] = source_labels(self.hass, cfg)[source]
+            language = getattr(getattr(self.hass, "config", None), "language", "sv")
+            message = zone_notification_message(payload, language)
+            async with asyncio.timeout(30):
+                await self.hass.services.async_call(
+                    *notification_action(service, {"message": message}),
+                    blocking=True,
+                )
+            if getattr(self, "_extra_zones", None) is not monitor:
+                return
+            acknowledged = monitor.mark_delivered(alert)
+            if acknowledged is None:
+                return
+            diagnostic = self._zone_diagnostics[str(slot)]
+            for related in payload.get("related_events", ()):
+                if monitor.notification_current({**alert, "event": related}):
+                    monitor.mark_sent(slot, related)
+                    acknowledged["notifications_sent"][related] = True
+            diagnostic.update(acknowledged)
+            diagnostic["notification_sent"] = acknowledged["notifications_sent"].get(
+                "temperature", False
+            )
+            async_dispatcher_send(self.hass, self._input_temperature_signal)
+            if getattr(self, "platform", None) is not None:
+                self.async_write_ha_state()
+        except Exception:
+            _LOGGER.warning(
+                "Zone notification failed for slot %s", alert["slot"], exc_info=True
+            )
+
+    def _adaptive_pump_inputs(self, cfg, now):
+        """Qualify optional observations against the same exclusive space-heat report."""
+        roles = cfg.get("heatpump_observations") or {}
+        if (
+            not isinstance(roles, dict)
+            or roles != self._advice_config
+            or self._advice_since is None
+        ):
+            return PumpInputs()
+        states = {
+            role: self.hass.states.get(roles[role])
+            for role in ROLES
+            if isinstance(roles.get(role), str) and roles[role]
+        }
+        _, inputs = read_observations(now, self._advice_since, roles, states)
+        return inputs
+
+    def _adaptive_decision(self, now, mode, base, pi, extra):
+        cfg, inertia, prices, categories, slot, minutes = self._adaptive_inputs
+        current = dt_util.now()
+        # Awaited inputs may cross a tariff boundary while Base is calculating.
+        if (
+            self._options_update_pending
+            or current.timestamp() < now.timestamp()
+            or current.date() != now.date()
+            or compute_price_slot_index(current, minutes, len(prices))
+            != compute_price_slot_index(now, minutes, len(prices))
+        ):
+            fallback = "cycle_changed"
+        elif (
+            not self._adaptive_transport_ok
+            or self._confirmed_output_destinations != output_destinations(cfg)
+            or not adaptive_output_ready(
+                self.hass, self._config_entry, cfg, self._ohmigo_last_push, current, 300
+            )
+        ):
+            fallback = "output_unconfirmed"
+        elif not self._adaptive_temperatures_valid(cfg):
+            fallback = "temperatures_changed"
+        else:
+            fallback = None
+        if fallback:
+            return (
+                base,
+                {
+                    **extra,
+                    "adaptive_reason": "fallback",
+                    "adaptive_fallback_reason": fallback,
+                },
+                None,
+            )
+        target, level = extra["target_temperature"], extra["aggressiveness"]
+        margin = extra["indoor_temperature"] - target
+        outdoor = extra["outdoor_temperature"]
+        band = target - self._comfort_floor(target, level)
+        if band <= 0:
+            return base, extra, None
+        shortfall = min(1.0, max(0.0, -margin / band))
+        context = hashlib.sha256(
+            json.dumps(
+                [cfg, inertia, target, level, self._temperature_cycle.source_identity],
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()
+        if self._pending_recovery is not None:
+            pending, self._pending_recovery = self._pending_recovery, None
+            self._recovery_snapshot = None
+            self._recovery.restore(
+                json.loads(pending) if isinstance(pending, str) else pending,
+                current.timestamp(),
+            )
+        self._recovery.begin(current.timestamp(), context)
+        self._experience.begin(current.timestamp(), context)
+        water, aux, debt = self._adaptive_pump_inputs(cfg, current)
+        learned = 1.0
+        cheaper = False
+        if mode == MODE_PREHEAT:
+            learned, _, _ = self._experience.boost_factor(
+                margin, outdoor, water, self._preheat_headroom(level)
+            )
+            cheaper = cheaper_window(
+                prices, categories, slot, minutes, self._compute_ramp_minutes(inertia)
+            )
+        fraction, reason = self._recovery.fraction(
+            mode, shortfall, cheaper, aux, debt, learned
+        )
+        offset = base - pi
+        # Reduce only an existing overlay with the expected sign. Never cross PI.
+        valid = offset < 0 if mode == MODE_PREHEAT else offset > 0
+        applied = (
+            bounded_price_signal(
+                base, pi, fraction, ohmigo=bool(cfg.get("ohmigo_entity"))
+            )
+            if valid
+            else base
+        )
+        delta = applied - base
+        attrs = {
+            **extra,
+            "adaptive_reason": reason if delta else "base",
+            "adaptive_base_signal_c": round(base, 3),
+            "adaptive_delta_c": round(delta, 3),
+            "adaptive_completed_recoveries": len(self._recovery.history),
+        }
+        if not delta:
+            if not valid:
+                detail = "no_price_offset"
+            elif fraction > 0:
+                detail = "signal_limit"
+            elif mode == MODE_PREHEAT and shortfall > 0:
+                detail = "below_target"
+            elif mode == MODE_BRAKING and shortfall == 0:
+                detail = "at_target"
+            else:
+                detail = "no_trigger"
+            attrs["adaptive_base_reason"] = detail
+        if delta:
+            attrs["price_offset_c"] = round(applied - pi, 2)
+            if mode == MODE_PREHEAT:
+                attrs["preheat_boost_c"] = round(abs(applied - pi), 2)
+        return applied, attrs, (margin, outdoor, water, shortfall, current.timestamp())
+
+    def _annotate_heatpump(self):
+        self._attributes.pop("heatpump_advice", None)
+        cfg = self._cfg().get("heatpump_observations") or {}
+        if not cfg and not self._advice_config:
+            return
+        now = dt_util.now()
+        if cfg != self._advice_config:
+            self._advice_config = dict(cfg)
+            self._advice_since = now
+        if not cfg or self._attributes.get("status") != "ok":
+            self._advice_since = now
+            return
+        # Output may have awaited I/O. Only reports known at the Base decision qualify.
+        decision_time = datetime.fromisoformat(self._attributes["last_updated"])
+        if decision_time.utcoffset() is None or not timedelta(
+            0
+        ) <= now - decision_time <= timedelta(minutes=5):
+            return
+        states = {
+            role: self.hass.states.get(cfg[role]) for role in ROLES if cfg.get(role)
+        }
+        self._attributes["heatpump_advice"] = advice(
+            decision_time, self._advice_since, self._attributes, cfg, states
+        )
 
     async def _do_update(self) -> None:
         """Run the main control state machine."""
         now = dt_util.now()
-        # Memory held through an outage (or restored after a restart) is reused
-        # only if regular control resumes within the hold window.
+        cfg = self._cfg()
         if self._controller_held and self._controller_state_expired(now):
             self._reset_controller_state(now)
+        if self._restored_ramp_pending:
+            self._restored_ramp_pending = False
+            # Base resumes a dated brake ramp by one capped step.
+            current_time = now.timestamp()
+            clocks = (
+                self._last_control_t,
+                self._brake_last_t,
+                self._brake_last_expensive_t,
+            )
+            invalid_clock = any(
+                stamp is None or stamp.timestamp() > current_time for stamp in clocks
+            )
+            if invalid_clock or self._brake_ramp <= 0:
+                self._brake_ramp = 0.0
+                self._brake_last_t = None
+                self._brake_last_expensive_t = None
+                self._was_braking_last_cycle = False
+                self._pi.reset(now)
         # Advance the clock on every control cycle, including branches that
         # pause the preheat ramp. Never count a backwards clock interval twice.
         preheat_dt_seconds = 60.0
@@ -1199,14 +1779,9 @@ class PumpSteerSensor(RestoreEntity):
             )
         if self._preheat_last_t is None or preheat_dt_seconds > 0.0:
             self._preheat_last_t = now
-        cfg = self._cfg()
 
-        indoor = get_temperature(
-            self.hass, cfg.get("indoor_temp_entity"), self._temperature_cutoff()
-        )
-        outdoor = get_temperature(
-            self.hass, cfg.get("real_outdoor_entity"), self._temperature_cutoff()
-        )
+        inputs = self._select_temperature_inputs(cfg, now)
+        indoor, outdoor = inputs.indoor, inputs.outdoor
         self._input_temperatures = {
             "indoor_temperature": indoor,
             "outdoor_temperature": outdoor,
@@ -1240,6 +1815,7 @@ class PumpSteerSensor(RestoreEntity):
                 "Missing sensors: " + ", ".join(missing),
                 outdoor,
                 now,
+                reason_code="missing_temperatures",
             )
             return
 
@@ -1270,9 +1846,13 @@ class PumpSteerSensor(RestoreEntity):
                 f"tomorrow='{tomorrow_entity_id}'",
                 outdoor,
                 now,
+                reason_code="missing_prices",
             )
             return
 
+        adaptive = cfg.get("adaptive_control_enabled") is True
+        if not adaptive and self._experience.context is not None:
+            self._experience = PreheatExperience()
         current_cat = categories[current_slot] if categories else PRICE_NORMAL
 
         lookahead_slots = max(
@@ -1316,6 +1896,15 @@ class PumpSteerSensor(RestoreEntity):
             await self._temperature_interrupted(cfg)
             return
 
+        if adaptive and not holiday and aggressiveness > 0:
+            self._adaptive_inputs = (
+                cfg,
+                house_inertia,
+                prices,
+                categories,
+                current_slot,
+                interval_minutes,
+            )
         # 1. Summer mode.
         if outdoor >= summer_threshold:
             self._update_thermal_learning(
@@ -1438,7 +2027,9 @@ class PumpSteerSensor(RestoreEntity):
 
         # 4. Braking during expensive period.
         if current_cat == PRICE_EXPENSIVE:
-            brake_delta = float(cfg.get("brake_delta_c", BRAKE_DELTA_C))
+            brake_delta = float(
+                cfg.get("brake_delta_c", cfg.get("legacy_brake_delta_c", BRAKE_DELTA_C))
+            )
             brake_hold = float(cfg.get("brake_hold_minutes", BRAKE_HOLD_MINUTES))
 
             if comfort_floor_reached:
@@ -1541,6 +2132,7 @@ class PumpSteerSensor(RestoreEntity):
                         current_cat,
                         aggressiveness,
                     ),
+                    "_adaptive_pi": pi_fake if mode == MODE_BRAKING else None,
                     "price_offset_c": round(price_offset_c, 2),
                     "brake_factor": round(factor, 3),
                     "comfort_floor_c": round(comfort_floor, 2),
@@ -1723,6 +2315,7 @@ class PumpSteerSensor(RestoreEntity):
                             aggressiveness,
                             boosted_demand,
                         ),
+                        "_adaptive_pi": base_fake,
                         "price_offset_c": round(fake_temp - base_fake, 2),
                         "preheat_enabled": self._preheat_enabled(cfg),
                         "preheat_boost_c": round(boost, 2),
@@ -1831,6 +2424,7 @@ class PumpSteerSensor(RestoreEntity):
                     aggressiveness,
                     pi_demand,
                 ),
+                "_adaptive_pi": pi_fake,
                 "price_offset_c": round(fake_temp - pi_fake, 2),
                 "preheat_enabled": self._preheat_enabled(cfg),
                 "brake_factor": round(factor, 3),
@@ -1851,15 +2445,13 @@ class PumpSteerSensor(RestoreEntity):
             now,
         )
 
-    def _send_savings_sample(
-        self, now: datetime, offset_c: Any, cfg: Dict[str, Any]
-    ) -> None:
+    def _send_savings_sample(self, now: datetime, offset_c: Any) -> None:
         """Feed the observational savings estimate. Never affects control."""
         try:
             scale = price_scale_to_currency(self._current_price_unit)
             price = self._current_price
             reference = self._price_reference
-            k = safe_float(cfg.get(SAVINGS_KWH_OPTION))
+            k = safe_float(self._entry_options().get(SAVINGS_KWH_OPTION))
             async_dispatcher_send(
                 self.hass,
                 savings_signal(self._config_entry.entry_id),
@@ -2063,16 +2655,30 @@ class PumpSteerSensor(RestoreEntity):
             or self._price_thresholds_cached_date != today_date
         )
 
+        due = price_cache_refresh_due(
+            now=now,
+            entity_id=today_entity_id,
+            today_prices=today_prices,
+            cached_date=self._price_thresholds_cached_date,
+            cached_entity_id=self._price_thresholds_entity_id,
+        )
+        thresholds = await async_get_price_thresholds(today_prices) if due else None
+        transition = price_cache_transition(
+            now=now,
+            entity_id=today_entity_id,
+            today_prices=today_prices,
+            cached_date=self._price_thresholds_cached_date,
+            cached_entity_id=self._price_thresholds_entity_id,
+            cached_p30=self._cached_p30,
+            cached_p80=self._cached_p80,
+            thresholds=thresholds,
+        )
+        self._cached_p30, self._cached_p80 = transition.p30, transition.p80
+        self._price_thresholds_cached_date = transition.date
+        self._price_thresholds_entity_id = transition.entity_id
         if recalc_thresholds:
             midnight_grace = now.hour == 0 and now.minute < 15
-
-            if today_prices and not midnight_grace:
-                self._cached_p30, self._cached_p80 = await async_get_price_thresholds(
-                    today_prices,
-                )
-                self._price_thresholds_cached_date = today_date
-                self._price_thresholds_entity_id = today_entity_id
-
+            if transition.refreshed:
                 _LOGGER.debug(
                     "Recomputed price thresholds: p30=%.3f p80=%.3f for entity %s (date=%s)",
                     self._cached_p30,
@@ -2247,6 +2853,29 @@ class PumpSteerSensor(RestoreEntity):
         extra: Dict[str, Any],
         now: datetime,
     ) -> None:
+        pi = extra.pop("_adaptive_pi", None)
+        sample = None
+        if (
+            self._adaptive_inputs is not None
+            and pi is not None
+            and mode in (MODE_PI, MODE_PREHEAT, MODE_BRAKING)
+        ):
+            try:
+                fake_temp, extra, sample = self._adaptive_decision(
+                    now, mode, fake_temp, pi, extra
+                )
+            except Exception:
+                # This cycle still goes through Base validation and its single output path.
+                self._recovery.interrupt()
+                self._experience.start = None
+                extra = {
+                    **extra,
+                    "adaptive_reason": "fallback",
+                    "adaptive_fallback_reason": "error",
+                }
+                _LOGGER.debug("Adaptive decision unavailable", exc_info=True)
+        else:
+            self._recovery.interrupt()
         # Close an active bridge when another control branch takes over before
         # the normal-control bridge block is reached.
         if self._bridge_short_dip_active and mode != MODE_BRAKE_HOLD:
@@ -2296,23 +2925,105 @@ class PumpSteerSensor(RestoreEntity):
         }
 
         cfg = self._cfg()
-        self._send_savings_sample(now, extra.get("price_offset_c", 0.0), cfg)
+        self._send_savings_sample(now, extra.get("price_offset_c", 0.0))
+        inputs = self._temperature_cycle or self._read_temperature_inputs(
+            cfg, prefer_backup=False
+        )
+        before = (
+            output_receipts(self._config_entry.entry_id, cfg, self._ohmigo_last_push)
+            if self._adaptive_inputs is not None
+            else {}
+        )
         await self._push_validated_temperature(
             fake_temp,
             cfg,
             {
-                key: extra.get(
-                    attribute,
-                    get_temperature(
-                        self.hass, cfg.get(key), self._temperature_cutoff()
-                    ),
-                )
-                for key, attribute in (
-                    ("indoor_temp_entity", "indoor_temperature"),
-                    ("real_outdoor_entity", "outdoor_temperature"),
-                )
+                "indoor_temp_entity": extra.get("indoor_temperature", inputs.indoor),
+                "real_outdoor_entity": extra.get("outdoor_temperature", inputs.outdoor),
             },
         )
+
+        if self._adaptive_inputs is not None:
+            try:
+                after = output_receipts(
+                    self._config_entry.entry_id, cfg, self._ohmigo_last_push
+                )
+                written = {
+                    path
+                    for path, stamp in after.items()
+                    if stamp is not None and stamp != before[path]
+                }
+                destinations = output_destinations(cfg)
+                if not self._options_update_pending and cfg == self._cfg():
+                    # A timestamp retained for Base scheduling belongs to its old
+                    # receiver until an actual dispatch advances it on this route.
+                    self._confirmed_output_destinations = {
+                        path: target
+                        for path, target in destinations.items()
+                        if path in written
+                        or self._confirmed_output_destinations.get(path) == target
+                    }
+                self._adaptive_transport_ok = (
+                    self._confirmed_output_destinations == destinations
+                    and adaptive_output_ready(
+                        self.hass,
+                        self._config_entry,
+                        cfg,
+                        self._ohmigo_last_push,
+                        dt_util.now(),
+                    )
+                )
+            except Exception:
+                self._adaptive_transport_ok = False
+                _LOGGER.debug("Unable to confirm adaptive output path", exc_info=True)
+        if (
+            sample is not None
+            and self._adaptive_temperatures_valid(cfg)
+            and self._adaptive_transport_ok
+            and self._attributes.get("status") == "ok"
+            and not self._options_update_pending
+        ):
+            try:
+                margin, outdoor, water, shortfall, decided_at = sample
+                reported_at = inputs.indoor_report_time
+                sent = {}
+                for path in written:
+                    sent[path] = (
+                        (ohmigo_setpoint(fake_temp), ohmigo_setpoint(pi))
+                        if path == "ohmigo"
+                        else (fake_temp, pi)
+                    )
+                if not after:
+                    sent["sensor"] = (self._state, round(pi, 1))
+                self._recovery.observe(decided_at, mode, shortfall, reported_at, sent)
+                # Freeze only bounded primitives. The HA save callback never runs a learner.
+                if self._recovery.history:
+                    encoded = json.dumps(
+                        self._recovery.dump(), separators=(",", ":"), allow_nan=False
+                    )
+                    self._recovery_snapshot = encoded if len(encoded) <= 1024 else None
+                else:
+                    self._recovery_snapshot = None
+                self._experience.observe(
+                    decided_at,
+                    margin,
+                    outdoor,
+                    water,
+                    mode == MODE_PI and self._brake_ramp == 0,
+                    reported_at,
+                    paths=after,
+                    sent=sent,
+                )
+            except Exception:
+                self._recovery_snapshot = None
+                self._experience = PreheatExperience()
+                self._recovery = RecoveryExperience()
+                _LOGGER.debug(
+                    "Discarded incomplete adaptive observation", exc_info=True
+                )
+        elif self._adaptive_inputs is not None:
+            self._recovery.interrupt()
+            self._experience.start = None
 
 
 class PumpSteerInputTemperatureSensor(SensorEntity):
@@ -2360,7 +3071,7 @@ class ThermalOutlookSensor(SensorEntity):
     """Exposes ThermalOutlook as a HA sensor for visualization and debugging."""
 
     _attr_has_entity_name = True
-    _attr_name = "Thermal Outlook"
+    _attr_translation_key = "thermal_outlook"
     _attr_icon = "mdi:weather-partly-cloudy"
     _attr_should_poll = True
 

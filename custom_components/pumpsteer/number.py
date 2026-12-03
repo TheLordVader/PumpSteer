@@ -23,7 +23,7 @@ _LOGGER = logging.getLogger(__name__)
 NUMBER_ENTITIES: tuple[NumberEntityDescription, ...] = (
     NumberEntityDescription(
         key="target_temperature",
-        name="Target Temperature",
+        translation_key="target_temperature",
         icon="mdi:thermometer",
         native_min_value=16.0,
         native_max_value=27.0,
@@ -33,7 +33,7 @@ NUMBER_ENTITIES: tuple[NumberEntityDescription, ...] = (
     ),
     NumberEntityDescription(
         key="summer_threshold",
-        name="Summer Mode Threshold",
+        translation_key="summer_threshold",
         icon="mdi:weather-sunny",
         native_min_value=10.0,
         native_max_value=30.0,
@@ -43,7 +43,7 @@ NUMBER_ENTITIES: tuple[NumberEntityDescription, ...] = (
     ),
     NumberEntityDescription(
         key="aggressiveness",
-        name="Saving Level",
+        translation_key="aggressiveness",
         icon="mdi:lightning-bolt-circle",
         native_min_value=0.0,
         native_max_value=5.0,
@@ -52,7 +52,7 @@ NUMBER_ENTITIES: tuple[NumberEntityDescription, ...] = (
     ),
     NumberEntityDescription(
         key="house_inertia",
-        name="Brake Ramp Time",
+        translation_key="house_inertia",
         icon="mdi:home-thermometer",
         native_min_value=0.5,
         native_max_value=10.0,
@@ -85,7 +85,7 @@ async def async_setup_entry(
 class PumpSteerNumberEntity(RestoreNumber, NumberEntity):
     """PumpSteer number entity."""
 
-    _attr_has_entity_name = False
+    _attr_has_entity_name = True
 
     def __init__(
         self,
@@ -97,7 +97,6 @@ class PumpSteerNumberEntity(RestoreNumber, NumberEntity):
         self._entry = entry
 
         self._attr_unique_id = f"{entry.entry_id}_{description.key}"
-        self._attr_name = f"PumpSteer {description.name}"
         self._attr_native_value = DEFAULT_VALUES[description.key]
 
         self._attr_device_info = DeviceInfo(

@@ -119,11 +119,16 @@ def validate_manifest_domain(manifest_path: Path = MANIFEST_PATH) -> None:
         )
 
 
-def _version_key(version: str) -> tuple[int, int, int, int, str]:
+def _version_key(
+    version: str,
+) -> tuple[int, int, int, int, tuple[tuple[int, int | str], ...]]:
     """Sort key: release > pre-release of the same X.Y.Z."""
     core, _, pre = version.partition("-")
     major, minor, patch = (int(part) for part in core.split("."))
-    return (major, minor, patch, 0 if pre else 1, pre)
+    identifiers = tuple(
+        (0, int(part)) if part.isdigit() else (1, part) for part in pre.split(".")
+    )
+    return major, minor, patch, 0 if pre else 1, identifiers
 
 
 def validate_changelog(changelog_path: Path, version: str) -> None:

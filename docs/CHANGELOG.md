@@ -15,6 +15,63 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.0.0-beta.11] — Preserve upstream brake defaults
+
+- Direct upgrades from official v2.3.0 retain the 15 °C brake default. Entries identifiable as older fork betas retain 10 °C. Explicit overrides and already migrated values are retained.
+
+## [3.0.0-beta.10] — Base parity with upstream v2.3.0
+
+- Preserve PI memory and ramps through short sensor outages. Long outages and old restored ramps start clean.
+- Use the forecast temperature drop to qualify and scale weather-based preheating.
+- Use a 15 °C brake delta by default for new entries. Upgraded entries retain the prior implicit 10 °C default and any explicit override.
+
+## [3.0.0-beta.9] — Settings and optional heat pump signals
+
+- Edit existing settings in one expandable HA form. Room labels prefer the HA area, and duplicate labels use more specific names or entity IDs.
+- Choose installed notification recipients and configure one minimum temperature per monitored room. Existing room profiles retain their effective minimum.
+- Adaptive price control can use ordinary HA reports, including repeated values. Where a pump documents exclusive heating, a running compressor and a mapped diverter valve can establish heating together. Balance calibration uses the entity’s reported unit. [Beta.9 review and screenshots](review/3.0.0-beta.9/README.md)
+
+## [3.0.0-beta.8] — Simpler notifications
+
+- Monitored rooms alert after a valid reading stays below the limit for the configured delay. Recovery or invalid input cancels a pending alert.
+- Sparse reports no longer trigger sensor alerts. Trend and sensor notifications are optional, with details available in the sidebar.
+- Notifications use concise Swedish and English copy. An existing price mode at startup no longer triggers a new notice.
+
+## [3.0.0-beta.7] — Sensor recovery and temperature alarms
+
+- Resume control from valid live sensors after reload and retain the original startup grace. Confirm low-temperature alarms from fresh sparse reports independently of trend estimation.
+
+## [3.0.0-beta.6] — Temperature sensor display names
+
+- Set an optional name next to each indoor, outdoor or monitored zone sensor and its applicable weight. Settings and the sidebar share Home Assistant area and device fallbacks and distinguish duplicate names with entity IDs.
+- Names are presentation settings. Renaming a sensor preserves its identity, control settings and adaptive learning history.
+
+## [3.0.0-beta.5] — Setup, settings and sidebar
+
+- Set up the first three inputs in one step. Task menus group additional sensors, weights, telemetry, monitored rooms, outputs and preferences. Existing entries retain their sensors, helpers and adaptive settings.
+- The bilingual sidebar explains the current price decision, shows which sources contributed, and reports adaptive learning and fallback. Comfort and savings history remain available in the same panel.
+
+## [3.0.0-beta.4] — Adaptive control with ordinary sensor reporting
+
+- Use Base's selected temperature sources and freshness settings for adaptive decisions. Learn recovery and preheat outcomes from new indoor reports, including unchanged temperatures.
+- Qualify recovery against the brake and release commands accepted on the same output. Preserve experience across panel and notification edits.
+- Keep the Base ramp on restart, validate optional pump observations at decision time and require a confirmed Base write after changing receivers.
+
+## [3.0.0-beta.3] — Base compatibility
+
+- Restore the default 10 °C brake offset used by 3.0.0-beta.1. An explicitly configured brake offset still takes precedence.
+- Match Base forecast decisions, PI and ramp timing, price rollover, receiver intervals across clock changes, and recovery following input loss or restart.
+
+## [3.0.0-beta.2] — Local migration candidate
+
+- Retain configured temperature sources, weights, fallback, freshness limits and passive zone monitoring across migration and option edits.
+- Apply adaptive bounds at the Ohmigo half-degree output. Base continues from its own ramp state if learning history is unavailable.
+- Adaptive control defaults to off. Previously saved experimental switches do not enable it.
+
+## [2.3.1-adaptive.1] — Local experimental candidate
+
+Optional bounded price-control adjustments and recovery learning in the existing panel.
+
 ## [2.3.0] — Built-in sidebar panel
 
 ### Added

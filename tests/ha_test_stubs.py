@@ -17,6 +17,18 @@ import types
 ha = types.ModuleType("homeassistant")
 sys.modules.setdefault("homeassistant", ha)
 
+flow_mod = types.ModuleType("homeassistant.data_entry_flow")
+
+
+class Section:
+    def __init__(self, schema, options):
+        self.schema = schema
+        self.options = options
+
+
+flow_mod.section = Section
+sys.modules["homeassistant.data_entry_flow"] = flow_mod
+
 # ── config_entries ────────────────────────────────────────────────────────────
 config_entries = types.ModuleType("homeassistant.config_entries")
 
@@ -130,6 +142,7 @@ def async_track_time_interval(hass, action, interval):
     return lambda: None
 
 
+event_mod.async_call_later = lambda hass, delay, action: lambda: None
 event_mod.async_track_state_change_event = async_track_state_change_event
 event_mod.async_track_time_interval = async_track_time_interval
 sys.modules["homeassistant.helpers.event"] = event_mod
@@ -139,6 +152,9 @@ entity_registry_mod = types.ModuleType("homeassistant.helpers.entity_registry")
 
 
 class EntityRegistry:
+    def async_get(self, entity_id):
+        return None
+
     def async_get_entity_id(self, domain, platform, unique_id):
         return None
 
@@ -163,6 +179,13 @@ typing_mod = types.ModuleType("homeassistant.helpers.typing")
 typing_mod.StateType = object
 sys.modules["homeassistant.helpers.typing"] = typing_mod
 
+# ── helpers.area_registry ──────────────────────────────────────────────────────
+area_registry = types.ModuleType("homeassistant.helpers.area_registry")
+area_registry.async_get = lambda hass: types.SimpleNamespace(
+    async_get_area=lambda area_id: None
+)
+sys.modules["homeassistant.helpers.area_registry"] = area_registry
+
 # ── helpers.device_registry ───────────────────────────────────────────────────
 device_registry = types.ModuleType("homeassistant.helpers.device_registry")
 
@@ -171,6 +194,9 @@ class DeviceInfo(dict):
     pass
 
 
+device_registry.async_get = lambda hass: types.SimpleNamespace(
+    async_get=lambda device_id: None
+)
 device_registry.DeviceInfo = DeviceInfo
 sys.modules["homeassistant.helpers.device_registry"] = device_registry
 

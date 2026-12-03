@@ -52,9 +52,10 @@ def setup_sensor(monkeypatch):
         },
     )
     registry = SimpleNamespace(
+        async_get=lambda entity_id: None,
         async_get_entity_id=lambda platform, domain, unique_id: (
             "switch.push" if unique_id.endswith("_ohmigo_enabled") else None
-        )
+        ),
     )
     monkeypatch.setattr(ohmigo.er, "async_get", lambda hass: registry)
     monkeypatch.setattr(ohmigo.dt_util, "now", lambda: clock[0])

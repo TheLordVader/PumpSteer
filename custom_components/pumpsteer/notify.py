@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import math
 from time import monotonic
@@ -6,6 +7,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.selector import selector
 
 from .const import (
     NOTIFICATION_COOLDOWN_CHOICES,
@@ -33,6 +35,43 @@ MODE_NOTIFICATIONS = {
         "Heating is being boosted ahead of an upcoming expensive period.",
     ),
 }
+
+
+def recipient_selector(hass, current=None):
+    """Offer installed notification destinations and preserve the saved choice."""
+    services = hass.services.async_services().get("notify", {})
+    labels = {
+        f"notify.{name}": name.replace("_", " ").capitalize()
+        for name in services
+        if name != "send_message"
+    }
+    if "send_message" in services:
+        # A legacy notify action and a modern notify entity can have the same ID.
+        for state in hass.states.async_all("notify"):
+            labels[f"entity:{state.entity_id}"] = state.name
+    if isinstance(current, str) and current:
+        labels.setdefault(current, current)
+    return selector(
+        {
+            "select": {
+                "mode": "dropdown",
+                "options": [
+                    {"value": value, "label": label}
+                    for value, label in sorted(labels.items(), key=lambda item: item[1])
+                ],
+            }
+        }
+    )
+
+
+def notification_action(recipient, data):
+    """Resolve the destination chosen in Configure, including older action names."""
+    if recipient.startswith("entity:notify."):
+        return "notify", "send_message", {**data, "entity_id": recipient[7:]}
+    if "." in recipient:
+        domain, service = recipient.split(".", 1)
+        return domain, service, data
+    return "notify", recipient, data
 
 
 def _notifications_enabled(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -77,9 +116,20 @@ def _get_main_sensor_entity_id(hass: HomeAssistant, entry: ConfigEntry) -> str |
     return registry.async_get_entity_id("sensor", DOMAIN, entry.entry_id)
 
 
-def _notification_content(mode: str, state) -> tuple[str, str]:
+def swedish_language(hass):
+    language = getattr(getattr(hass, "config", None), "language", "en")
+    return str(language).lower().split("-")[0] in ("sv", "se")
+
+
+def _notification_content(mode: str, state, swedish=False) -> tuple[str, str]:
     """Build notification content from the state that triggered the transition."""
     title, message = MODE_NOTIFICATIONS[mode]
+
+    if swedish:
+        title, message = {
+            "braking": ("Prisbroms aktiv", "Värmen sänks under dyr el."),
+            "preheating": ("Förvärmning startad", "Värmen höjs inför dyr el."),
+        }[mode]
 
     raw_price = state.attributes.get("current_price")
     try:
@@ -92,6 +142,9 @@ def _notification_content(mode: str, state) -> tuple[str, str]:
 
     unit = state.attributes.get("current_price_unit")
     unit_suffix = f" {unit.strip()}" if isinstance(unit, str) and unit.strip() else ""
+    if swedish:
+        amount = f"{price:.2f}".replace(".", ",")
+        return title, f"{message} Pris: {amount}{unit_suffix}"
     return title, f"{message}\nCurrent price: {price:.2f}{unit_suffix}"
 
 
@@ -118,7 +171,7 @@ def async_setup_notifications(hass: HomeAssistant, entry: ConfigEntry):
         old_mode = old_state.attributes.get("mode") if old_state else None
         new_mode = new_state.attributes.get("mode")
 
-        if new_mode == old_mode:
+        if old_mode is None or new_mode == old_mode:
             return  # mode unchanged — nothing to notify
 
         if new_mode not in MODE_NOTIFICATIONS:
@@ -159,7 +212,9 @@ def async_setup_notifications(hass: HomeAssistant, entry: ConfigEntry):
             )
             return
 
-        title, message = _notification_content(new_mode, new_state)
+        title, message = _notification_content(
+            new_mode, new_state, swedish_language(hass)
+        )
         last_sent_by_mode[new_mode] = now
         hass.async_create_task(
             async_send_notification(hass, entry, title, message, "pumpsteer_price")
@@ -180,11 +235,11 @@ async def async_send_notification(
     service = {**entry.data, **entry.options}.get("notify_service", "")
 
     if service:
-        domain, svc = service.split(".", 1) if "." in service else ("notify", service)
         try:
-            await hass.services.async_call(
-                domain, svc, {"title": title, "message": message}
-            )
+            async with asyncio.timeout(20):
+                await hass.services.async_call(
+                    *notification_action(service, {"title": title, "message": message})
+                )
             return
         except Exception as err:
             _LOGGER.warning(

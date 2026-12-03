@@ -59,3 +59,22 @@ def test_get_price_window_for_hours_returns_expected_slice():
         prices, current_slot=2, hours=3, price_interval_minutes=60
     )
     assert window == [2.0, 3.0, 4.0]
+
+
+def test_single_control_source_checks_unit_range_and_dst_report_order(monkeypatch):
+    from types import SimpleNamespace
+
+    from custom_components.pumpsteer import utils
+
+    zone = ZoneInfo("Europe/Stockholm")
+    cutoff = datetime(2026, 10, 25, 2, 50, tzinfo=zone, fold=0)
+    now = datetime(2026, 10, 25, 2, 15, tzinfo=zone, fold=1)
+    monkeypatch.setattr(utils.dt_util, "now", lambda: now)
+    state = SimpleNamespace(attributes={}, last_reported=now, state="21.3")
+    hass = SimpleNamespace(states={"sensor.room": state})
+    assert utils.get_temperature(hass, "sensor.room", cutoff) == 21.3
+    state.attributes["unit_of_measurement"] = "°F"
+    assert utils.get_temperature(hass, "sensor.room") is None
+    state.attributes["unit_of_measurement"] = "°C"
+    state.state = "60.1"
+    assert utils.get_temperature(hass, "sensor.room") is None

@@ -24,7 +24,7 @@ class PumpSteerSavingsSensor(SensorEntity, RestoreEntity):
     """Accumulated estimated value of shifted heating energy."""
 
     _attr_has_entity_name = True
-    _attr_name = "Estimated Savings"
+    _attr_translation_key = "estimated_savings"
     _attr_icon = "mdi:piggy-bank-outline"
     _attr_should_poll = False
 

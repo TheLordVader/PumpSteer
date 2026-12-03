@@ -16,8 +16,8 @@ from .const import DOMAIN
 _LOGGER = logging.getLogger(__name__)
 
 DATETIME_ENTITIES = [
-    ("holiday_start", "Holiday Start", "mdi:calendar-arrow-right"),
-    ("holiday_end", "Holiday End", "mdi:calendar-arrow-left"),
+    ("holiday_start", "mdi:calendar-arrow-right"),
+    ("holiday_end", "mdi:calendar-arrow-left"),
 ]
 
 
@@ -27,21 +27,18 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     async_add_entities(
-        [
-            PumpSteerDateTimeEntity(entry, key, name, icon)
-            for key, name, icon in DATETIME_ENTITIES
-        ]
+        [PumpSteerDateTimeEntity(entry, key, icon) for key, icon in DATETIME_ENTITIES]
     )
 
 
 class PumpSteerDateTimeEntity(RestoreEntity, DateTimeEntity):
     _attr_has_entity_name = True
 
-    def __init__(self, entry: ConfigEntry, key: str, name: str, icon: str) -> None:
+    def __init__(self, entry: ConfigEntry, key: str, icon: str) -> None:
         self._entry = entry
         self._key = key
         self._attr_unique_id = f"{entry.entry_id}_{key}"
-        self._attr_name = name
+        self._attr_translation_key = key
         self._attr_icon = icon
         self._attr_native_value: datetime | None = None
         self._attr_device_info = DeviceInfo(

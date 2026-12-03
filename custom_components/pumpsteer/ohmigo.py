@@ -12,7 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
-from .const import DOMAIN
+from .const import DOMAIN, OHMIGO_RELAY_ENTITY
 from .settings import OHMIGO_DEFAULT_INTERVAL_MINUTES, OHMIGO_HYSTERESIS_C
 
 _LOGGER = logging.getLogger(__name__)
@@ -24,6 +24,11 @@ _MODBUS_DEFAULT_INTERVAL_MINUTES: float = 5.0
 # the output module for the hotfix so GOS remains independent from Ohmigo
 # timing without replacing or downgrading the current sensor implementation.
 _modbus_last_push_by_entry: dict[str, datetime] = {}
+
+
+def ohmigo_setpoint(fake_temp: float) -> float:
+    """Return the half-degree value sent to the Ohmigo number service."""
+    return round(fake_temp * 2) / 2
 
 
 def _switch_entity_id(hass: HomeAssistant, entry_id: str) -> Optional[str]:
@@ -39,6 +44,67 @@ def _ohmigo_push_enabled(hass: HomeAssistant, entry_id: str) -> bool:
     if state is None:
         return True
     return state.state == "on"
+
+
+def output_destinations(cfg):
+    """Identify what each configured service call actually addresses."""
+    destinations = {}
+    if cfg.get("ohmigo_entity"):
+        destinations["ohmigo"] = (cfg["ohmigo_entity"], cfg.get(OHMIGO_RELAY_ENTITY))
+    if cfg.get("modbus_service"):
+        destinations["gos"] = (
+            cfg["modbus_service"],
+            cfg.get("modbus_payload_template"),
+        )
+    return destinations
+
+
+def output_receipts(entry_id, cfg, ohmigo_stamp):
+    """Last accepted transfer per configured path, each on its own schedule."""
+    receipts = {}
+    if cfg.get("ohmigo_entity"):
+        receipts["ohmigo"] = ohmigo_stamp
+    if cfg.get("modbus_service"):
+        receipts["gos"] = _modbus_last_push_by_entry.get(entry_id)
+    return receipts
+
+
+def adaptive_output_ready(hass, entry, cfg, ohmigo_stamp, now, grace_seconds=0):
+    """Check configured transport receipts and guards. Physical delivery is unknown."""
+    paths = []
+    if cfg.get("ohmigo_entity"):
+        if not _ohmigo_push_enabled(hass, entry.entry_id):
+            return False
+        guard = (
+            getattr(hass, "data", {})
+            .get(DOMAIN, {})
+            .get(entry.entry_id, {})
+            .get("relay_guard")
+        )
+        if cfg.get(OHMIGO_RELAY_ENTITY) and guard is None:
+            return False
+        if guard is not None and not guard.confirms_output(ohmigo_stamp, now):
+            return False
+        paths.append(
+            (
+                ohmigo_stamp,
+                cfg.get("ohmigo_interval_minutes", OHMIGO_DEFAULT_INTERVAL_MINUTES),
+            )
+        )
+    if cfg.get("modbus_service"):
+        paths.append(
+            (
+                _modbus_last_push_by_entry.get(entry.entry_id),
+                cfg.get("modbus_interval_minutes", _MODBUS_DEFAULT_INTERVAL_MINUTES),
+            )
+        )
+    return all(
+        stamp is not None
+        and 0
+        <= now.timestamp() - stamp.timestamp()
+        < float(minutes) * 60 + grace_seconds
+        for stamp, minutes in paths
+    )
 
 
 async def async_push_modbus(
@@ -60,7 +126,7 @@ async def async_push_modbus(
     )
     now = dt_util.now()
     if last_push_time is not None:
-        elapsed = (now - last_push_time).total_seconds() / 60.0
+        elapsed = (now.timestamp() - last_push_time.timestamp()) / 60.0
         if elapsed < interval_minutes:
             return last_push_time
 
@@ -150,6 +216,7 @@ async def async_push_ohmigo(
     last_push_time: Optional[datetime],
     *,
     temperature_check: Optional[Callable[[], bool]] = None,
+    temperature_sources: tuple[str, ...] | None = None,
 ) -> Optional[datetime]:
     """Push fake_temp to GOS and, when configured, to an Ohmigo number entity."""
     # GOS is independent from Ohmigo and must run even if no Ohmigo entity is configured.
@@ -168,11 +235,11 @@ async def async_push_ohmigo(
     )
     now = dt_util.now()
     if last_push_time is not None:
-        elapsed = (now - last_push_time).total_seconds() / 60.0
+        elapsed = (now.timestamp() - last_push_time.timestamp()) / 60.0
         if elapsed < interval_minutes:
             return last_push_time
 
-    new_val = round(fake_temp * 2) / 2
+    new_val = ohmigo_setpoint(fake_temp)
 
     cur_state = hass.states.get(ohmigo_entity)
     within_hysteresis = False
@@ -186,6 +253,9 @@ async def async_push_ohmigo(
 
     runtime = getattr(hass, "data", {}).get(DOMAIN, {}).get(entry.entry_id, {})
     guard = runtime.get("relay_guard")
+    if guard is not None:
+        # A due attempt supersedes the last guarded write even if dispatch fails.
+        guard.invalidate_output_receipt()
 
     def output_check():
         # The grant belongs to this write, never to a newly configured target.
@@ -197,7 +267,9 @@ async def async_push_ohmigo(
         )
 
     context = (
-        guard.temperature_write(output_check)
+        guard.temperature_write(
+            output_check, written_at=now, source_entities=temperature_sources
+        )
         if guard is not None and temperature_check is not None
         else nullcontext(output_check if temperature_check is not None else None)
     )

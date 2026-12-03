@@ -66,7 +66,7 @@ def test_loss_is_per_input_and_recovers(temperatures, index, key, value):
     assert entities[index].native_value == 0.0
 
 
-def test_start_restore_then_reload_uses_live_values(temperatures, monkeypatch):
+def test_start_restore_then_reload_keeps_live_sources(temperatures, monkeypatch):
     controller, states, clock, entities, _ = temperatures
     controller.hass.is_running = False
     controller.hass.bus = SimpleNamespace(async_listen_once=lambda *args: lambda: None)
@@ -113,8 +113,6 @@ def test_start_restore_then_reload_uses_live_values(temperatures, monkeypatch):
     assert [e._attr_unique_id for e in replacements] == [
         e._attr_unique_id for e in entities
     ]
-    # Reload while HA runs: the unchanged live sources qualify without a new
-    # report (#290); the replacements show them after the next control cycle.
     asyncio.run(reloaded.async_update())
     assert [e.native_value for e in replacements] == [21.0, -3.3]
     assert [e.available for e in replacements] == [True, True]

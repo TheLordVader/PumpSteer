@@ -47,3 +47,14 @@ jobs:
       - name: pytest
         run: pytest tests/ -v
         if: ${{ !cancelled() }}
+
+
+      - name: Replay Base against official v2.3.0
+        if: matrix.python-version == '3.14'
+        run: |
+          git clone --quiet --depth 1 --branch v2.3.0 https://github.com/JohanAlvedal/PumpSteer.git "$RUNNER_TEMP/pumpsteer-upstream"
+          python -B tests/probes/base_output_parity.py --reference "$RUNNER_TEMP/pumpsteer-upstream"
+
+      - name: Panel tests
+        if: matrix.python-version == '3.14'
+        run: node --test tests/test_panel.mjs

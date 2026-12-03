@@ -561,3 +561,37 @@ def test_clock_backwards_then_reload_rejects_future_reports(rig, monkeypatch, re
         assert receiver.active
 
     asyncio.run(scenario())
+
+
+def test_specific_source_list_latches_change_during_number_write(rig, monkeypatch):
+    sensor, _, clock, _, receiver = rig
+    sources = ("sensor.outdoor", "sensor.zone")
+    watched = {}
+    dispatch = sensor.hass.services.async_call
+
+    def subscribe(hass, entities, listener):
+        watched.update(dict.fromkeys(entities, listener))
+        return watched.clear
+
+    async def flap(domain, service, data, blocking=False):
+        await dispatch(domain, service, data, blocking)
+        if domain == "number":
+            assert set(watched) == set(sources)
+            watched["sensor.zone"](SimpleNamespace(data={"entity_id": "sensor.zone"}))
+
+    monkeypatch.setattr(relay_guard, "async_track_state_change_event", subscribe)
+    sensor.hass.services.async_call = flap
+    receipt = asyncio.run(
+        ohmigo.async_push_ohmigo(
+            sensor.hass,
+            sensor._config_entry,
+            1.25,
+            None,
+            temperature_check=lambda: True,
+            temperature_sources=sources,
+        )
+    )
+    assert receipt == clock[0]
+    assert [call[0] for call in receiver.calls] == ["number"]
+    assert not receiver.active
+    assert not watched

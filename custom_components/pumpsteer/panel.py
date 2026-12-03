@@ -11,13 +11,18 @@ from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
+from homeassistant.auth.permissions.const import POLICY_READ
 from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 
-from .const import DOMAIN, SHOW_PANEL_OPTION
+from .const import DOMAIN, SHOW_ESTIMATED_SAVINGS_OPTION, SHOW_PANEL_OPTION
+from .heatpump_advice import ROLES
 from .settings import PUMPSTEER_VERSION
+from .source_names import source_labels
+from .temperature_inputs import INDOOR_KEYS
+from .utils import safe_float
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,6 +49,50 @@ _ENTITY_MAP: dict[str, tuple[str, str]] = {
 }
 
 
+def _panel_sources(hass, entry, can_read):
+    """Describe configured inputs. Active inputs come from the actual control cycle."""
+    cfg = {**entry.data, **entry.options}
+
+    names = source_labels(hass, cfg, can_read=can_read)
+
+    def visible(entity):
+        return (
+            entity if isinstance(entity, str) and entity and can_read(entity) else None
+        )
+
+    multiple = any(cfg.get(key) for key in INDOOR_KEYS[1:])
+    indoor = []
+    for slot, key in enumerate(INDOOR_KEYS, 1):
+        if key in names:
+            weight = (
+                safe_float(cfg.get(f"indoor_temp_weight_{slot}", 1)) if multiple else 1
+            )
+            indoor.append({"entity_id": cfg[key], "weight": weight, "name": names[key]})
+
+    outdoor = {"primary": "real_outdoor_entity", "backup": "outdoor_temp_entity_2"}
+    telemetry = cfg.get("heatpump_observations")
+    return {
+        "indoor": indoor,
+        "outdoor": {
+            role: cfg[key] if key in names else None for role, key in outdoor.items()
+        },
+        "outdoor_names": {
+            role: names[key] for role, key in outdoor.items() if key in names
+        },
+        "zones": [
+            {"slot": slot, "entity_id": cfg[key], "name": names[key]}
+            for slot in range(1, 5)
+            if (key := f"zone_{slot}_entity") in names
+        ],
+        "telemetry": {
+            role: entity
+            for role in ROLES
+            if isinstance(telemetry, dict) and (entity := visible(telemetry.get(role)))
+        },
+        "adaptive_enabled": cfg.get("adaptive_control_enabled") is True,
+    }
+
+
 @websocket_api.websocket_command({vol.Required("type"): "pumpsteer/entities"})
 @callback
 def _ws_entities(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
@@ -57,8 +106,24 @@ def _ws_entities(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
             )
             for key, (domain, suffix) in _ENTITY_MAP.items()
         }
+        if not entry.options.get(
+            SHOW_ESTIMATED_SAVINGS_OPTION,
+            entry.data.get(SHOW_ESTIMATED_SAVINGS_OPTION, True),
+        ):
+            entities["savings"] = None
         result.append(
-            {"entry_id": entry.entry_id, "title": entry.title, "entities": entities}
+            {
+                "entry_id": entry.entry_id,
+                "title": entry.title,
+                "entities": entities,
+                "sources": _panel_sources(
+                    hass,
+                    entry,
+                    lambda entity: connection.user.permissions.check_entity(
+                        entity, POLICY_READ
+                    ),
+                ),
+            }
         )
     connection.send_result(msg["id"], result)
 
@@ -72,7 +137,11 @@ def _file_mtime(path: Path) -> int:
 
 def _panel_wanted(hass: HomeAssistant, exclude_entry_id: str | None) -> bool:
     return any(
-        bool(entry.options.get(SHOW_PANEL_OPTION, False))
+        bool(
+            entry.options.get(
+                SHOW_PANEL_OPTION, entry.data.get(SHOW_PANEL_OPTION, False)
+            )
+        )
         for entry in hass.config_entries.async_entries(DOMAIN)
         if entry.entry_id != exclude_entry_id
     )

@@ -198,6 +198,26 @@ def test_last_control_time_is_persisted(monkeypatch):
     assert saved["last_control_t"] == (BASE + timedelta(minutes=60)).isoformat()
 
 
+@pytest.mark.parametrize(
+    "key", ["brake_last_t", "brake_last_expensive_t", "last_control_t"]
+)
+@pytest.mark.parametrize(
+    "bad_time", [None, "invalid", "2026-10-11T07:00:00", "2100-01-01T00:00:00+00:00"]
+)
+def test_invalid_saved_clocks_start_a_new_brake(monkeypatch, key, bad_time):
+    saved = {**_stored(0.8, 2), key: bad_time}
+    sensor, _ = _restarted(monkeypatch, saved)
+    sample = _cycle(sensor, monkeypatch, 71)
+    assert sensor._brake_ramp == pytest.approx(1 / sample["ramp_in_minutes"])
+
+
+def test_long_downtime_uses_same_base_ramp_with_adaptation(monkeypatch):
+    sensor, _ = _restarted(monkeypatch, _stored(0.8, 120))
+    sensor._config_entry.options["adaptive_control_enabled"] = True
+    sample = _cycle(sensor, monkeypatch, 71)
+    assert sensor._brake_ramp == pytest.approx(1 / sample["ramp_in_minutes"])
+
+
 # ── Midnight price rollover ───────────────────────────────────────────────────
 
 

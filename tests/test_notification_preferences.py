@@ -204,3 +204,85 @@ def test_preheating_missing_price_falls_back_to_text(monkeypatch):
     assert len(sent) == 1
     assert "upcoming expensive period" in sent[0][1]
     assert "Current price" not in sent[0][1]
+
+
+def test_mobile_dispatch_timeout_uses_persistent_price_notification(monkeypatch):
+    calls = []
+    original = asyncio.timeout
+
+    def immediate_timeout(seconds):
+        assert seconds == 20
+        return original(0)
+
+    async def send(domain, service, data):
+        calls.append((domain, service, data))
+        if domain == "notify":
+            await asyncio.sleep(0)
+
+    monkeypatch.setattr(asyncio, "timeout", immediate_timeout)
+    entry = SimpleNamespace(data={}, options={"notify_service": "notify.mobile"})
+    hass = SimpleNamespace(services=SimpleNamespace(async_call=send))
+    asyncio.run(
+        notify.async_send_notification(hass, entry, "Price", "High", "pumpsteer_price")
+    )
+    assert calls == [
+        ("notify", "mobile", {"title": "Price", "message": "High"}),
+        (
+            "persistent_notification",
+            "create",
+            {
+                "title": "Price",
+                "message": "High",
+                "notification_id": "pumpsteer_price",
+            },
+        ),
+    ]
+
+
+def test_recipient_selector_includes_services_entities_and_an_unavailable_legacy_value():
+    hass = SimpleNamespace(
+        services=SimpleNamespace(
+            async_services=lambda: {
+                "notify": {"mobile_app_kitchen": {}, "send_message": {}}
+            }
+        ),
+        states=SimpleNamespace(
+            async_all=lambda domain: (
+                [SimpleNamespace(entity_id="notify.ann", name="Ann’s phone")]
+                if domain == "notify"
+                else []
+            )
+        ),
+    )
+    choices = notify.recipient_selector(hass, "family")["select"]["options"]
+    assert {choice["value"]: choice["label"] for choice in choices} == {
+        "notify.mobile_app_kitchen": "Mobile app kitchen",
+        "entity:notify.ann": "Ann’s phone",
+        "family": "family",
+    }
+
+
+@pytest.mark.parametrize(
+    ("recipient", "domain", "service", "target"),
+    [
+        ("mobile_app_phone", "notify", "mobile_app_phone", {}),
+        ("notify.mobile_app_phone", "notify", "mobile_app_phone", {}),
+        (
+            "entity:notify.phone",
+            "notify",
+            "send_message",
+            {"entity_id": "notify.phone"},
+        ),
+        ("script.my_alert", "script", "my_alert", {}),
+    ],
+)
+def test_dispatch_price_alert_to_selected_recipient(recipient, domain, service, target):
+    calls = []
+
+    async def send(domain, service, data):
+        calls.append((domain, service, data))
+
+    entry = SimpleNamespace(data={"notify_service": recipient}, options={})
+    hass = SimpleNamespace(services=SimpleNamespace(async_call=send))
+    asyncio.run(notify.async_send_notification(hass, entry, "Price", "High"))
+    assert calls == [(domain, service, {"title": "Price", "message": "High", **target})]

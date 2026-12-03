@@ -1,0 +1,182 @@
+"""Control temperatures, based on PumpSteer 81632a4's HA-report selection rules."""
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from math import isfinite
+
+from .settings import STARTUP_REPORT_GRACE_MINUTES
+from .utils import get_temperature, safe_float
+
+INDOOR_KEYS = ("indoor_temp_entity", "indoor_temp_entity_2", "indoor_temp_entity_3")
+INDOOR_AGE = "temperature_report_max_age_minutes"
+OUTDOOR_AGE = "outdoor_temperature_report_max_age_minutes"
+
+
+def uses_source_limits(cfg):
+    return bool(
+        any(cfg.get(key) for key in (*INDOOR_KEYS[1:], "outdoor_temp_entity_2"))
+        or INDOOR_AGE in cfg
+        or OUTDOOR_AGE in cfg
+    )
+
+
+def report_cutoff(cfg, now, started, *, outdoor):
+    """Bound HA receipt age independently of the time of physical measurement."""
+    if started is not None and now - started >= timedelta(
+        minutes=STARTUP_REPORT_GRACE_MINUTES
+    ):
+        started = None
+    default = 360
+    if outdoor:
+        shared = safe_float(cfg.get(INDOOR_AGE))
+        default = min(120, shared) if shared is not None and shared > 0 else 120
+    limit = safe_float(cfg.get(OUTDOOR_AGE if outdoor else INDOOR_AGE))
+    if limit is None or limit <= 0:
+        if started is None and not uses_source_limits(cfg):
+            return None
+        limit = default
+    try:
+        cutoff = now.astimezone(UTC) - timedelta(minutes=limit)
+    except (OverflowError, ValueError):
+        cutoff = now.astimezone(UTC) - timedelta(minutes=default)
+    return max(cutoff, started) if started is not None else cutoff
+
+
+@dataclass(frozen=True)
+class TemperatureInputs:
+    indoor: float | None
+    outdoor: float | None
+    rows: tuple
+    configured: int
+    outdoor_entity: str | None
+    source_identity: tuple
+    primary_good: bool
+    backup_good: bool
+    indoor_contributors: tuple[str, ...] = ()
+    indoor_report_time: float | None = None
+
+    @property
+    def sources(self):
+        return tuple(row[0] for row in self.rows) + (
+            (self.outdoor_entity,) if self.outdoor_entity else ()
+        )
+
+    @property
+    def guard_sources(self):
+        """Latch changes to the selected sensors and reported indoor contributors."""
+        return tuple(dict.fromkeys((*self.sources, *self.indoor_contributors)))
+
+    @property
+    def coverage(self):
+        return {
+            "indoor_active": [row[0] for row in self.rows],
+            "indoor_configured": self.configured,
+            "indoor_coverage": "complete"
+            if len(self.rows) == self.configured
+            else "reduced",
+            "outdoor_active": self.outdoor_entity,
+            "physical_measurement_time": "unknown",
+        }
+
+
+def _indoor_report_time(hass, entity, contributors, cutoff):
+    """Oldest HA receipt represented by this published room temperature."""
+    stamp = getattr(hass.states.get(entity), "last_reported", None)
+    if not isinstance(stamp, datetime) or stamp.utcoffset() is None:
+        return None
+    published = stamp.timestamp()
+    oldest = published
+    for source in contributors:
+        if get_temperature(hass, source, cutoff) is None:
+            return None
+        stamp = getattr(hass.states.get(source), "last_reported", None)
+        if not isinstance(stamp, datetime) or stamp.utcoffset() is None:
+            return None
+        reported = stamp.timestamp()
+        if reported > published:
+            # The composite has yet to confirm this source update.
+            return None
+        oldest = min(oldest, reported)
+    return oldest
+
+
+def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
+    rows = []
+    configured = 0
+    seen = set()
+    multiple = any(cfg.get(key) for key in INDOOR_KEYS[1:])
+    for index, key in enumerate(INDOOR_KEYS, 1):
+        entity = cfg.get(key)
+        if not entity:
+            continue
+        configured += 1
+        if entity in seen:
+            continue
+        seen.add(entity)
+        weight = (
+            safe_float(cfg.get(f"indoor_temp_weight_{index}", 1)) if multiple else 1
+        )
+        temp = get_temperature(hass, entity, indoor_cutoff)
+        if temp is not None and weight is not None and weight > 0:
+            rows.append((entity, weight, temp))
+    indoor = None
+    if rows and not multiple:
+        indoor = rows[0][2]
+    elif rows:
+        weighted = sum(w * v for _, w, v in rows)
+        total = sum(w for _, w, _ in rows)
+        if isfinite(weighted) and isfinite(total):
+            indoor = weighted / total
+
+    primary, backup = cfg.get("real_outdoor_entity"), cfg.get("outdoor_temp_entity_2")
+    primary_temp, backup_temp = (
+        get_temperature(hass, primary, outdoor_cutoff),
+        get_temperature(hass, backup, outdoor_cutoff),
+    )
+    primary_good, backup_good = primary_temp is not None, backup_temp is not None
+    if backup_good and (prefer_backup or not primary_good):
+        selected, outdoor = backup, backup_temp
+    elif primary_good:
+        selected, outdoor = primary, primary_temp
+    else:
+        selected, outdoor = None, None
+    outdoor_attrs = (
+        getattr(hass.states.get(selected), "attributes", {}) if selected else {}
+    )
+    components = tuple((entity, weight) for entity, weight, _ in rows)
+    indoor_contributors = []
+    evidence = []
+    adaptive = cfg.get("adaptive_control_enabled") is True
+    rooms_to_check = rows if adaptive or not multiple else ()
+    for entity, _, _ in rooms_to_check:
+        attrs = hass.states.get(entity).attributes
+        weights = attrs.get("source_weights")
+        sources = weights or attrs.get("source_temperatures_used") or {}
+        if not isinstance(sources, dict) or not all(
+            isinstance(k, str) for k in sources
+        ):
+            sources = {}
+        if sources:
+            composition = tuple(sorted(sources.items() if weights else sources))
+            components = (
+                components,
+                (entity, composition) if multiple else composition,
+            )
+            if weights or adaptive:
+                indoor_contributors.extend(sources)
+        if adaptive:
+            evidence.append(_indoor_report_time(hass, entity, sources, indoor_cutoff))
+    identity = (components, selected, outdoor_attrs.get("selected_source"))
+    indoor_report_time = min(evidence) if evidence and None not in evidence else None
+    return TemperatureInputs(
+        indoor,
+        outdoor,
+        tuple(rows),
+        configured,
+        selected,
+        identity,
+        primary_good,
+        backup_good,
+        tuple(indoor_contributors),
+        indoor_report_time,
+    )

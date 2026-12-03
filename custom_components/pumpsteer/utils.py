@@ -100,8 +100,10 @@ def get_temperature(
         try:
             if (
                 not isinstance(reported, datetime)
-                or reported <= reported_after
-                or reported > dt_util.now()
+                or reported.utcoffset() is None
+                or reported_after.utcoffset() is None
+                or reported.timestamp() <= reported_after.timestamp()
+                or reported.timestamp() > dt_util.now().timestamp()
             ):
                 return None
         except TypeError:
@@ -109,12 +111,20 @@ def get_temperature(
     elif isinstance(reported, datetime):
         # Without a cutoff, still refuse reports dated after "now" (clock moved
         # backwards). Self-healing once the clock passes the report time.
-        try:
-            if reported > dt_util.now():
-                return None
-        except TypeError:
-            pass  # Naive metadata: no cutoff to enforce, keep previous behavior.
-    return safe_float(entity.state)
+        if (
+            reported.utcoffset() is not None
+            and reported.timestamp() > dt_util.now().timestamp()
+        ):
+            return None
+    return temperature_from_state(entity)
+
+
+def temperature_from_state(entity):
+    """Validate Celsius temperature without assuming a foreign unit is Celsius."""
+    attrs = getattr(entity, "attributes", {}) or {}
+    if attrs.get("restored") or attrs.get("unit_of_measurement") not in (None, "°C"):
+        return None
+    return safe_float(getattr(entity, "state", None), -50, 60)
 
 
 def get_attr(
