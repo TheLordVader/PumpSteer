@@ -16,7 +16,7 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork prerelease review
 
-The fork’s beta.9 review covers changes since beta.8, the settings dialog, optional pump observations and the limits of the offline tests. [Review guide and synthetic screenshots](docs/review/3.0.0-beta.9/README.md)
+The fork’s beta.10 review documents Base parity against official v2.3.0, migration and the remaining differences. [Review guide](docs/review/3.0.0-beta.10/README.md)
 
 ### 🚀 Getting Started
 

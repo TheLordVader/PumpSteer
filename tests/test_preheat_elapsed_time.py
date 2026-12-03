@@ -157,8 +157,11 @@ def test_reset_starts_with_one_nominal_step(monkeypatch, reset):
         states["sensor.outdoor"].state = "19"
     else:
         sensor._config_entry.options["aggressiveness"] = 0
-    _cycle(sensor, monkeypatch, 180)
+    _cycle(sensor, monkeypatch, 2100 if reset == "safe" else 180)
     assert sensor._preheat_ramp == 0.0
+    if reset == "safe":
+        assert sensor._preheat_last_t is None
+        return
     states["sensor.indoor"].state = "20.5"
     states["sensor.outdoor"].state = "5"
     sensor._config_entry.options["aggressiveness"] = 3

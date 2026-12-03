@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.0.0-beta.10] — Base parity with upstream v2.3.0
+
+- Preserve PI memory and ramps through short sensor outages. Long outages and old restored ramps start clean.
+- Use the forecast temperature drop to qualify and scale weather-based preheating.
+- Use a 15 °C brake delta by default for new entries. Upgraded entries retain the prior implicit 10 °C default and any explicit override.
+
 ## [3.0.0-beta.9] — Settings and optional heat pump signals
 
 - Edit existing settings in one expandable HA form. Room labels prefer the HA area, and duplicate labels use more specific names or entity IDs.

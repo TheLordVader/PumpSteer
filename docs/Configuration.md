@@ -394,7 +394,7 @@ If P80 for the day is below `ABSOLUTE_CHEAP_LIMIT`, all slots are classified as 
 ### Brake strength
 
 ```python
-BRAKE_DELTA_C: Final[float] = 10.0
+BRAKE_DELTA_C: Final[float] = 15.0
 ```
 
 How many degrees above real outdoor temperature the fake temperature is pushed during

@@ -44,6 +44,8 @@ class ForecastPoint:
 
 # Window for the dashboard's expected outdoor temperature drop.
 PREHEAT_DROP_HOURS = 12
+PREHEAT_MIN_DROP_C = 2.0
+PREHEAT_FULL_DROP_C = 6.0
 
 
 @dataclass
@@ -343,6 +345,8 @@ def analyze_thermal_outlook(
     precool_margin: float = 3.0,
     trend_hours: int = 6,
     drop_hours: int = PREHEAT_DROP_HOURS,
+    min_drop_c: float = PREHEAT_MIN_DROP_C,
+    full_drop_c: float = PREHEAT_FULL_DROP_C,
 ) -> ThermalOutlook:
     """
     Analyze a ForecastPoint list and return a ThermalOutlook.
@@ -436,13 +440,14 @@ def analyze_thermal_outlook(
         and not warming
         and not precool_risk
         and (day_max is None or day_max < summer_threshold - 2.0)
+        and expected_drop >= min_drop_c
     )
 
-    # Base scales the available boost by the coldest forecast night temperature.
+    # Strength scales with how much colder it gets, not with distance to the
+    # summer threshold (which saturates at 1.0 every winter night).
     preheat_strength = 0.0
-    if preheat_worthwhile and night_min is not None:
-        delta = summer_threshold - night_min
-        preheat_strength = min(1.0, max(0.0, delta / 15.0))
+    if preheat_worthwhile and full_drop_c > 0:
+        preheat_strength = min(1.0, expected_drop / full_drop_c)
 
     # NOTE:
     # preheat_worthwhile and preheat_strength feed into block 5b in sensor.py.

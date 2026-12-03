@@ -18,6 +18,7 @@ class PumpSteerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Set up PumpSteer with no output destinations or adaptation enabled."""
 
     VERSION = 1
+    MINOR_VERSION = 2
 
     async def async_step_user(self, user_input=None):
         indoor, outdoor = "indoor_temp_entity", "real_outdoor_entity"

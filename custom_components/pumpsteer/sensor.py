@@ -109,6 +109,7 @@ from .utils import (
 _LOGGER = logging.getLogger(__name__)
 
 DOMAIN = "pumpsteer"
+SAFE_MODE_STATE_HOLD_SECONDS = 1800.0
 SW_VERSION = get_version()
 
 # Operating modes.
@@ -205,6 +206,7 @@ class PumpSteerSensor(RestoreEntity):
         # Used to trigger a thermal-model fit only when a brake phase has ended.
         self._was_braking_last_cycle: bool = False
         self._last_control_t: Optional[datetime] = None
+        self._controller_held = False
         self._restored_ramp_pending = False
         self._ramp_in_minutes: float = 15.0
         self._ramp_out_minutes: float = 15.0
@@ -451,6 +453,7 @@ class PumpSteerSensor(RestoreEntity):
                 if _RESTORE_LAST_CONTROL_T in data
                 else self._brake_last_t
             )
+            self._controller_held = True
             self._restored_ramp_pending = (
                 self._brake_ramp > 0 or self._was_braking_last_cycle
             )
@@ -818,7 +821,11 @@ class PumpSteerSensor(RestoreEntity):
         return max(0.0, min(1.0, (ceiling - indoor) / headroom))
 
     def _brake_temp(self, outdoor: float, delta_c: Optional[float] = None) -> float:
-        delta = delta_c if delta_c is not None else BRAKE_DELTA_C
+        delta = (
+            delta_c
+            if delta_c is not None
+            else self._cfg().get("legacy_brake_delta_c", BRAKE_DELTA_C)
+        )
         return min(max(outdoor + delta, MIN_FAKE_TEMP), MAX_FAKE_TEMP)
 
     def _compute_ramp_minutes(self, house_inertia: float) -> float:
@@ -1085,16 +1092,17 @@ class PumpSteerSensor(RestoreEntity):
         else:
             _LOGGER.debug("PumpSteer safe mode still active: %s", reason)
 
-        self._restored_ramp_pending = False
-        self._pi.reset(now)
-        self._pi_precool_paused = False
+        if self._controller_state_expired(now):
+            self._reset_controller_state(now)
+            controller_state = "reset"
+        else:
+            # Short outage: freeze controller memory without integrating the
+            # paused interval. Ramps keep their factor; their own dt caps keep
+            # the first step after recovery small.
+            self._pi.restart_clock(now)
+            self._controller_held = True
+            controller_state = "held"
         self._last_pi_result = None
-        self._brake_ramp = 0.0
-        self._preheat_ramp = 0.0
-        self._preheat_last_t = None
-        self._brake_last_t = None
-        self._brake_last_expensive_t = None
-        self._was_braking_last_cycle = False
 
         if outdoor is not None:
             self._state = round(outdoor, 1)
@@ -1105,7 +1113,7 @@ class PumpSteerSensor(RestoreEntity):
                 "safe_mode_reason": reason_code,
                 "last_updated": now.isoformat(),
                 "outdoor_temperature": outdoor,
-                "controller_state": "reset",
+                "controller_state": controller_state,
             }
             await self._push_validated_temperature(
                 outdoor, self._cfg(), {"real_outdoor_entity": outdoor}
@@ -1118,8 +1126,32 @@ class PumpSteerSensor(RestoreEntity):
                 "safe_mode_reason": reason_code,
                 "last_updated": now.isoformat(),
                 "receiver_state": "unverified",
-                "controller_state": "reset",
+                "controller_state": controller_state,
             }
+
+    def _reset_controller_state(self, now: datetime) -> None:
+        """Clear PI memory and brake/preheat ramps (clean controller start)."""
+        self._restored_ramp_pending = False
+        self._pi.reset(now)
+        self._pi_precool_paused = False
+        self._brake_ramp = 0.0
+        self._preheat_ramp = 0.0
+        self._preheat_last_t = None
+        self._brake_last_t = None
+        self._brake_last_expensive_t = None
+        self._was_braking_last_cycle = False
+        self._controller_held = False
+
+    def _controller_state_expired(self, now: datetime) -> bool:
+        """Return True when safe mode has lasted too long to keep controller memory."""
+        if self._last_control_t is None:
+            return True
+        try:
+            elapsed = now.timestamp() - self._last_control_t.timestamp()
+        except (AttributeError, OverflowError, OSError, ValueError):
+            return True
+        # A large clock jump in either direction cannot prove a short outage.
+        return abs(elapsed) > SAFE_MODE_STATE_HOLD_SECONDS
 
     def _read_temperature_inputs(self, cfg, *, prefer_backup):
         return read_inputs(
@@ -1718,6 +1750,8 @@ class PumpSteerSensor(RestoreEntity):
         """Run the main control state machine."""
         now = dt_util.now()
         cfg = self._cfg()
+        if self._controller_held and self._controller_state_expired(now):
+            self._reset_controller_state(now)
         if self._restored_ramp_pending:
             self._restored_ramp_pending = False
             # Base resumes a dated brake ramp by one capped step.
@@ -1993,7 +2027,9 @@ class PumpSteerSensor(RestoreEntity):
 
         # 4. Braking during expensive period.
         if current_cat == PRICE_EXPENSIVE:
-            brake_delta = float(cfg.get("brake_delta_c", BRAKE_DELTA_C))
+            brake_delta = float(
+                cfg.get("brake_delta_c", cfg.get("legacy_brake_delta_c", BRAKE_DELTA_C))
+            )
             brake_hold = float(cfg.get("brake_hold_minutes", BRAKE_HOLD_MINUTES))
 
             if comfort_floor_reached:
@@ -2858,6 +2894,7 @@ class PumpSteerSensor(RestoreEntity):
             log_event("SAFE_MODE_EXIT", new_mode=mode)
             self._safe_mode_warned = False
         self._last_control_t = now
+        self._controller_held = False
         self._state = round(fake_temp, 1)
         log_mode_change(
             old_mode=self._prev_mode,

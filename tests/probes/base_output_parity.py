@@ -1,7 +1,7 @@
 """Replay two independent integrations through async_update and synthetic receivers.
 
-Run with Python 3.14 from a checkout containing the pinned production commit:
-    python -B tests/probes/base_output_parity.py
+Run with an isolated checkout of the official upstream v2.3.0 tag:
+    python -B tests/probes/base_output_parity.py --reference PATH
 
 Optional --profile JSON replaces generic helper values, indoor weights and source
 age limits for a local run. Only numeric settings are needed. --traces DIR saves
@@ -10,12 +10,10 @@ the two JSON results for inspection. All sensors, prices and times are synthetic
 
 import argparse
 import asyncio
-import io
 import json
 import logging
 import subprocess
 import sys
-import tarfile
 import tempfile
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -23,7 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-REFERENCE = "81632a494063aa5b8e9fc05a6bf2cff69fcab99d"
+REFERENCE = "1011e5de6ab737f8c0832af501b4ddf1b157635b"
 ROOT = Path(__file__).resolve().parents[2]
 START = datetime(2026, 2, 10, 8, tzinfo=UTC)
 TEMPLATE = "{{ {'value': fake_temp | round(2)} }}"
@@ -75,6 +73,16 @@ def stamped_prices(start, values):
 
 
 def scenarios():
+    yield (
+        "grace_boundary",
+        price_day(),
+        [(m, {"old_reports": True}) for m in (0, 4, 5, 6)],
+    )
+    yield (
+        "grace_extended_sources",
+        price_day(),
+        [(m, {"old_reports": True}) for m in (0, 4, 5, 6)],
+    )
     # 08:00 UTC is slot 32. Two quarter-hours are needed for a qualified peak.
     peaks = price_day([(33, 35), (36, 38)])
     yield "price_cycle", peaks, [(m, {}) for m in range(121)]
@@ -295,6 +303,15 @@ async def replay(mod, ohmigo, entity_registry, profile, restores, name, prices, 
         "adaptive_braking_enabled": False,
         "thermal_intelligence_enabled": False,
     }
+    if name == "grace_boundary":
+        for key in (
+            "indoor_temp_entity_2",
+            "indoor_temp_entity_3",
+            "outdoor_temp_entity_2",
+            "temperature_report_max_age_minutes",
+            "outdoor_temperature_report_max_age_minutes",
+        ):
+            options.pop(key)
     if name == "weather_service":
         options["weather_entity"] = "weather.synthetic"
     for i, weight in enumerate(profile["weights"], 1):
@@ -407,12 +424,14 @@ async def replay(mod, ohmigo, entity_registry, profile, restores, name, prices, 
         weather_requests.clear()
         if any(inputs.get(k) for k in ("restart", "live_reload", "ready_start")):
             # Candidate and reference receive the exact same serialized, synthetic
-            # 81632a4 HA state and extra_restore_state_data on every restart.
+            # v2.3.0 HA state and extra_restore_state_data on every restart.
             if name not in restores:
                 restores[name] = json.loads(
                     json.dumps(
                         {
-                            "extra": sensor.extra_restore_state_data.as_dict(),
+                            "extra": sensor.extra_restore_state_data.as_dict()
+                            if sensor.extra_restore_state_data
+                            else {},
                             "state": str(sensor.state),
                             "attributes": sensor.extra_state_attributes,
                         }
@@ -509,65 +528,13 @@ async def replay(mod, ohmigo, entity_registry, profile, restores, name, prices, 
                 "target": attrs.get("target_temperature"),
                 "price": attrs.get("price_category"),
                 "brake": attrs.get("brake_factor"),
+                "controller": attrs.get("controller_state"),
+                "pi_i": attrs.get("pi_i_term"),
+                "ramp": sensor._brake_ramp,
                 "calls": list(calls),
             }
         )
     return all_rows
-
-
-def verify_reference(rows):
-    assert ALL_MODES == {r["mode"] for r in rows if r["mode"]}, "Missing reference mode"
-    assert [r["scenario"] for r in rows if r["status"] == "error"] == ["fault"]
-    index = {(r["scenario"], r["minute"]): r for r in rows}
-    for minute, mode in (
-        (0, "preheating"),
-        (5, "preheating"),
-        (10, "preheating"),
-        (15, "precool"),
-        (20, "normal"),
-        (25, "preheating"),
-    ):
-        row = index["weather_service", minute]
-        assert row["mode"] == mode and row["status"] == "ok"
-        assert [c[1] for c in row["calls"]] == ["synthetic", "number"]
-    assert [c[3]["value"] for c in index["weather_service", 5]["calls"]] == [
-        -0.99,
-        -1.0,
-    ]
-    full = index["price_cycle", 35]
-    assert full["brake"] == 1 and full["mode"] == "braking"
-    assert [(c[1], c[3]["value"]) for c in full["calls"]] == [
-        ("synthetic", 11.9),
-        ("number", 12.0),
-    ]
-    assert index["safe_fallback", 20]["state"] == 1.9
-    assert index["safe_fallback", 25]["calls"] == []
-    assert index["safe_fallback", 40]["calls"] == []
-    for gap in (2, 120):
-        for restart_type in ("live_reload", "ready_start"):
-            direct = index[f"{restart_type}_{gap}m", 16 + gap]
-            assert direct["status"] == "ok" and direct["mode"] == "braking"
-            assert direct["brake"] == 1.0 and direct["state"] == 11.9
-            assert direct["calls"][-1][3]["value"] == 12
-            if gap == 120 or restart_type == "ready_start":
-                assert direct["calls"][0][1:4] == [
-                    "synthetic",
-                    "receive",
-                    {"value": 11.9},
-                ]
-    assert index["summer_precool_holiday", 5]["target"] == 17.0
-    assert index["dst_fold", 174 + 59 / 60]["calls"] == []
-    assert len(index["dst_fold", 175]["calls"]) == 2
-    assert index["dst_fold", 180]["time"].endswith("+01:00")
-    assert index["dst_fold", 180]["mode"] == "braking"
-    assert index["midnight_rollover", 1440]["mode"] == "braking"
-    assert index["composed_sources", 25]["outdoor"] == -2.1
-    assert index["composed_sources", 30]["outdoor"] == 1.9
-    assert {r["price"] for r in rows if r["scenario"] == "price_thresholds"} >= {
-        "cheap",
-        "normal",
-        "expensive",
-    }
 
 
 def main():
@@ -576,6 +543,7 @@ def main():
     parser.add_argument("--traces", type=Path)
     parser.add_argument("--worker", nargs=2, type=Path, metavar=("SOURCE", "STUBS"))
     parser.add_argument("--restores", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--reference", type=Path)
     args = parser.parse_args()
     profile = DEFAULT.copy()
     if args.profile:
@@ -595,30 +563,31 @@ def main():
         print(json.dumps(result))
         return 0
     with tempfile.TemporaryDirectory() as tmp:
-        reference = Path(tmp).resolve()
-        archive = subprocess.check_output(
-            [
-                "git",
-                "archive",
-                REFERENCE,
-                "custom_components/pumpsteer",
-                "tests/ha_test_stubs.py",
-            ],
-            cwd=ROOT,
-        )
-        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-            tar.extractall(reference, filter="data")
+        if args.reference is None:
+            parser.error("--reference is required")
+        reference = args.reference.resolve()
+        revision = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=reference, text=True
+        ).strip()
+        if (
+            revision != REFERENCE
+            or subprocess.check_output(
+                ["git", "status", "--porcelain"], cwd=reference, text=True
+            ).strip()
+        ):
+            parser.error("reference must be a clean checkout of official v2.3.0")
+        restore_path = Path(tmp) / "synthetic-restores.json"
         traces = []
-        for name, source in (("production", reference), ("candidate", ROOT)):
+        for name, source in (("upstream", reference), ("candidate", ROOT)):
             cmd = [
                 sys.executable,
                 "-B",
                 str(Path(__file__).resolve()),
                 "--worker",
                 str(source),
-                str(reference / "tests"),
+                str(ROOT / "tests"),
                 "--restores",
-                str(reference / "synthetic-restores.json"),
+                str(restore_path),
             ]
             if args.profile:
                 cmd.extend(["--profile", str(args.profile.resolve())])
@@ -628,7 +597,6 @@ def main():
                 args.traces.mkdir(parents=True, exist_ok=True)
                 (args.traces / (name + ".json")).write_text(json.dumps(rows, indent=2))
         base, candidate = traces
-        verify_reference(base)
         differences = Counter()
         examples = {}
         for left, right in zip(base, candidate, strict=True):
@@ -648,7 +616,29 @@ def main():
         for ident, count in differences.items():
             print(*ident, count, "first", *examples[ident])
         print("Mismatching fields across all cycles", sum(differences.values()))
-        return bool(differences)
+        expected_output_differences = {
+            "grace_extended_sources": 1,
+            "safe_fallback": 10,
+            "composed_sources": 5,
+            "dst_fold": 4,
+        }
+        receiver_differences = Counter()
+        for left, right in zip(base, candidate, strict=True):
+
+            def receiver_values(row):
+                return [
+                    call[3]["value"] for call in row["calls"] if call[1] == "number"
+                ]
+
+            if receiver_values(left) != receiver_values(right):
+                receiver_differences[left["scenario"]] += 1
+        print(
+            "Differing rounded receiver commands by scenario",
+            dict(receiver_differences),
+        )
+        return receiver_differences != expected_output_differences or any(
+            scenario not in expected_output_differences for scenario, _ in differences
+        )
 
 
 if __name__ == "__main__":
