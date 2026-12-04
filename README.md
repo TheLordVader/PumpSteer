@@ -16,7 +16,7 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork prerelease review
 
-The beta.12 review shows the weighted indoor temperature and sensor dropouts. [Review guide](docs/review/3.0.0-beta.12/README.md)
+The beta.13 review documents the indoor temperature entity's configured and effective weight attributes for Home Assistant templates. [Review guide](docs/review/3.0.0-beta.13/README.md)
 
 ### 🚀 Getting Started
 

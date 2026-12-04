@@ -175,6 +175,7 @@ class PumpSteerSensor(RestoreEntity):
         self._advice_since = None
         # Only live, qualified inputs; never populated from restored attributes.
         self._input_temperatures: Dict[str, Optional[float]] = {}
+        self._input_temperature_attributes: Dict[str, Optional[Dict[str, Any]]] = {}
         self._input_temperature_signal = (
             f"{DOMAIN}_{config_entry.entry_id}_input_temperatures"
         )
@@ -541,7 +542,7 @@ class PumpSteerSensor(RestoreEntity):
         if pending:
             await asyncio.gather(*(task for _, task in pending), return_exceptions=True)
         self._experience = PreheatExperience()
-        self._input_temperatures = {}
+        self._clear_input_temperatures()
         async_dispatcher_send(self.hass, self._input_temperature_signal)
         if self._remove_start_listener is not None:
             self._remove_start_listener()
@@ -1217,8 +1218,12 @@ class PumpSteerSensor(RestoreEntity):
             {"indoor_temp_entity": cycle.indoor, "real_outdoor_entity": cycle.outdoor},
         )
 
-    async def _temperature_interrupted(self, cfg) -> None:
+    def _clear_input_temperatures(self) -> None:
         self._input_temperatures = {}
+        self._input_temperature_attributes = {}
+
+    async def _temperature_interrupted(self, cfg) -> None:
+        self._clear_input_temperatures()
         self._experience.start = None
         self._recovery.interrupt()
         # Options invalidation is retried; it must not reset PI/ramp history.
@@ -1358,7 +1363,7 @@ class PumpSteerSensor(RestoreEntity):
             while True:
                 self._adaptive_inputs = None
                 self._options_update_pending = False
-                self._input_temperatures = {}
+                self._clear_input_temperatures()
                 try:
                     if self._temperature_unloaded or not getattr(
                         self.hass, "is_running", True
@@ -1379,7 +1384,7 @@ class PumpSteerSensor(RestoreEntity):
                     ):
                         self._experience.start = None
                 except Exception as err:
-                    self._input_temperatures = {}
+                    self._clear_input_temperatures()
                     self._thermal_model.cancel_validation_session()
                     self._thermal_learning_active = False
                     self._thermal_learning_reason = "update_error"
@@ -1405,7 +1410,7 @@ class PumpSteerSensor(RestoreEntity):
         except asyncio.CancelledError:
             self._recovery.interrupt()
             self._experience.start = None
-            self._input_temperatures = {}
+            self._clear_input_temperatures()
             raise
         finally:
             if self._attributes.get("status") != "ok":
@@ -1785,6 +1790,9 @@ class PumpSteerSensor(RestoreEntity):
         self._input_temperatures = {
             "indoor_temperature": indoor,
             "outdoor_temperature": outdoor,
+        }
+        self._input_temperature_attributes = {
+            "indoor_temperature": inputs.indoor_attributes,
         }
         target = self._helper_value_with_fallback(
             helper_key="target_temperature",
@@ -3035,6 +3043,7 @@ class PumpSteerInputTemperatureSensor(SensorEntity):
     _attr_device_class = "temperature"
     _attr_state_class = "measurement"
     _attr_native_value = None
+    _attr_extra_state_attributes: Optional[Dict[str, Any]] = None
 
     def __init__(self, controller: PumpSteerSensor, key: str) -> None:
         self._controller = controller
@@ -3046,6 +3055,10 @@ class PumpSteerInputTemperatureSensor(SensorEntity):
     @property
     def available(self) -> bool:
         return self._attr_native_value is not None
+
+    @property
+    def extra_state_attributes(self) -> Optional[Dict[str, Any]]:
+        return self._attr_extra_state_attributes
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -3062,8 +3075,13 @@ class PumpSteerInputTemperatureSensor(SensorEntity):
     @callback
     def _async_update_from_controller(self) -> None:
         value = self._controller._input_temperatures.get(self._key)
-        if value != self._attr_native_value:
+        attrs = self._controller._input_temperature_attributes.get(self._key)
+        if (
+            value != self._attr_native_value
+            or attrs != self._attr_extra_state_attributes
+        ):
             self._attr_native_value = value
+            self._attr_extra_state_attributes = attrs
             self.async_write_ha_state()
 
 

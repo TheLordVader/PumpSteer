@@ -54,6 +54,7 @@ class TemperatureInputs:
     backup_good: bool
     indoor_contributors: tuple[str, ...] = ()
     indoor_report_time: float | None = None
+    indoor_configured_weights: tuple[tuple[str, float], ...] = ()
 
     @property
     def sources(self):
@@ -76,6 +77,47 @@ class TemperatureInputs:
             else "reduced",
             "outdoor_active": self.outdoor_entity,
             "physical_measurement_time": "unknown",
+        }
+
+    @property
+    def indoor_attributes(self) -> dict[str, object]:
+        active_weights = (
+            {entity: float(weight) for entity, weight, _ in self.rows}
+            if self.indoor is not None
+            else {}
+        )
+        total = sum(active_weights.values())
+        use_total = total > 0 and isfinite(total)
+        configured_sensors = [entity for entity, _ in self.indoor_configured_weights]
+        active_sensors = [
+            entity for entity in configured_sensors if entity in active_weights
+        ]
+        configured_weights = {
+            entity: weight for entity, weight in self.indoor_configured_weights
+        }
+        effective_weights = {
+            entity: (
+                round(active_weights[entity] / total, 4)
+                if use_total and entity in active_weights
+                else 0.0
+            )
+            for entity, _ in self.indoor_configured_weights
+        }
+        sensors = [
+            {
+                "entity_id": entity,
+                "configured_weight": weight,
+                "effective_weight": effective_weights[entity],
+                "active": entity in active_weights,
+            }
+            for entity, weight in self.indoor_configured_weights
+        ]
+        return {
+            "configured_sensors": configured_sensors,
+            "active_sensors": active_sensors,
+            "configured_weights": configured_weights,
+            "effective_weights": effective_weights,
+            "sensors": sensors,
         }
 
 
@@ -103,6 +145,7 @@ def _indoor_report_time(hass, entity, contributors, cutoff):
 def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
     rows = []
     configured = 0
+    configured_weights = []
     seen = set()
     multiple = any(cfg.get(key) for key in INDOOR_KEYS[1:])
     for index, key in enumerate(INDOOR_KEYS, 1):
@@ -115,6 +158,9 @@ def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
         seen.add(entity)
         weight = (
             safe_float(cfg.get(f"indoor_temp_weight_{index}", 1)) if multiple else 1
+        )
+        configured_weights.append(
+            (entity, float(weight) if weight is not None and weight > 0 else 0.0)
         )
         temp = get_temperature(hass, entity, indoor_cutoff)
         if temp is not None and weight is not None and weight > 0:
@@ -179,4 +225,5 @@ def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
         backup_good,
         tuple(indoor_contributors),
         indoor_report_time,
+        tuple(configured_weights),
     )
