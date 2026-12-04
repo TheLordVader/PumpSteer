@@ -201,3 +201,14 @@ def test_duplicate_hacs_json_in_integration_is_rejected(tmp_path):
     (integration / "hacs.json").write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="only exist in the repository root"):
         validate_hacs_json(hacs, integration)
+
+
+def test_semantic_patch_beta_sorts_newer_than_3_0_0_betas(tmp_path):
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(
+        "## [Unreleased]\n\n"
+        "## [3.0.1-beta.1] - Semantic patch beta\n\n"
+        "## [3.0.0-beta.13] - Previous beta\n",
+        encoding="utf-8",
+    )
+    validate_changelog(changelog, "3.0.1-beta.1")

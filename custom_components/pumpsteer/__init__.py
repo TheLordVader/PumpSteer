@@ -10,6 +10,7 @@ from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN
 from .notify import async_setup_notifications
+from .ohmigo import clear_output_state
 from .relay_guard import configured_relay_entity, create_relay_guard
 
 _LOGGER = logging.getLogger(__name__)
@@ -103,6 +104,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return False
 
     await _async_sync_panel(hass, exclude_entry_id=entry.entry_id)
+    clear_output_state(entry.entry_id)
 
     runtime = hass.data.get(DOMAIN, {}).pop(entry.entry_id, {})
     if isinstance(runtime, dict):

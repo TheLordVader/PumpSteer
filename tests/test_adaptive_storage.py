@@ -111,3 +111,66 @@ def test_broken_observation_leaves_next_base_cycle_available(pair, monkeypatch):
     sensor._config_entry.options["adaptive_control_enabled"] = False
     base, actual = tick()
     assert actual == base and sensor._brake_ramp == base_sensor._brake_ramp
+
+
+def test_experience_round_trip_is_bounded_and_deferred(pair, monkeypatch):
+    from custom_components.pumpsteer.preheat_experience import Hour
+
+    _, sensor, _, clock, _, tick = pair
+    tick()
+    tick()
+    hour = Hour(
+        clock[0].timestamp() - 60,
+        (0.2, -3.3, None),
+        0.15,
+        0.05,
+        None,
+    )
+    sensor._experience.hours.append(hour)
+    tick()
+    monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
+    data = sensor.extra_restore_state_data.as_dict()
+    assert len(data["adaptive_experience_json"]) <= 4096
+    sensor._experience.hours.clear()
+    boot(sensor, monkeypatch, data)
+    assert not sensor._experience.hours
+    tick()
+    tick()
+    assert len(sensor._experience.hours) == 1
+    restored = sensor._experience.hours[0]
+    assert restored.inputs == (0.2, -3.3, None)
+    assert restored.change == pytest.approx(0.15)
+    assert restored.room_error == pytest.approx(0.05)
+
+
+@pytest.mark.parametrize("stored", ["malformed", "{}", '{"version": 1, "hours": [1]}'])
+def test_bad_experience_restore_preserves_base(pair, monkeypatch, stored):
+    base_sensor, sensor, _, _, _, tick = pair
+    boot(base_sensor, monkeypatch, {"brake_ramp": 0.4})
+    boot(sensor, monkeypatch, {"brake_ramp": 0.4, "adaptive_experience_json": stored})
+    tick()
+    base, actual = tick()
+    assert "number" in actual
+    if stored == "malformed":
+        assert actual == base
+    assert sensor.extra_state_attributes["status"] == "ok"
+    assert not sensor._experience.hours
+    assert sensor._pending_experience is None
+
+
+def test_broken_experience_save_cannot_break_base(pair, monkeypatch):
+    from custom_components.pumpsteer.preheat_experience import Hour
+
+    _, sensor, _, clock, _, tick = pair
+    tick()
+    tick()
+    sensor._experience.hours.append(
+        Hour(clock[0].timestamp(), (0.2, -3.3, None), 0.1, None, None)
+    )
+    fail = Mock(side_effect=OSError("injected experience dump failure"))
+    monkeypatch.setattr(sensor._experience, "dump", fail)
+    monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
+    _, actual = tick()
+    assert "number" in actual and sensor.extra_state_attributes["status"] == "ok"
+    saved = sensor.extra_restore_state_data.as_dict()
+    assert "adaptive_experience_json" not in saved

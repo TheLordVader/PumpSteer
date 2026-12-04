@@ -16,7 +16,7 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork prerelease review
 
-The beta.13 review documents the indoor temperature entity's configured and effective weight attributes for Home Assistant templates. [Review guide](docs/review/3.0.0-beta.13/README.md)
+The 3.0.1-beta.1 review documents robust adaptive memory persistence, disturbance gating, and confirmed-action savings accounting. [Review guide](docs/review/3.0.1-beta.1/README.md)
 
 ### 🚀 Getting Started
 

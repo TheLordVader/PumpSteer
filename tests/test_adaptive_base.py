@@ -778,3 +778,77 @@ def test_display_names_preserve_adaptive_memory_and_decisions(pair):
         )
         assert renamed._recovery.history == reference._recovery.history
         assert renamed._experience.hours == reference._experience.hours
+
+
+def test_transient_disturbances_preserve_learned_history_without_polluting(pair):
+    from custom_components.pumpsteer.preheat_experience import Hour
+
+    _, sensor, states, clock, _, tick = pair
+    sensor._config_entry.options.update(
+        indoor_temp_entity_2="sensor.second",
+        outdoor_temp_entity_2="sensor.backup",
+        indoor_temp_weight_1=3,
+        indoor_temp_weight_2=1,
+    )
+    states["sensor.second"] = SimpleNamespace(
+        state="21.0", attributes={}, last_reported=clock[0]
+    )
+    states["sensor.backup"] = SimpleNamespace(
+        state="-3.3", attributes={}, last_reported=clock[0]
+    )
+    tick()
+    tick()
+    rec_item = (clock[0].timestamp(), 0.4)
+    exp_item = Hour(clock[0].timestamp() - 60, (0.2, -3.3, None), 0.12, 0.03, None)
+    sensor._recovery.history.append(rec_item)
+    sensor._experience.hours.append(exp_item)
+
+    # Indoor dropout and backup outdoor switch must interrupt ongoing observation
+    # without erasing existing 7-day history.
+    states["sensor.second"].state = "unavailable"
+    states["sensor.outdoor"].state = "unavailable"
+    for _ in range(3):
+        tick()
+    assert list(sensor._recovery.history) == [rec_item]
+    assert list(sensor._experience.hours) == [exp_item]
+    assert sensor._recovery.braking_since is None
+    assert sensor._experience.start is None
+
+
+def test_irrelevant_options_preserve_memory_while_regime_edits_reset(pair):
+    from custom_components.pumpsteer.preheat_experience import Hour
+
+    _, sensor, _, clock, _, tick = pair
+    tick()
+    tick()
+    rec_item = (clock[0].timestamp(), 0.4)
+    exp_item = Hour(clock[0].timestamp() - 60, (0.2, -3.3, None), 0.12, 0.03, None)
+    sensor._recovery.history.append(rec_item)
+    sensor._experience.hours.append(exp_item)
+
+    # Irrelevant control options keep both memories intact.
+    sensor._config_entry.options.update(
+        ohmigo_interval_minutes=10,
+        temperature_report_max_age_minutes=120,
+        weather_entity="weather.other",
+        electricity_price_entity="sensor.price_other",
+    )
+    asyncio.run(sensor.async_options_update_listener(sensor.hass, sensor._config_entry))
+    assert list(sensor._recovery.history) == [rec_item]
+    assert list(sensor._experience.hours) == [exp_item]
+
+    # Changing water telemetry resets PreheatExperience only, keeping Recovery.
+    sensor._config_entry.options["heatpump_observations"] = {
+        "supply": "sensor.supply_new",
+        "return": "sensor.return_new",
+    }
+    asyncio.run(sensor.async_options_update_listener(sensor.hass, sensor._config_entry))
+    assert list(sensor._recovery.history) == [rec_item]
+    assert not sensor._experience.hours
+
+    # Conservative regime edits (target, aggressiveness, inertia) reset both.
+    sensor._experience.hours.append(exp_item)
+    sensor._config_entry.options["target_temperature"] = 19.5
+    asyncio.run(sensor.async_options_update_listener(sensor.hass, sensor._config_entry))
+    assert not sensor._recovery.history
+    assert not sensor._experience.hours

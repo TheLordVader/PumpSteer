@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from test_safe_mode_output import setup_sensor  # noqa: F401
 
 from custom_components.pumpsteer.savings import (
     MAX_SAMPLE_SECONDS,
@@ -95,3 +96,110 @@ def test_clock_going_backwards_adds_nothing():
 )
 def test_price_scale(unit, factor):
     assert price_scale_to_currency(unit) == factor
+
+
+def test_unconfirmed_action_credits_nothing_and_does_not_catch_up():
+    est = SavingsEstimator()
+    est.update(sample(T0, 5.0, 2.0))
+    t1 = T0 + timedelta(minutes=5)
+    assert (
+        est.update(
+            SavingsSample(
+                now=t1,
+                offset_c=5.0,
+                price=2.0,
+                reference_price=1.0,
+                kwh_per_c_hour=0.1,
+                action_confirmed=False,
+                accounting_basis="unconfirmed_output",
+            )
+        )
+        == 0.0
+    )
+    assert est.total == 0.0
+    assert est.reduced_kwh == 0.0
+    assert est.last_t == t1
+    assert est.last_action_confirmed is False
+    assert est.last_accounting_basis == "unconfirmed_output"
+    assert est.unconfirmed_seconds == 300.0
+    # Next confirmed sample only integrates its own 5-minute interval.
+    t2 = t1 + timedelta(minutes=5)
+    est.update(sample(t2, 5.0, 2.0))
+    assert est.reduced_kwh == pytest.approx(0.1 * 5.0 * 5 / 60)
+
+
+def test_controller_credits_savings_only_after_confirmed_output(request, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import custom_components.pumpsteer as integration_init
+    from custom_components.pumpsteer import ohmigo
+    from custom_components.pumpsteer.savings_sensor import PumpSteerSavingsSensor
+
+    sensor, states, clock = request.getfixturevalue("setup_sensor")
+    entry = sensor._config_entry
+    entry.options.update(
+        ohmigo_entity="number.ohmigo",
+        ohmigo_interval_minutes=1,
+        savings_kwh_per_c_hour=0.1,
+    )
+    entry.options.pop("modbus_service", None)
+    states["number.ohmigo"] = SimpleNamespace(state="0", attributes={})
+    states["sensor.price"] = SimpleNamespace(
+        state="5.0",
+        attributes={
+            "raw_today": [{"value": 5.0 if i == 12 else 1.0} for i in range(24)]
+        },
+    )
+
+    savings = PumpSteerSavingsSensor(
+        sensor.hass, entry.entry_id, sensor._attr_device_info
+    )
+    savings.hass = sensor.hass
+    savings.async_write_ha_state = lambda: None
+    monkeypatch.setattr(savings, "async_get_last_state", AsyncMock(return_value=None))
+    asyncio.run(savings.async_added_to_hass())
+
+    # Cycle 1 sets initial clock; Cycle 2 succeeds and confirms Ohmigo output.
+    asyncio.run(sensor.async_update())
+    clock[0] += timedelta(minutes=5)
+    for name in ("sensor.indoor", "sensor.outdoor"):
+        states[name].last_reported = clock[0]
+        states[name].last_changed = clock[0]
+    asyncio.run(sensor.async_update())
+    confirmed_total = savings.native_value
+    assert confirmed_total > 0.0
+    assert savings.extra_state_attributes["estimate_only"] is True
+    assert savings.extra_state_attributes["verified_economic_benefit"] is False
+    assert savings.extra_state_attributes["action_confirmed"] is True
+    assert (
+        savings.extra_state_attributes["accounting_basis"]
+        == "confirmed_output_estimate"
+    )
+
+    # Failed Ohmigo dispatch must not credit additional savings.
+    clock[0] += timedelta(minutes=5)
+    for name in ("sensor.indoor", "sensor.outdoor"):
+        states[name].last_reported = clock[0]
+        states[name].last_changed = clock[0]
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            sensor.hass.services,
+            "async_call",
+            AsyncMock(side_effect=RuntimeError("ohmigo down")),
+        )
+        asyncio.run(sensor.async_update())
+    assert savings.native_value == confirmed_total
+    assert savings.extra_state_attributes["action_confirmed"] is False
+    assert savings.extra_state_attributes["accounting_basis"] == "unconfirmed_output"
+    assert savings.extra_state_attributes["unconfirmed_minutes"] == 5.0
+
+    # Unload clears per-entry GOS push state.
+    ohmigo._modbus_last_push_by_entry[entry.entry_id] = clock[0]
+    sensor.hass.config_entries = SimpleNamespace(
+        async_unload_platforms=AsyncMock(return_value=True),
+        async_entries=lambda _d: [],
+    )
+    sensor.hass.data = {"pumpsteer": {entry.entry_id: {}}}
+    asyncio.run(integration_init.async_unload_entry(sensor.hass, entry))
+    assert entry.entry_id not in ohmigo._modbus_last_push_by_entry

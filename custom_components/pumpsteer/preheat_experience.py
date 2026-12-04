@@ -2,6 +2,7 @@
 
 from collections import deque
 from dataclasses import dataclass
+import math
 from statistics import median
 
 HOUR_SECONDS = 3600
@@ -160,3 +161,78 @@ class PreheatExperience:
             return 1.0, rise, source
         credit = min(margin, rise)
         return max(0.5, 1 - credit / (headroom - margin)), rise, source
+
+    def dump(self):
+        return {
+            "version": 1,
+            "context": self.context,
+            "hours": [
+                [
+                    round(h.ended, 3),
+                    [
+                        round(h.inputs[0], 4),
+                        round(h.inputs[1], 4),
+                        round(h.inputs[2], 4) if h.inputs[2] is not None else None,
+                    ],
+                    round(h.change, 4),
+                    round(h.room_error, 4) if h.room_error is not None else None,
+                    round(h.water_error, 4) if h.water_error is not None else None,
+                ]
+                for h in self.hours
+            ],
+        }
+
+    def restore(self, data, now):
+        if (
+            not isinstance(data, dict)
+            or data.get("version") != 1
+            or not isinstance(data.get("context"), str)
+        ):
+            return
+        items = data.get("hours")
+        if not isinstance(items, list) or len(items) > 48:
+            return
+
+        def num(value):
+            return type(value) in (int, float) and math.isfinite(value)
+
+        accepted = []
+        last_ended = None
+        for item in items:
+            if not isinstance(item, (list, tuple)) or len(item) != 5:
+                return
+            ended, inputs, change, room_error, water_error = item
+            if (
+                not num(ended)
+                or not 0 <= ended <= now
+                or (last_ended is not None and ended <= last_ended)
+                or not isinstance(inputs, (list, tuple))
+                or len(inputs) != 3
+                or not num(inputs[0])
+                or not num(inputs[1])
+                or (inputs[2] is not None and not num(inputs[2]))
+                or not num(change)
+                or (room_error is not None and (not num(room_error) or room_error < 0))
+                or (
+                    water_error is not None
+                    and (not num(water_error) or water_error < 0)
+                )
+            ):
+                return
+            last_ended = ended
+            if now - ended <= 7 * 86400:
+                accepted.append(
+                    Hour(
+                        float(ended),
+                        (
+                            float(inputs[0]),
+                            float(inputs[1]),
+                            float(inputs[2]) if inputs[2] is not None else None,
+                        ),
+                        float(change),
+                        float(room_error) if room_error is not None else None,
+                        float(water_error) if water_error is not None else None,
+                    )
+                )
+        self.context = data["context"]
+        self.hours.extend(accepted)
