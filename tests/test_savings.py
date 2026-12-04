@@ -133,7 +133,7 @@ def test_controller_credits_savings_only_after_confirmed_output(request, monkeyp
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     import custom_components.pumpsteer as integration_init
-    from custom_components.pumpsteer.ohmigo import _modbus_last_push_by_entry
+    from custom_components.pumpsteer import ohmigo
     from custom_components.pumpsteer.savings_sensor import PumpSteerSavingsSensor
 
     sensor, states, clock = request.getfixturevalue("setup_sensor")
@@ -195,11 +195,11 @@ def test_controller_credits_savings_only_after_confirmed_output(request, monkeyp
     assert savings.extra_state_attributes["unconfirmed_minutes"] == 5.0
 
     # Unload clears per-entry GOS push state.
-    _modbus_last_push_by_entry[entry.entry_id] = clock[0]
+    ohmigo._modbus_last_push_by_entry[entry.entry_id] = clock[0]
     sensor.hass.config_entries = SimpleNamespace(
         async_unload_platforms=AsyncMock(return_value=True),
         async_entries=lambda _d: [],
     )
     sensor.hass.data = {"pumpsteer": {entry.entry_id: {}}}
     asyncio.run(integration_init.async_unload_entry(sensor.hass, entry))
-    assert entry.entry_id not in _modbus_last_push_by_entry
+    assert entry.entry_id not in ohmigo._modbus_last_push_by_entry
