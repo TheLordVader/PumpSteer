@@ -128,9 +128,7 @@ def test_unconfirmed_action_credits_nothing_and_does_not_catch_up():
     assert est.reduced_kwh == pytest.approx(0.1 * 5.0 * 5 / 60)
 
 
-def test_controller_credits_savings_only_after_confirmed_output(
-    setup_sensor, monkeypatch
-):
+def test_controller_credits_savings_only_after_confirmed_output(request, monkeypatch):
     import asyncio
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -138,7 +136,7 @@ def test_controller_credits_savings_only_after_confirmed_output(
     from custom_components.pumpsteer.ohmigo import _modbus_last_push_by_entry
     from custom_components.pumpsteer.savings_sensor import PumpSteerSavingsSensor
 
-    sensor, states, clock = setup_sensor
+    sensor, states, clock = request.getfixturevalue("setup_sensor")
     entry = sensor._config_entry
     entry.options.update(
         ohmigo_entity="number.ohmigo",

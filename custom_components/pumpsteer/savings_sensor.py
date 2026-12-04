@@ -60,9 +60,7 @@ class PumpSteerSavingsSensor(SensorEntity, RestoreEntity):
             "verified_economic_benefit": False,
             "action_confirmed": self._estimator.last_action_confirmed,
             "accounting_basis": self._estimator.last_accounting_basis,
-            "unconfirmed_minutes": round(
-                self._estimator.unconfirmed_seconds / 60.0, 1
-            ),
+            "unconfirmed_minutes": round(self._estimator.unconfirmed_seconds / 60.0, 1),
             "beta": True,
         }
 
