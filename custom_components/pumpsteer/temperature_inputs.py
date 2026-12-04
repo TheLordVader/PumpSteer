@@ -68,7 +68,7 @@ class TemperatureInputs:
 
     @property
     def coverage(self):
-        return {
+        coverage = {
             "indoor_active": [row[0] for row in self.rows],
             "indoor_configured": self.configured,
             "indoor_coverage": "complete"
@@ -77,6 +77,11 @@ class TemperatureInputs:
             "outdoor_active": self.outdoor_entity,
             "physical_measurement_time": "unknown",
         }
+        if self.configured > 1:
+            coverage["indoor_readings"] = {
+                entity: temp for entity, _, temp in self.rows
+            }
+        return coverage
 
 
 def _indoor_report_time(hass, entity, contributors, cutoff):

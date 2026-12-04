@@ -363,3 +363,28 @@ test("a missing forecast or empty comparison cannot announce an all-clear or imp
   const snapshot = {price_offset_c: 2.1, outdoor_temperature: -4.2, fake_outdoor_temperature: -2.3};
   assert.match(p._explain("braking", snapshot), /Prisbromsen lägger till 2,1 °C/);
 });
+
+test("weighted overview uses only readings from the control cycle", () => {
+  const {p, states, ids} = panel();
+  const ctrl = states[ids.control];
+  const a = ctrl.attributes;
+  const cfg = {indoor: [
+    {entity_id: "sensor.room", name: "Living room", weight: 3},
+    {entity_id: "sensor.hall", name: "Hall", weight: 1},
+  ]};
+  states["sensor.hall"] = {state: "99", attributes: {}};
+  assert.doesNotMatch(p._hero(ctrl, a, "normal", {indoor: cfg.indoor.slice(0, 1)}), /Weighted indoor|indoor-readings/);
+  a.temperature_sources = {indoor_configured: 2, indoor_readings: {"sensor.room": 21, "sensor.hall": 19}};
+  let html = p._hero(ctrl, a, "normal", cfg);
+  assert.match(html, /Weighted indoor temperature/);
+  assert.match(html, /20\.5<span>°C/);
+  assert.match(html, /Hall<\/span><b>19\.0°<\/b>\s+<small>Weight 1/);
+  a.indoor_temperature = 21;
+  delete a.temperature_sources.indoor_readings["sensor.hall"];
+  html = p._hero(ctrl, a, "normal", cfg);
+  assert.match(html, /21\.0<span>°C/);
+  assert.match(html, /Hall<\/span><b>–<\/b>\s+<small>Weight 1 · Not in use/);
+  a.indoor_temperature = null;
+  a.temperature_sources.indoor_readings = {};
+  assert.match(p._hero(ctrl, a, "safe_mode", cfg), /class="temperature">–/);
+});

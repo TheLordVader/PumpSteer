@@ -15,6 +15,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.0.0-beta.12] — Weighted indoor temperature in the sidebar
+
+- The overview labels the weighted indoor temperature and lists each sensor with the reading used by the controller and its configured weight.
+
 ## [3.0.0-beta.11] — Preserve upstream brake defaults
 
 - Direct upgrades from official v2.3.0 retain the 15 °C brake default. Entries identifiable as older fork betas retain 10 °C. Explicit overrides and already migrated values are retained.

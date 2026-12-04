@@ -24,6 +24,7 @@ const TEXT = {
     signal: "Signal till pumpen", outdoor: "Utomhus", sensors: "Temperaturkällor", sourceIntro: "Värdena kommer från Home Assistant. Urvalet gäller det senaste styrbeslutet.", model: "Inlärning",
     zone: "Zon", monitored: "Endast övervakning",
     primary: "Ordinarie", backup: "Reserv", used: "Används", standby: "Används inte", unconfirmed: "Urval okänt",
+    weightedIndoor: "Viktad inomhustemperatur",
     usedIndoor: "innegivare används", noSources: "Uppgifter om valda källor saknas.", weight: "Vikt", weightHelp: "Rumstemperaturen är ett viktat medelvärde av de innegivare som används. Om en givare faller bort fördelas vikten mellan de övriga.", piDrift: "Typisk temperaturändring under observerade PI-timmar",
     pumpInputs: "Signaler från värmepumpen", thermalModel: "Husets avsvalning", confidence: "Modellens tillförlitlighet",
     sessions: "Verifierade perioder", piHours: "Observerade timmar med vanlig PI-styrning", recoveries: "Avslutade återhämtningar",
@@ -149,6 +150,7 @@ const TEXT = {
     signal: "Signal to heat pump", outdoor: "Outdoor", sensors: "Temperature sources", sourceIntro: "Values come from Home Assistant. Source selection reflects the last control decision.", model: "Learning",
     zone: "Zone", monitored: "Monitoring only",
     primary: "Primary", backup: "Backup", used: "In use", standby: "Not in use", unconfirmed: "Selection unknown",
+    weightedIndoor: "Weighted indoor temperature",
     usedIndoor: "indoor sensors in use", noSources: "No source selection details available.", weight: "Weight", weightHelp: "Indoor temperature is the weighted average of the sensors in use. If one drops out, the remaining sensors share its weight.", piDrift: "Typical room temperature change during observed PI hours",
     pumpInputs: "Heat pump signals", thermalModel: "House cooling", confidence: "Model confidence",
     sessions: "Validated periods", piHours: "Observed hours under ordinary PI control", recoveries: "Completed recoveries",
@@ -1450,8 +1452,25 @@ class PumpSteerPanel extends HTMLElement {
     return num(value) === null ? "–" : `${this._fmt(value)}°`;
   }
 
-  _hero(ctrl, a, mode) {
+  _indoorReadings(a, sensors) {
+    const readings = a.temperature_sources?.indoor_readings || {};
     const t = this._t;
+    return `<ul class="indoor-readings">${sensors.map(({entity_id, weight, name}) => {
+      const reading = Object.hasOwn(readings, entity_id) ? num(readings[entity_id]) : null;
+      const label = name || this._hass.states[entity_id]?.attributes?.friendly_name || entity_id;
+      const formattedWeight = num(weight) === null ? "–" :
+        Number(weight).toLocaleString(this._lang, {maximumSignificantDigits: 15});
+      const status = a.temperature_sources ? t.standby : t.unconfirmed;
+      return `<li><span>${esc(label)}</span><b>${this._temp(reading)}</b>
+        <small>${t.weight} ${formattedWeight}${reading === null ? ` · ${status}` : ""}</small></li>`;
+    }).join("")}</ul>`;
+  }
+
+  _hero(ctrl, a, mode, cfg) {
+    const t = this._t;
+    const sensors = cfg?.indoor || [];
+    const weighted = sensors.length > 1 || a.temperature_sources?.indoor_configured > 1;
+    const heading = weighted ? t.weightedIndoor : t.comfort;
     const indoor = num(a.indoor_temperature);
     const target = num(a.target_temperature);
     const difference = indoor === null || target === null ? null : Math.round((indoor - target) * 10) / 10;
@@ -1462,13 +1481,14 @@ class PumpSteerPanel extends HTMLElement {
     const hue = MODE_COLOR[mode] || "var(--secondary-text-color)";
     const when = new Date(a.last_updated || NaN);
     const stamp = Number.isFinite(when.getTime()) ? `<time class="updated" datetime="${esc(when.toISOString())}" title="${t.recentDecision} · ${esc(when.toLocaleString(this._lang))}">${t.updated} ${when.toDateString() === new Date().toDateString() ? this._time(when) : esc(when.toLocaleDateString(this._lang))}</time>` : "";
-    return `<section class="card hero${warning ? " warning" : ""}" aria-label="${t.comfort}">
-      <h2>${this._icon("home-thermometer-outline")}${t.comfort}</h2>
+    return `<section class="card hero${warning ? " warning" : ""}" aria-label="${heading}">
+      <h2>${this._icon("home-thermometer-outline")}${heading}</h2>
       <div class="reading">
         <div class="temperature">${indoor === null ? "–" : this._fmt(indoor)}${indoor === null ? "" : `<span>°C</span>`}</div>
         <div class="target-reading"><small>${t.activeTarget}</small><strong>${this._temp(target)}</strong></div>
       </div>
       ${comparison ? `<div class="difference">${comparison}</div>` : ""}
+      ${weighted && sensors.length > 1 ? this._indoorReadings(a, sensors) : ""}
       <div class="decision">
         <div class="decision-line"><h3>${t.decision}</h3><span class="mode" style="--mode-color:${hue}"><i></i>${modeLabel}</span>${stamp}</div>
         <p>${this._explain(mode, a)}${this._adaptiveExplanation(a)}</p>
@@ -1613,7 +1633,7 @@ class PumpSteerPanel extends HTMLElement {
       const a = offline ? {} : attrs;
       const mode = !offline && Object.hasOwn(t.modes, reportedMode) ? reportedMode : "unknown";
       const cfg = this._entries[this._entryIndex]?.sources;
-      body = `<div class="overview-top">${this._hero(ctrl, a, mode)}${this._settings()}</div>
+      body = `<div class="overview-top">${this._hero(ctrl, a, mode, cfg)}${this._settings()}</div>
         <section class="insights">${this._sources(a, cfg)}${this._learning(a, cfg)}</section>
         ${this._plan(a)}<div class="technical">${this._technical(ctrl, a, mode)}</div>`;
     }
@@ -1695,6 +1715,10 @@ class PumpSteerPanel extends HTMLElement {
       .hero h2,.controls h2 { display:flex; align-items:center; gap:9px; }
       .hero h2 ha-icon,.controls h2 ha-icon { color:var(--ps-accent); }
       .hero { background:linear-gradient(135deg,var(--ps-soft),var(--ps-card) 65%); display:flex; flex-direction:column; align-self:stretch; }
+      .indoor-readings { list-style:none; margin:12px 0 0; padding:0; }
+      .indoor-readings li { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; padding:5px 0; border-top:1px solid var(--ps-border); font-size:14px; }
+      .indoor-readings li span { flex:1 1 8em; overflow-wrap:anywhere; }
+      .indoor-readings small { color:var(--secondary-text-color); }
       .reading { display:flex; flex-wrap:wrap; gap:12px 22px; align-items:center; margin-top:18px; }
       .temperature { font-size:clamp(56px,5.9vw,84px); line-height:1; letter-spacing:-.065em; font-weight:500; }
       .temperature span { font-size:.39em; font-weight:450; letter-spacing:-.055em; vertical-align:top; display:inline-block; margin:5px 0 0 3px; }

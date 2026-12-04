@@ -16,7 +16,7 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork prerelease review
 
-The beta.11 review describes the brake migration fix and its compatibility limits. [Review guide](docs/review/3.0.0-beta.11/README.md)
+The beta.12 review shows the weighted indoor temperature and sensor dropouts. [Review guide](docs/review/3.0.0-beta.12/README.md)
 
 ### 🚀 Getting Started
 
