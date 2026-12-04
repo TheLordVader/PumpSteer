@@ -17,7 +17,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [3.0.0-beta.12] — Weighted indoor temperature in the sidebar
 
-- The overview labels the weighted indoor temperature and lists each sensor with the reading used by the controller and its configured weight.
+- The overview labels the weighted indoor temperature and lists each sensor with its current reading, configured weight and whether the controller uses it.
 
 ## [3.0.0-beta.11] — Preserve upstream brake defaults
 

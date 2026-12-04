@@ -1453,14 +1453,16 @@ class PumpSteerPanel extends HTMLElement {
   }
 
   _indoorReadings(a, sensors) {
-    const readings = a.temperature_sources?.indoor_readings || {};
+    const active = a.temperature_sources?.indoor_active;
     const t = this._t;
     return `<ul class="indoor-readings">${sensors.map(({entity_id, weight, name}) => {
-      const reading = Object.hasOwn(readings, entity_id) ? num(readings[entity_id]) : null;
+      const used = active?.includes(entity_id);
+      const state = this._hass.states[entity_id];
+      const reading = used ? num(state?.state) : null;
       const label = name || this._hass.states[entity_id]?.attributes?.friendly_name || entity_id;
       const formattedWeight = num(weight) === null ? "–" :
         Number(weight).toLocaleString(this._lang, {maximumSignificantDigits: 15});
-      const status = a.temperature_sources ? t.standby : t.unconfirmed;
+      const status = used ? t.unavailable : active ? t.standby : t.unconfirmed;
       return `<li><span>${esc(label)}</span><b>${this._temp(reading)}</b>
         <small>${t.weight} ${formattedWeight}${reading === null ? ` · ${status}` : ""}</small></li>`;
     }).join("")}</ul>`;
@@ -1488,7 +1490,7 @@ class PumpSteerPanel extends HTMLElement {
         <div class="target-reading"><small>${t.activeTarget}</small><strong>${this._temp(target)}</strong></div>
       </div>
       ${comparison ? `<div class="difference">${comparison}</div>` : ""}
-      ${weighted && sensors.length > 1 ? this._indoorReadings(a, sensors) : ""}
+      ${weighted && sensors.length ? this._indoorReadings(a, sensors) : ""}
       <div class="decision">
         <div class="decision-line"><h3>${t.decision}</h3><span class="mode" style="--mode-color:${hue}"><i></i>${modeLabel}</span>${stamp}</div>
         <p>${this._explain(mode, a)}${this._adaptiveExplanation(a)}</p>

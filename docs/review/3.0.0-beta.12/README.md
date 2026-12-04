@@ -1,6 +1,6 @@
 # PumpSteer 3.0.0-beta.12 review
 
-The sidebar overview identifies the weighted indoor temperature when several indoor sensors are configured. Each row shows the sensor's configured weight and the reading included in the same control cycle. An excluded sensor has a dash and an explicit status. The single-sensor overview keeps the beta.11 layout.
+The sidebar overview identifies the weighted indoor temperature when several indoor sensors are configured. Each row shows the sensor's configured weight and its current Home Assistant reading when the controller includes it. Individual readings follow Home Assistant entity permissions and may update between control cycles. An excluded sensor has a dash and an explicit status. The single-sensor overview keeps the beta.11 layout.
 
 With both synthetic sensors available, 21 °C at weight 3 and 19 °C at weight 1 produce 20.5 °C.
 
