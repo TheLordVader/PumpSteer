@@ -51,6 +51,8 @@ class SavingsSample:
     price: float | None
     reference_price: float | None
     kwh_per_c_hour: float
+    action_confirmed: bool = True
+    accounting_basis: str = "confirmed_output_estimate"
 
 
 @dataclass
@@ -61,9 +63,14 @@ class SavingsEstimator:
     reduced_kwh: float = 0.0
     added_kwh: float = 0.0
     last_t: datetime | None = field(default=None)
+    last_action_confirmed: bool | None = None
+    last_accounting_basis: str = "none"
+    unconfirmed_seconds: float = 0.0
 
     def update(self, sample: SavingsSample) -> float:
         """Integrate one sample and return the value added by it."""
+        self.last_action_confirmed = sample.action_confirmed
+        self.last_accounting_basis = sample.accounting_basis
         previous = self.last_t
         self.last_t = sample.now
         if previous is None:
@@ -73,6 +80,10 @@ class SavingsEstimator:
         if dt_s <= 0:
             return 0.0
         dt_s = min(dt_s, MAX_SAMPLE_SECONDS)
+
+        if not sample.action_confirmed:
+            self.unconfirmed_seconds += dt_s
+            return 0.0
 
         values = (
             sample.offset_c,

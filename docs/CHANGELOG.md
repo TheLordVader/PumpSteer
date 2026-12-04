@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.0.1-beta.1] — Robust adaptive memory and confirmed-action savings accounting
+
+- Preserve valid `RecoveryExperience` and `PreheatExperience` history across normal restarts, transient indoor dropouts, backup outdoor switching, and irrelevant configuration edits while interrupting polluted ongoing observations.
+- Persist `PreheatExperience` (`adaptive_experience_json`) via `RestoreEntity` with strict schema validation and a 7-day rolling window, while conservatively resetting learned history on structural control/target/aggressiveness/inertia/output changes.
+- Move estimated savings sampling until after output dispatch/confirmation so failed, blocked, or interrupted cycles are not credited (`action_confirmed`, `accounting_basis`, `estimate_only`, `verified_economic_benefit`, `unconfirmed_minutes`), and clear GOS per-entry state on unload.
+
 ## [3.0.0-beta.13] — Indoor sensor weight attributes
 
 - Expose `configured_sensors`, `active_sensors`, `configured_weights`, `effective_weights`, and `sensors` as state attributes on the existing `indoor_temperature` entity for Home Assistant Jinja templates and dynamic weight bars.

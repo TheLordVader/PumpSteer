@@ -56,6 +56,13 @@ class PumpSteerSavingsSensor(SensorEntity, RestoreEntity):
             "added_kwh": round(self._estimator.added_kwh, 3),
             "kwh_per_c_hour": self._last_kwh_per_c_hour,
             "method": "shifted_kwh_x_price_minus_daily_mean",
+            "estimate_only": True,
+            "verified_economic_benefit": False,
+            "action_confirmed": self._estimator.last_action_confirmed,
+            "accounting_basis": self._estimator.last_accounting_basis,
+            "unconfirmed_minutes": round(
+                self._estimator.unconfirmed_seconds / 60.0, 1
+            ),
             "beta": True,
         }
 

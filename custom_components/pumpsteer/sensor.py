@@ -168,6 +168,8 @@ class PumpSteerSensor(RestoreEntity):
         self._recovery = RecoveryExperience()
         self._pending_recovery = None
         self._recovery_snapshot = None
+        self._pending_experience = None
+        self._experience_snapshot = None
         self._adaptive_inputs = None
         self._adaptive_transport_ok = False
         self._confirmed_output_destinations = {}
@@ -344,6 +346,7 @@ class PumpSteerSensor(RestoreEntity):
         # Immutable, size-limited JSON prepared after a completed output cycle.
         # HA may request its Base snapshot even while adaptation is disabled.
         experience = self._recovery_snapshot
+        preheat_experience = self._experience_snapshot
         last_control = self._last_control_t
         thermal = self._thermal_restore_attributes()
         zones = zone_restore_data(self._zone_diagnostics or self._zone_restore)
@@ -366,6 +369,11 @@ class PumpSteerSensor(RestoreEntity):
                     **(
                         {"adaptive_recovery_json": experience}
                         if experience is not None
+                        else {}
+                    ),
+                    **(
+                        {"adaptive_experience_json": preheat_experience}
+                        if preheat_experience is not None
                         else {}
                     ),
                     **({"extra_temperature_zones": zones} if zones else {}),
@@ -474,6 +482,10 @@ class PumpSteerSensor(RestoreEntity):
                     self._pending_recovery = snapshot
                 else:
                     self._pending_recovery = data.get("adaptive_recovery_v1")
+                exp_snapshot = data.get("adaptive_experience_json")
+                if type(exp_snapshot) is str and len(exp_snapshot) <= 4096:
+                    self._experience_snapshot = exp_snapshot
+                    self._pending_experience = exp_snapshot
 
             if "extra_temperature_zones" in data:
                 self._zone_restore = data["extra_temperature_zones"]
@@ -568,8 +580,6 @@ class PumpSteerSensor(RestoreEntity):
                 if getattr(self, "platform", None) is not None:
                     self.async_write_ha_state()
             return
-        self._pending_recovery = None
-        self._recovery_snapshot = None
         self._adaptive_transport_ok = False
         destinations = output_destinations(self._options_snapshot)
         self._confirmed_output_destinations = {
@@ -577,8 +587,25 @@ class PumpSteerSensor(RestoreEntity):
             for path, target in self._confirmed_output_destinations.items()
             if destinations.get(path) == target
         }
-        self._recovery = RecoveryExperience()
-        self._experience = PreheatExperience()
+        if self._learning_options(previous) != self._learning_options(
+            self._options_snapshot
+        ):
+            self._pending_recovery = None
+            self._recovery_snapshot = None
+            self._recovery = RecoveryExperience()
+            self._pending_experience = None
+            self._experience_snapshot = None
+            self._experience = PreheatExperience()
+        else:
+            self._recovery.interrupt()
+            if self._water_telemetry_options(previous) != self._water_telemetry_options(
+                self._options_snapshot
+            ):
+                self._pending_experience = None
+                self._experience_snapshot = None
+                self._experience = PreheatExperience()
+            else:
+                self._experience.start = None
         if self._update_in_progress:
             self._options_update_pending = True
             return
@@ -632,6 +659,85 @@ class PumpSteerSensor(RestoreEntity):
 
     def _cfg(self) -> Dict[str, Any]:
         return self._control_options(self._entry_options())
+
+    @staticmethod
+    def _learning_options(options: Dict[str, Any]) -> Dict[str, Any]:
+        keys = (
+            "indoor_temp_entity",
+            "indoor_temp_entity_2",
+            "indoor_temp_entity_3",
+            "indoor_temp_weight_1",
+            "indoor_temp_weight_2",
+            "indoor_temp_weight_3",
+            "real_outdoor_entity",
+            "ohmigo_entity",
+            "modbus_service",
+            "modbus_payload_template",
+            "target_temperature",
+            "aggressiveness",
+            "house_inertia",
+            "brake_delta_c",
+            "legacy_brake_delta_c",
+            "pid_kp",
+            "pid_ki",
+            "pid_kd",
+            "pid_integral_clamp",
+            "pid_output_clamp",
+            "adaptive_control_enabled",
+        )
+        return {key: options[key] for key in keys if key in options}
+
+    @staticmethod
+    def _water_telemetry_options(
+        options: Dict[str, Any],
+    ) -> tuple[Optional[str], Optional[str]]:
+        roles = options.get("heatpump_observations")
+        if not isinstance(roles, dict):
+            return (None, None)
+        return (roles.get("supply"), roles.get("return"))
+
+    def _learning_contexts(
+        self,
+        cfg: Dict[str, Any],
+        inertia: float,
+        target: float,
+        level: int,
+        inputs: Any,
+    ) -> tuple[str, str]:
+        recovery_payload = [
+            list(inputs.indoor_configured_weights),
+            cfg.get("real_outdoor_entity"),
+            output_destinations(cfg),
+            round(float(target), 3),
+            int(level),
+            round(float(inertia), 3),
+            round(
+                float(
+                    cfg.get(
+                        "brake_delta_c",
+                        cfg.get("legacy_brake_delta_c", BRAKE_DELTA_C),
+                    )
+                ),
+                3,
+            ),
+            [
+                float(cfg.get("pid_kp", PID_KP)),
+                float(cfg.get("pid_ki", PID_KI)),
+                float(cfg.get("pid_kd", PID_KD)),
+                float(cfg.get("pid_integral_clamp", PID_INTEGRAL_CLAMP)),
+                float(cfg.get("pid_output_clamp", PID_OUTPUT_CLAMP)),
+            ],
+        ]
+        recovery_context = hashlib.sha256(
+            json.dumps(recovery_payload, sort_keys=True).encode()
+        ).hexdigest()
+        experience_context = hashlib.sha256(
+            json.dumps(
+                [recovery_payload, list(self._water_telemetry_options(cfg))],
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()
+        return recovery_context, experience_context
 
     def _read_entity(
         self,
@@ -1662,12 +1768,9 @@ class PumpSteerSensor(RestoreEntity):
         if band <= 0:
             return base, extra, None
         shortfall = min(1.0, max(0.0, -margin / band))
-        context = hashlib.sha256(
-            json.dumps(
-                [cfg, inertia, target, level, self._temperature_cycle.source_identity],
-                sort_keys=True,
-            ).encode()
-        ).hexdigest()
+        recovery_context, experience_context = self._learning_contexts(
+            cfg, inertia, target, level, self._temperature_cycle
+        )
         if self._pending_recovery is not None:
             pending, self._pending_recovery = self._pending_recovery, None
             self._recovery_snapshot = None
@@ -1675,8 +1778,17 @@ class PumpSteerSensor(RestoreEntity):
                 json.loads(pending) if isinstance(pending, str) else pending,
                 current.timestamp(),
             )
-        self._recovery.begin(current.timestamp(), context)
-        self._experience.begin(current.timestamp(), context)
+        if self._pending_experience is not None:
+            pending_exp, self._pending_experience = self._pending_experience, None
+            self._experience_snapshot = None
+            self._experience.restore(
+                json.loads(pending_exp)
+                if isinstance(pending_exp, str)
+                else pending_exp,
+                current.timestamp(),
+            )
+        self._recovery.begin(current.timestamp(), recovery_context)
+        self._experience.begin(current.timestamp(), experience_context)
         water, aux, debt = self._adaptive_pump_inputs(cfg, current)
         learned = 1.0
         cheaper = False
@@ -1859,8 +1971,13 @@ class PumpSteerSensor(RestoreEntity):
             return
 
         adaptive = cfg.get("adaptive_control_enabled") is True
-        if not adaptive and self._experience.context is not None:
-            self._experience = PreheatExperience()
+        if not adaptive:
+            if self._experience.context is not None or self._experience.hours:
+                self._experience = PreheatExperience()
+            self._pending_experience = None
+            self._experience_snapshot = None
+            self._pending_recovery = None
+            self._recovery_snapshot = None
         current_cat = categories[current_slot] if categories else PRICE_NORMAL
 
         lookahead_slots = max(
@@ -2453,7 +2570,14 @@ class PumpSteerSensor(RestoreEntity):
             now,
         )
 
-    def _send_savings_sample(self, now: datetime, offset_c: Any) -> None:
+    def _send_savings_sample(
+        self,
+        now: datetime,
+        offset_c: Any,
+        *,
+        action_confirmed: bool = True,
+        accounting_basis: str = "confirmed_output_estimate",
+    ) -> None:
         """Feed the observational savings estimate. Never affects control."""
         try:
             scale = price_scale_to_currency(self._current_price_unit)
@@ -2471,6 +2595,8 @@ class PumpSteerSensor(RestoreEntity):
                         reference * scale if reference is not None else None
                     ),
                     kwh_per_c_hour=k if k is not None else DEFAULT_KWH_PER_C_HOUR,
+                    action_confirmed=action_confirmed,
+                    accounting_basis=accounting_basis,
                 ),
             )
         except Exception as err:
@@ -2933,15 +3059,13 @@ class PumpSteerSensor(RestoreEntity):
         }
 
         cfg = self._cfg()
-        self._send_savings_sample(now, extra.get("price_offset_c", 0.0))
         inputs = self._temperature_cycle or self._read_temperature_inputs(
             cfg, prefer_backup=False
         )
-        before = (
-            output_receipts(self._config_entry.entry_id, cfg, self._ohmigo_last_push)
-            if self._adaptive_inputs is not None
-            else {}
+        before = output_receipts(
+            self._config_entry.entry_id, cfg, self._ohmigo_last_push
         )
+        destinations = output_destinations(cfg)
         await self._push_validated_temperature(
             fake_temp,
             cfg,
@@ -2951,45 +3075,83 @@ class PumpSteerSensor(RestoreEntity):
             },
         )
 
-        if self._adaptive_inputs is not None:
-            try:
-                after = output_receipts(
-                    self._config_entry.entry_id, cfg, self._ohmigo_last_push
-                )
-                written = {
-                    path
-                    for path, stamp in after.items()
-                    if stamp is not None and stamp != before[path]
+        after = {}
+        written = set()
+        output_confirmed = False
+        try:
+            after = output_receipts(
+                self._config_entry.entry_id, cfg, self._ohmigo_last_push
+            )
+            written = {
+                path
+                for path, stamp in after.items()
+                if stamp is not None and stamp != before.get(path)
+            }
+            if not self._options_update_pending and cfg == self._cfg():
+                # A timestamp retained for Base scheduling belongs to its old
+                # receiver until an actual dispatch advances it on this route.
+                self._confirmed_output_destinations = {
+                    path: target
+                    for path, target in destinations.items()
+                    if path in written
+                    or self._confirmed_output_destinations.get(path) == target
                 }
-                destinations = output_destinations(cfg)
-                if not self._options_update_pending and cfg == self._cfg():
-                    # A timestamp retained for Base scheduling belongs to its old
-                    # receiver until an actual dispatch advances it on this route.
-                    self._confirmed_output_destinations = {
-                        path: target
-                        for path, target in destinations.items()
-                        if path in written
-                        or self._confirmed_output_destinations.get(path) == target
-                    }
-                self._adaptive_transport_ok = (
-                    self._confirmed_output_destinations == destinations
-                    and adaptive_output_ready(
-                        self.hass,
-                        self._config_entry,
-                        cfg,
-                        self._ohmigo_last_push,
-                        dt_util.now(),
-                    )
+            output_confirmed = (
+                self._confirmed_output_destinations == destinations
+                and adaptive_output_ready(
+                    self.hass,
+                    self._config_entry,
+                    cfg,
+                    self._ohmigo_last_push,
+                    dt_util.now(),
                 )
-            except Exception:
-                self._adaptive_transport_ok = False
+            )
+        except Exception:
+            output_confirmed = False
+            if self._adaptive_inputs is not None:
                 _LOGGER.debug("Unable to confirm adaptive output path", exc_info=True)
+        if self._adaptive_inputs is not None:
+            self._adaptive_transport_ok = output_confirmed
+
+        if (
+            self._attributes.get("status") != "ok"
+            or self._options_update_pending
+            or cfg != self._cfg()
+        ):
+            action_confirmed = False
+            accounting_basis = "cycle_interrupted"
+        elif not destinations:
+            action_confirmed = True
+            accounting_basis = "sensor_only_estimate"
+        elif output_confirmed:
+            action_confirmed = True
+            accounting_basis = (
+                "confirmed_output_estimate"
+                if "ohmigo" in destinations and "gos" not in destinations
+                else "dispatched_output_estimate"
+            )
+        else:
+            action_confirmed = False
+            accounting_basis = "unconfirmed_output"
+        self._send_savings_sample(
+            now,
+            extra.get("price_offset_c", 0.0),
+            action_confirmed=action_confirmed,
+            accounting_basis=accounting_basis,
+        )
+
+        nominal_sources = (
+            inputs.configured > 0
+            and len(inputs.rows) == inputs.configured
+            and inputs.outdoor_entity == cfg.get("real_outdoor_entity")
+        )
         if (
             sample is not None
             and self._adaptive_temperatures_valid(cfg)
             and self._adaptive_transport_ok
             and self._attributes.get("status") == "ok"
             and not self._options_update_pending
+            and nominal_sources
         ):
             try:
                 margin, outdoor, water, shortfall, decided_at = sample
@@ -3022,8 +3184,24 @@ class PumpSteerSensor(RestoreEntity):
                     paths=after,
                     sent=sent,
                 )
+                if self._experience.hours:
+                    exp_payload = self._experience.dump()
+                    exp_encoded = json.dumps(
+                        exp_payload, separators=(",", ":"), allow_nan=False
+                    )
+                    while len(exp_encoded) > 4096 and len(exp_payload["hours"]) > 1:
+                        exp_payload["hours"].pop(0)
+                        exp_encoded = json.dumps(
+                            exp_payload, separators=(",", ":"), allow_nan=False
+                        )
+                    self._experience_snapshot = (
+                        exp_encoded if len(exp_encoded) <= 4096 else None
+                    )
+                else:
+                    self._experience_snapshot = None
             except Exception:
                 self._recovery_snapshot = None
+                self._experience_snapshot = None
                 self._experience = PreheatExperience()
                 self._recovery = RecoveryExperience()
                 _LOGGER.debug(

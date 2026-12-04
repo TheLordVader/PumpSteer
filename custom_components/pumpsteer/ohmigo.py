@@ -26,6 +26,11 @@ _MODBUS_DEFAULT_INTERVAL_MINUTES: float = 5.0
 _modbus_last_push_by_entry: dict[str, datetime] = {}
 
 
+def clear_output_state(entry_id: str) -> None:
+    """Clear per-entry output timestamps when an integration entry unloads."""
+    _modbus_last_push_by_entry.pop(entry_id, None)
+
+
 def ohmigo_setpoint(fake_temp: float) -> float:
     """Return the half-degree value sent to the Ohmigo number service."""
     return round(fake_temp * 2) / 2
