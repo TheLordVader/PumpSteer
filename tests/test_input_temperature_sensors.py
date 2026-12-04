@@ -304,3 +304,246 @@ def test_valid_temperatures_remain_visible_when_prices_missing(
     asyncio.run(controller.async_update())
     assert [e.native_value for e in entities] == [21.0, -3.3]
     assert [e.available for e in entities] == [True, True]
+
+
+def test_single_indoor_sensor_exposes_weight_attributes(temperatures):
+    controller, _, _, entities, _ = temperatures
+    indoor_entity, outdoor_entity = entities
+    asyncio.run(controller.async_update())
+
+    assert indoor_entity.extra_state_attributes == {
+        "configured_sensors": ["sensor.indoor"],
+        "active_sensors": ["sensor.indoor"],
+        "configured_weights": {"sensor.indoor": 1.0},
+        "effective_weights": {"sensor.indoor": 1.0},
+        "sensors": [
+            {
+                "entity_id": "sensor.indoor",
+                "configured_weight": 1.0,
+                "effective_weight": 1.0,
+                "active": True,
+            }
+        ],
+    }
+    assert outdoor_entity.extra_state_attributes is None
+
+
+def test_weighted_indoor_attributes_track_dropout_and_recovery(temperatures):
+    controller, states, clock, entities, _ = temperatures
+    indoor_entity, outdoor_entity = entities
+    controller._config_entry.options.update(
+        indoor_temp_entity_2="sensor.room2",
+        indoor_temp_entity_3="sensor.room3",
+        indoor_temp_weight_1=5,
+        indoor_temp_weight_2=3,
+        indoor_temp_weight_3=2,
+    )
+    states["sensor.indoor"].state = "20"
+    states["sensor.room2"] = SimpleNamespace(state="22", attributes={})
+    states["sensor.room3"] = SimpleNamespace(state="24", attributes={})
+    _report(states, clock)
+    for name in ("sensor.room2", "sensor.room3"):
+        states[name].last_reported = clock[0]
+        states[name].last_changed = clock[0]
+
+    asyncio.run(controller.async_update())
+    assert indoor_entity.extra_state_attributes == {
+        "configured_sensors": ["sensor.indoor", "sensor.room2", "sensor.room3"],
+        "active_sensors": ["sensor.indoor", "sensor.room2", "sensor.room3"],
+        "configured_weights": {
+            "sensor.indoor": 5.0,
+            "sensor.room2": 3.0,
+            "sensor.room3": 2.0,
+        },
+        "effective_weights": {
+            "sensor.indoor": 0.5,
+            "sensor.room2": 0.3,
+            "sensor.room3": 0.2,
+        },
+        "sensors": [
+            {
+                "entity_id": "sensor.indoor",
+                "configured_weight": 5.0,
+                "effective_weight": 0.5,
+                "active": True,
+            },
+            {
+                "entity_id": "sensor.room2",
+                "configured_weight": 3.0,
+                "effective_weight": 0.3,
+                "active": True,
+            },
+            {
+                "entity_id": "sensor.room3",
+                "configured_weight": 2.0,
+                "effective_weight": 0.2,
+                "active": True,
+            },
+        ],
+    }
+    assert outdoor_entity.extra_state_attributes is None
+    # Individual sensor temperatures must not be exposed in attributes.
+    serialized = json.dumps(indoor_entity.extra_state_attributes)
+    assert '"20"' not in serialized
+    assert "22" not in serialized
+    assert "24" not in serialized
+
+    # Middle sensor drops out: configured weights remain, effective weights renormalize.
+    clock[0] += timedelta(minutes=1)
+    states["sensor.room2"].state = "unavailable"
+    asyncio.run(controller.async_update())
+    attrs = indoor_entity.extra_state_attributes
+    assert attrs["configured_sensors"] == [
+        "sensor.indoor",
+        "sensor.room2",
+        "sensor.room3",
+    ]
+    assert attrs["active_sensors"] == ["sensor.indoor", "sensor.room3"]
+    assert attrs["configured_weights"] == {
+        "sensor.indoor": 5.0,
+        "sensor.room2": 3.0,
+        "sensor.room3": 2.0,
+    }
+    assert attrs["effective_weights"] == {
+        "sensor.indoor": 0.7143,
+        "sensor.room2": 0.0,
+        "sensor.room3": 0.2857,
+    }
+    assert [row["active"] for row in attrs["sensors"]] == [True, False, True]
+    assert [row["effective_weight"] for row in attrs["sensors"]] == [
+        0.7143,
+        0.0,
+        0.2857,
+    ]
+
+    # Recovery restores original effective weights.
+    clock[0] += timedelta(minutes=1)
+    states["sensor.room2"].state = "22"
+    states["sensor.room2"].last_reported = clock[0]
+    states["sensor.room2"].last_changed = clock[0]
+    asyncio.run(controller.async_update())
+    assert indoor_entity.extra_state_attributes["effective_weights"] == {
+        "sensor.indoor": 0.5,
+        "sensor.room2": 0.3,
+        "sensor.room3": 0.2,
+    }
+    assert indoor_entity.extra_state_attributes["active_sensors"] == [
+        "sensor.indoor",
+        "sensor.room2",
+        "sensor.room3",
+    ]
+
+    # Total indoor dropout keeps configured weights and clears active/effective weights.
+    clock[0] += timedelta(minutes=1)
+    states["sensor.indoor"].state = "unavailable"
+    states["sensor.room2"].state = "unavailable"
+    states["sensor.room3"].state = "unavailable"
+    asyncio.run(controller.async_update())
+    assert indoor_entity.available is False
+    assert indoor_entity.native_value is None
+    attrs = indoor_entity.extra_state_attributes
+    assert attrs["active_sensors"] == []
+    assert attrs["effective_weights"] == {
+        "sensor.indoor": 0.0,
+        "sensor.room2": 0.0,
+        "sensor.room3": 0.0,
+    }
+    assert all(row["active"] is False for row in attrs["sensors"])
+
+
+def test_identical_readings_publish_weight_change_without_churn(temperatures):
+    controller, states, clock, entities, writes = temperatures
+    indoor_entity, _ = entities
+    controller._config_entry.options.update(
+        indoor_temp_entity_2="sensor.room2",
+        indoor_temp_weight_1=3,
+        indoor_temp_weight_2=1,
+    )
+    states["sensor.indoor"].state = "21"
+    states["sensor.room2"] = SimpleNamespace(state="21", attributes={})
+    _report(states, clock)
+    states["sensor.room2"].last_reported = clock[0]
+    states["sensor.room2"].last_changed = clock[0]
+
+    asyncio.run(controller.async_update())
+    assert indoor_entity.native_value == 21.0
+    assert len(writes[0]) == 1
+
+    # Dropping sensor.room2 keeps 21.0 °C, while effective weights update.
+    clock[0] += timedelta(minutes=1)
+    states["sensor.room2"].state = "unavailable"
+    asyncio.run(controller.async_update())
+    assert indoor_entity.native_value == 21.0
+    assert indoor_entity.extra_state_attributes["effective_weights"] == {
+        "sensor.indoor": 1.0,
+        "sensor.room2": 0.0,
+    }
+    assert len(writes[0]) == 2
+
+    # Repeating the exact same cycle must not emit redundant state writes.
+    clock[0] += timedelta(minutes=1)
+    _report(states, clock)
+    asyncio.run(controller.async_update())
+    assert len(writes[0]) == 2
+
+
+def test_weight_edge_cases_and_attribute_clearing(temperatures, monkeypatch):
+    controller, states, clock, entities, _ = temperatures
+    indoor_entity, _ = entities
+    controller._config_entry.options.update(
+        indoor_temp_entity_2="sensor.room2",
+        indoor_temp_entity_3="sensor.indoor",
+        indoor_temp_weight_1=3,
+        indoor_temp_weight_2=0,
+        indoor_temp_weight_3=5,
+    )
+    states["sensor.indoor"].state = "21"
+    states["sensor.room2"] = SimpleNamespace(state="19", attributes={})
+    _report(states, clock)
+    states["sensor.room2"].last_reported = clock[0]
+    states["sensor.room2"].last_changed = clock[0]
+
+    asyncio.run(controller.async_update())
+    attrs = indoor_entity.extra_state_attributes
+    assert attrs["configured_sensors"] == ["sensor.indoor", "sensor.room2"]
+    assert attrs["active_sensors"] == ["sensor.indoor"]
+    assert attrs["configured_weights"] == {"sensor.indoor": 3.0, "sensor.room2": 0.0}
+    assert attrs["effective_weights"] == {"sensor.indoor": 1.0, "sensor.room2": 0.0}
+
+    # Interrupted, failed, cancelled, and unloaded cycles clear attributes.
+    async def interrupted():
+        states["sensor.outdoor"].state = "unavailable"
+        return []
+
+    monkeypatch.setattr(controller, "_forecast_temps", interrupted)
+    asyncio.run(controller.async_update())
+    assert indoor_entity.extra_state_attributes is None
+
+    states["sensor.outdoor"].state = "-3.3"
+
+    async def failure():
+        raise RuntimeError("synthetic failure")
+
+    monkeypatch.setattr(controller, "_forecast_temps", failure)
+    asyncio.run(controller.async_update())
+    assert indoor_entity.extra_state_attributes is None
+
+    async def cancelled():
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(controller, "_forecast_temps", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(controller.async_update())
+    assert indoor_entity.extra_state_attributes is None
+
+    async def recovered():
+        return []
+
+    monkeypatch.setattr(controller, "_forecast_temps", recovered)
+    asyncio.run(controller.async_update())
+    assert indoor_entity.extra_state_attributes is not None
+
+    controller.hass.bus = SimpleNamespace(async_listen_once=lambda *args: lambda: None)
+    controller._config_entry.add_update_listener = lambda callback: lambda: None
+    asyncio.run(controller.async_will_remove_from_hass())
+    assert indoor_entity.extra_state_attributes is None

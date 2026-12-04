@@ -15,6 +15,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.0.0-beta.13] — Indoor sensor weight attributes
+
+- Expose `configured_sensors`, `active_sensors`, `configured_weights`, `effective_weights`, and `sensors` as state attributes on the existing `indoor_temperature` entity for Home Assistant Jinja templates and dynamic weight bars.
+- Reuses the controller's existing weighted input calculation without changing regulation logic or adding entities.
+
 ## [3.0.0-beta.12] — Weighted indoor temperature in the sidebar
 
 - The overview labels the weighted indoor temperature and lists each sensor with its current reading, configured weight and whether the controller uses it.
