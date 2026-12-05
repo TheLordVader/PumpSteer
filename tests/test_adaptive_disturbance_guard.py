@@ -35,6 +35,21 @@ def test_recovery_accepts_normal_cooling_or_flat_brake():
     assert len(rec.history) == 1
 
 
+def test_recovery_tolerates_small_quantization_jitter_during_brake():
+    """A small <= 0.1 C sensor step during braking must not discard recovery."""
+    rec = RecoveryExperience()
+    for minute in range(0, 65, 5):
+        now = 100_000 + minute * 60
+        mode = "braking" if minute < 20 else "normal"
+        # Tiny +0.05 C quantization step during brake, then cools below target.
+        margin = 0.25 if 5 <= minute < 20 else (0.20 if minute == 0 else -0.20)
+        sent = {"ohmigo": (16.0, 6.0) if mode == "braking" else (6.0, 6.0)}
+        rec.begin(now, "jitter")
+        rec.observe(now, mode, 0.2, now, sent, margin=margin)
+
+    assert len(rec.history) == 1
+
+
 def test_preheat_experience_rejects_external_warming_with_heating_off_or_at_ceiling():
     """Warming while above target with heating off or at ceiling is rejected."""
     # 1. Measured heat pump off / water <= 0 while indoor rises above target.

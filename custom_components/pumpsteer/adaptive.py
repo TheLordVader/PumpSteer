@@ -54,6 +54,7 @@ def cheaper_window(prices, categories, slot, minutes, prebrake_minutes=0):
 
 RECOVERY_SECONDS = 30 * 60
 MAX_REPORT_AGE_SECONDS = 6 * 3600
+BRAKE_WARMING_TOLERANCE_C = 0.1
 
 
 class RecoveryExperience:
@@ -118,7 +119,8 @@ class RecoveryExperience:
             self.released is None
             and self._brake_start_margin is not None
             and self._brake_end_margin is not None
-            and self._brake_end_margin > self._brake_start_margin
+            and self._brake_end_margin - self._brake_start_margin
+            > BRAKE_WARMING_TOLERANCE_C
         ):
             # Room warmed up while braking (external heat gain, e.g. stove/solar).
             self.interrupt()
