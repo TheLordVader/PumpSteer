@@ -53,6 +53,7 @@ def cheaper_window(prices, categories, slot, minutes, prebrake_minutes=0):
 
 
 RECOVERY_SECONDS = 30 * 60
+MAX_REPORT_AGE_SECONDS = 6 * 3600
 
 
 class RecoveryExperience:
@@ -78,7 +79,9 @@ class RecoveryExperience:
         while self.history and now - self.history[0][0] > 7 * 86400:
             self.history.popleft()
 
-    def observe(self, now, mode, shortfall, reported_at, sent):
+    def observe(
+        self, now, mode, shortfall, reported_at, sent, *, oldest_reported_at=None
+    ):
         """A single path must have accepted both a brake and its normal release."""
         if mode == "braking":
             if self.released is not None:
@@ -107,10 +110,14 @@ class RecoveryExperience:
             ):
                 return
             self.released = now
-        # Wait for an indoor receipt from the second half-hour of release.
+        # Wait for an indoor receipt from the second half-hour of release while
+        # all contributing indoor sources remain within MAX_REPORT_AGE_SECONDS.
         due = self.released + RECOVERY_SECONDS
+        oldest = reported_at if oldest_reported_at is None else oldest_reported_at
         if (
             reported_at is not None
+            and oldest is not None
+            and now - MAX_REPORT_AGE_SECONDS <= oldest <= now
             and due <= reported_at <= now <= due + RECOVERY_SECONDS
         ):
             self.history.append((now, shortfall))

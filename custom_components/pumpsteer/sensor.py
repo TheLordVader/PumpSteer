@@ -3155,7 +3155,10 @@ class PumpSteerSensor(RestoreEntity):
         ):
             try:
                 margin, outdoor, water, shortfall, decided_at = sample
-                reported_at = inputs.indoor_report_time
+                reported_at = (
+                    inputs.indoor_latest_report_time or inputs.indoor_report_time
+                )
+                oldest_reported_at = inputs.indoor_report_time
                 sent = {}
                 for path in written:
                     sent[path] = (
@@ -3165,7 +3168,14 @@ class PumpSteerSensor(RestoreEntity):
                     )
                 if not after:
                     sent["sensor"] = (self._state, round(pi, 1))
-                self._recovery.observe(decided_at, mode, shortfall, reported_at, sent)
+                self._recovery.observe(
+                    decided_at,
+                    mode,
+                    shortfall,
+                    reported_at,
+                    sent,
+                    oldest_reported_at=oldest_reported_at,
+                )
                 # Freeze only bounded primitives. The HA save callback never runs a learner.
                 if self._recovery.history:
                     encoded = json.dumps(
@@ -3183,6 +3193,7 @@ class PumpSteerSensor(RestoreEntity):
                     reported_at,
                     paths=after,
                     sent=sent,
+                    oldest_reported_at=oldest_reported_at,
                 )
                 if self._experience.hours:
                     exp_payload = self._experience.dump()

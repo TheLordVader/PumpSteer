@@ -6,6 +6,7 @@ import math
 from statistics import median
 
 HOUR_SECONDS = 3600
+MAX_REPORT_AGE_SECONDS = 6 * 3600
 
 
 @dataclass(frozen=True)
@@ -15,6 +16,7 @@ class PIStart:
     room_prediction: float | None = None
     water_prediction: float | None = None
     awaiting_outputs: frozenset[str] = frozenset()
+    latest_reported_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -35,20 +37,33 @@ class PreheatExperience:
         self.start = None
         self.last = None
         self.previous_poll = None
+        self._silent_hours = 0
 
     def begin(self, now, context):
         if self.context != context or (self.last is not None and now < self.last):
             self.hours.clear()
             self.start = None
+            self._silent_hours = 0
         if self.last is not None and now - self.last > 300:
             self.start = None
+            self._silent_hours = 0
         self.context = context
         self.previous_poll, self.last = self.last, now
         while self.hours and now - self.hours[0].ended > 7 * 86400:
             self.hours.popleft()
 
     def observe(
-        self, now, margin, outdoor, water, plain_pi, reported_at, *, paths=(), sent=()
+        self,
+        now,
+        margin,
+        outdoor,
+        water,
+        plain_pi,
+        reported_at,
+        *,
+        paths=(),
+        sent=(),
+        oldest_reported_at=None,
     ):
         """Compare distinct indoor reports over uninterrupted ordinary PI."""
         if not plain_pi:
@@ -64,26 +79,36 @@ class PreheatExperience:
             if pending:
                 return None
         start = self.start
-        # Both endpoints must belong to this PI period. A previously reported
-        # temperature may still steer Base between reports.
-        if reported_at is None or not start.decided <= reported_at <= now:
+        oldest = reported_at if oldest_reported_at is None else oldest_reported_at
+        if (
+            reported_at is None
+            or oldest is None
+            or not now - MAX_REPORT_AGE_SECONDS <= oldest <= now
+            or not start.decided <= reported_at <= now
+        ):
             return None
 
         change = None
         if start.inputs is not None:
             elapsed = now - start.decided
             due = start.decided + HOUR_SECONDS
-            # The oldest constituent receipt is a watermark for the weighted
-            # room value. The poll crossing the hour can see a report received
-            # a few seconds before the deadline, since its previous poll.
             earliest = (
                 min(due, self.previous_poll) if self.previous_poll is not None else due
             )
-            if elapsed < HOUR_SECONDS or reported_at < earliest:
+            fresh_end = reported_at >= earliest
+            flat_stable = (
+                elapsed > 2 * HOUR_SECONDS
+                and start.latest_reported_at is not None
+                and reported_at == start.latest_reported_at
+                and self._silent_hours == 0
+            )
+            if elapsed < HOUR_SECONDS or (not fresh_end and not flat_stable):
                 return None
-            # Longer windows average over multiple forecast hours. Start again
-            # at the real report instead of scoring them as a one-hour outcome.
-            if elapsed < 2 * HOUR_SECONDS:
+            if fresh_end:
+                self._silent_hours = 0
+            if (fresh_end and elapsed < 2 * HOUR_SECONDS) or flat_stable:
+                if flat_stable:
+                    self._silent_hours = 1
                 change = (margin - start.inputs[0]) * HOUR_SECONDS / elapsed
                 self.hours.append(
                     Hour(
@@ -104,6 +129,7 @@ class PreheatExperience:
             inputs,
             self._matched(inputs[:2]),
             self._matched(inputs) if water is not None else None,
+            latest_reported_at=reported_at,
         )
         return change
 
