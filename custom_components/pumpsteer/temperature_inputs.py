@@ -55,6 +55,7 @@ class TemperatureInputs:
     indoor_contributors: tuple[str, ...] = ()
     indoor_report_time: float | None = None
     indoor_configured_weights: tuple[tuple[str, float], ...] = ()
+    indoor_latest_report_time: float | None = None
 
     @property
     def sources(self):
@@ -214,6 +215,9 @@ def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
             evidence.append(_indoor_report_time(hass, entity, sources, indoor_cutoff))
     identity = (components, selected, outdoor_attrs.get("selected_source"))
     indoor_report_time = min(evidence) if evidence and None not in evidence else None
+    indoor_latest_report_time = (
+        max(evidence) if evidence and None not in evidence else None
+    )
     return TemperatureInputs(
         indoor,
         outdoor,
@@ -226,4 +230,5 @@ def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
         tuple(indoor_contributors),
         indoor_report_time,
         tuple(configured_weights),
+        indoor_latest_report_time,
     )
