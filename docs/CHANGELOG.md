@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.0.1-beta.2] — Sparse-sensor adaptive learning and conservative disturbance guard
+
+- Allow `PreheatExperience` and `RecoveryExperience` to learn from sparse, change-only, and multi-sensor weighted indoor setups using `indoor_latest_report_time` while still rejecting stale/frozen sensors (`MAX_REPORT_AGE_SECONDS = 6h`), dropouts, and context changes.
+- Support recording one stable `0.0 °C/h` hour when a live single sensor holds an unchanged reading across > 2 hours without fabricating repeated hours on frozen sensors.
+- Add conservative disturbance guards: exclude `RecoveryExperience` samples where indoor temperature rises during braking, and exclude `PreheatExperience` hours where indoor temperature rises above target while measured heat-pump telemetry confirms no space heating (`space_heating is False` or `water_delta <= 0`) or when already at/above `preheat_headroom`.
+
 ## [3.0.1-beta.1] — Robust adaptive memory and confirmed-action savings accounting
 
 - Preserve valid `RecoveryExperience` and `PreheatExperience` history across normal restarts, transient indoor dropouts, backup outdoor switching, and irrelevant configuration edits while interrupting polluted ongoing observations.
