@@ -3175,6 +3175,7 @@ class PumpSteerSensor(RestoreEntity):
                     reported_at,
                     sent,
                     oldest_reported_at=oldest_reported_at,
+                    margin=margin,
                 )
                 # Freeze only bounded primitives. The HA save callback never runs a learner.
                 if self._recovery.history:
@@ -3184,6 +3185,14 @@ class PumpSteerSensor(RestoreEntity):
                     self._recovery_snapshot = encoded if len(encoded) <= 1024 else None
                 else:
                     self._recovery_snapshot = None
+                advice = self._attributes.get("heatpump_advice") or {}
+                reported_hp = (
+                    advice.get("reported") if isinstance(advice, dict) else None
+                )
+                heating_off = (
+                    isinstance(reported_hp, dict)
+                    and reported_hp.get("space_heating") is False
+                )
                 self._experience.observe(
                     decided_at,
                     margin,
@@ -3194,6 +3203,8 @@ class PumpSteerSensor(RestoreEntity):
                     paths=after,
                     sent=sent,
                     oldest_reported_at=oldest_reported_at,
+                    headroom=self._preheat_headroom(self._aggressiveness(cfg)),
+                    heating_off=heating_off,
                 )
                 if self._experience.hours:
                     exp_payload = self._experience.dump()

@@ -64,6 +64,8 @@ class PreheatExperience:
         paths=(),
         sent=(),
         oldest_reported_at=None,
+        headroom=None,
+        heating_off=False,
     ):
         """Compare distinct indoor reports over uninterrupted ordinary PI."""
         if not plain_pi:
@@ -109,20 +111,35 @@ class PreheatExperience:
             if (fresh_end and elapsed < 2 * HOUR_SECONDS) or flat_stable:
                 if flat_stable:
                     self._silent_hours = 1
-                change = (margin - start.inputs[0]) * HOUR_SECONDS / elapsed
-                self.hours.append(
-                    Hour(
-                        now,
-                        start.inputs,
-                        change,
-                        abs(change - start.room_prediction)
-                        if start.room_prediction is not None
-                        else None,
-                        abs(change - start.water_prediction)
-                        if start.water_prediction is not None
-                        else None,
+                candidate = (margin - start.inputs[0]) * HOUR_SECONDS / elapsed
+                disturbed = (
+                    start.inputs[0] > 0
+                    and candidate > 0
+                    and (
+                        heating_off
+                        or (water is not None and water <= 0)
+                        or (
+                            headroom is not None
+                            and headroom > 0
+                            and start.inputs[0] >= headroom
+                        )
                     )
                 )
+                if not disturbed:
+                    change = candidate
+                    self.hours.append(
+                        Hour(
+                            now,
+                            start.inputs,
+                            change,
+                            abs(change - start.room_prediction)
+                            if start.room_prediction is not None
+                            else None,
+                            abs(change - start.water_prediction)
+                            if start.water_prediction is not None
+                            else None,
+                        )
+                    )
         inputs = (margin, outdoor, water)
         self.start = PIStart(
             now,

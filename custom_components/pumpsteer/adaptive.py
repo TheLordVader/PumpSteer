@@ -67,6 +67,8 @@ class RecoveryExperience:
         self.braking_since = None
         self.released = None
         self.brake_commands = {}
+        self._brake_start_margin = None
+        self._brake_end_margin = None
 
     def begin(self, now, context):
         if self.context != context or (self.last is not None and now < self.last):
@@ -80,7 +82,15 @@ class RecoveryExperience:
             self.history.popleft()
 
     def observe(
-        self, now, mode, shortfall, reported_at, sent, *, oldest_reported_at=None
+        self,
+        now,
+        mode,
+        shortfall,
+        reported_at,
+        sent,
+        *,
+        oldest_reported_at=None,
+        margin=None,
     ):
         """A single path must have accepted both a brake and its normal release."""
         if mode == "braking":
@@ -93,11 +103,24 @@ class RecoveryExperience:
                     self.brake_commands.pop(path, None)
             if not self.brake_commands:
                 self.interrupt()
-            elif self.braking_since is None:
-                self.braking_since = now
+            else:
+                if self.braking_since is None:
+                    self.braking_since = now
+                    self._brake_start_margin = margin
+                if margin is not None:
+                    self._brake_end_margin = margin
             return
 
         if mode != "normal" or not self.brake_commands:
+            self.interrupt()
+            return
+        if (
+            self.released is None
+            and self._brake_start_margin is not None
+            and self._brake_end_margin is not None
+            and self._brake_end_margin > self._brake_start_margin
+        ):
+            # Room warmed up while braking (external heat gain, e.g. stove/solar).
             self.interrupt()
             return
         if self.released is None:
