@@ -70,6 +70,15 @@ class HEPSDecision:
     profitable_minutes: float
     preheat_block_price: Optional[float] = None
     preheat_block_minutes: float = 0.0
+    preheat_block_start: Optional[datetime] = None
+    preheat_block_end: Optional[datetime] = None
+
+
+def blocks_overlap(
+    start_a: datetime, end_a: datetime, start_b: datetime, end_b: datetime
+) -> bool:
+    """Return True if two half-open intervals [start, end) overlap."""
+    return start_a < end_b and start_b < end_a
 
 
 def shifted_cost(price: float, efficiency: float) -> float:
@@ -246,8 +255,14 @@ def _evaluate_preheat(
     target_temp: float,
     outdoor_now: float,
     use_weather: bool,
-) -> Optional[tuple[float, float, float]]:
-    """Return (desired_strength_magnitude, block_mean_price, block_minutes) or None."""
+    preheat_used: Optional[tuple[datetime, datetime, float]] = None,
+) -> Optional[tuple[float, float, float, datetime, datetime]]:
+    """Return (desired_strength_magnitude, block_mean, block_min, start, end) or None.
+
+    When an overlapping block has already consumed its accumulated preheat budget,
+    returns ``(0.0, block_mean, block_min, block_start, block_end)`` so the caller
+    can surface ``preheat_budget_reached``.
+    """
     c0 = intervals[0].price
     if c0 >= c_ref_future:
         return None
@@ -289,6 +304,7 @@ def _evaluate_preheat(
         return None
 
     block_start = block[0].start
+    block_end = block[-1].end
     block_minutes = sum(iv.duration_minutes for iv in block)
     block_mean = sum(iv.price * iv.duration_minutes for iv in block) / block_minutes
     mid_dt_hours = max(
@@ -299,10 +315,21 @@ def _evaluate_preheat(
     if arb <= 0.0:
         return None
 
-    # Time budget: between HEPS_MIN_BLOCK_MINUTES and HEPS_PREHEAT_MAX_MINUTES
+    # Time budget: between HEPS_MIN_BLOCK_MINUTES and HEPS_PREHEAT_MAX_MINUTES,
+    # minus any minutes already spent preheating for this same expensive block.
     budget_minutes = max(
         HEPS_MIN_BLOCK_MINUTES, min(HEPS_PREHEAT_MAX_MINUTES, block_minutes)
     )
+    spent_minutes = (
+        max(0.0, float(preheat_used[2]))
+        if preheat_used is not None
+        and blocks_overlap(block_start, block_end, preheat_used[0], preheat_used[1])
+        else 0.0
+    )
+    remaining_budget = budget_minutes - spent_minutes
+    if remaining_budget <= 1e-6:
+        return 0.0, block_mean, block_minutes, block_start, block_end
+
     pre_intervals = [iv for iv in intervals if iv.end <= block_start]
     if not pre_intervals:
         return None
@@ -318,11 +345,10 @@ def _evaluate_preheat(
     chosen_indices: set[int] = set()
     acc_min = 0.0
     for _, _, idx, dur in scored:
-        if acc_min >= budget_minutes - 1e-6 and idx != 0:
-            continue
-        if acc_min < budget_minutes - 1e-6:
-            chosen_indices.add(idx)
-            acc_min += dur
+        if acc_min >= remaining_budget - 1e-6:
+            break
+        chosen_indices.add(idx)
+        acc_min += dur
 
     if 0 not in chosen_indices:
         return None
@@ -334,7 +360,7 @@ def _evaluate_preheat(
     strength = min(
         1.0, (arb_ratio / HEPS_PREHEAT_SPAN) * agg_gain * (0.5 + 0.5 * demand_factor)
     )
-    return strength, block_mean, block_minutes
+    return strength, block_mean, block_minutes, block_start, block_end
 
 
 def plan_heps_step(
@@ -350,6 +376,7 @@ def plan_heps_step(
     preheat_enabled: bool = False,
     weather_available: bool = True,
     preheat_on_missing_forecast: bool = False,
+    preheat_used: Optional[tuple[datetime, datetime, float]] = None,
 ) -> HEPSDecision:
     """Compute one HEPS-v4 economic intent from qualified future intervals."""
     clipped = clip_intervals_from_now(intervals, now)
@@ -414,19 +441,25 @@ def plan_heps_step(
             target_temp=target_temp,
             outdoor_now=outdoor_now,
             use_weather=weather_available,
+            preheat_used=preheat_used,
         )
         if pre is not None:
-            strength, block_mean, block_min = pre
-            return HEPSDecision(
-                action="preheating",
-                desired_strength=-strength,
-                reason="economic_preheat",
-                reference_price=c_ref_future,
-                recovery_window=recovery,
-                profitable_minutes=0.0,
-                preheat_block_price=block_mean,
-                preheat_block_minutes=block_min,
-            )
+            strength, block_mean, block_min, block_start, block_end = pre
+            if strength <= 0.0:
+                reason_if_normal = "preheat_budget_reached"
+            else:
+                return HEPSDecision(
+                    action="preheating",
+                    desired_strength=-strength,
+                    reason="economic_preheat",
+                    reference_price=c_ref_future,
+                    recovery_window=recovery,
+                    profitable_minutes=0.0,
+                    preheat_block_price=block_mean,
+                    preheat_block_minutes=block_min,
+                    preheat_block_start=block_start,
+                    preheat_block_end=block_end,
+                )
 
     return HEPSDecision(
         action="normal",
@@ -451,6 +484,7 @@ def build_heps_price_plan(
     preheat_enabled: bool = False,
     weather_available: bool = True,
     preheat_on_missing_forecast: bool = False,
+    preheat_used: Optional[tuple[datetime, datetime, float]] = None,
     hours: int = 24,
 ) -> list[dict[str, Any]]:
     """Build the 24h planned price/heat schedule directly from ``plan_heps_step``."""
@@ -460,8 +494,11 @@ def build_heps_price_plan(
         return []
 
     plan: list[dict[str, Any]] = []
+    tracked = preheat_used
     for idx, iv in enumerate(clipped):
         step_now = iv.start
+        if tracked is not None and step_now >= tracked[1]:
+            tracked = None
         step_outdoor = iv.outdoor_temp if iv.outdoor_temp is not None else outdoor_now
         decision = plan_heps_step(
             future_all[idx:],
@@ -475,7 +512,30 @@ def build_heps_price_plan(
             preheat_enabled=preheat_enabled,
             weather_available=weather_available,
             preheat_on_missing_forecast=preheat_on_missing_forecast,
+            preheat_used=tracked,
         )
+        if (
+            decision.action == "preheating"
+            and decision.preheat_block_start is not None
+            and decision.preheat_block_end is not None
+        ):
+            if tracked is not None and blocks_overlap(
+                tracked[0],
+                tracked[1],
+                decision.preheat_block_start,
+                decision.preheat_block_end,
+            ):
+                tracked = (
+                    min(tracked[0], decision.preheat_block_start),
+                    max(tracked[1], decision.preheat_block_end),
+                    tracked[2] + iv.duration_minutes,
+                )
+            else:
+                tracked = (
+                    decision.preheat_block_start,
+                    decision.preheat_block_end,
+                    iv.duration_minutes,
+                )
         # Visual price category derived relative to future reference
         ref = decision.reference_price
         if iv.price <= 0.0 or (ref > 0.0 and iv.price < ref * 0.88):

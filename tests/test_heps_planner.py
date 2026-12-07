@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from custom_components.pumpsteer.control_ramps import slew_rate_step
 from custom_components.pumpsteer.price_planner import (
     PriceInterval,
     build_heps_price_plan,
@@ -251,3 +252,108 @@ def test_build_heps_price_plan_and_shifted_cost():
     assert "braking" in actions
     assert "preheating" in actions
     assert all("planned_strength" in row and "reference_price" in row for row in plan)
+
+
+def test_preheat_accumulated_budget_caps_rising_and_v_shaped_prices():
+    # Rising prices before a 1h expensive block (4 x 15 min = 60 min -> budget = 60 min)
+    rising = [0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1] + [5.0] * 4 + [1.5] * 16
+    ivs = _intervals(rising)
+    plan = build_heps_price_plan(
+        ivs,
+        T0,
+        target_temp=18.0,
+        outdoor_now=2.0,
+        summer_threshold=15.0,
+        house_inertia=2.0,
+        aggressiveness=3,
+        preheat_enabled=True,
+        weather_available=True,
+    )
+    pre_slots = [
+        i for i, row in enumerate(plan[:8]) if row["planned_action"] == "preheating"
+    ]
+    assert len(pre_slots) <= 4  # 4 x 15 min = 60 min budget
+
+    # V-shaped dip before a 1h expensive block: must still cap at 60 min total
+    v_shape = [0.2, 0.6, 1.0, 0.8, 0.3, 0.7, 0.9, 1.0] + [5.0] * 4 + [1.5] * 16
+    plan_v = build_heps_price_plan(
+        _intervals(v_shape),
+        T0,
+        target_temp=18.0,
+        outdoor_now=2.0,
+        summer_threshold=15.0,
+        house_inertia=2.0,
+        aggressiveness=3,
+        preheat_enabled=True,
+        weather_available=True,
+    )
+    assert sum(1 for row in plan_v[:8] if row["planned_action"] == "preheating") <= 4
+
+    # Direct step check: once 60 min is spent on the overlapping block, planner stops preheating
+    block_start = T0 + timedelta(minutes=15 * 8)
+    block_end = block_start + timedelta(minutes=60)
+    d_exhausted = plan_heps_step(
+        ivs[4:],
+        T0 + timedelta(minutes=60),
+        target_temp=18.0,
+        outdoor_now=2.0,
+        summer_threshold=15.0,
+        house_inertia=2.0,
+        aggressiveness=3,
+        preheat_enabled=True,
+        weather_available=True,
+        preheat_used=(block_start, block_end, 60.0),
+    )
+    assert d_exhausted.action == "normal"
+    assert d_exhausted.reason == "preheat_budget_reached"
+
+    # A later non-overlapping expensive block gets a fresh budget
+    two_blocks = [0.5] * 4 + [5.0] * 4 + [1.5] * 16 + [0.5] * 4 + [5.0] * 4 + [1.5] * 16
+    plan_two = build_heps_price_plan(
+        _intervals(two_blocks),
+        T0,
+        target_temp=18.0,
+        outdoor_now=2.0,
+        summer_threshold=15.0,
+        house_inertia=2.0,
+        aggressiveness=3,
+        preheat_enabled=True,
+        weather_available=True,
+    )
+    assert any(row["planned_action"] == "preheating" for row in plan_two[:4])
+    assert any(row["planned_action"] == "preheating" for row in plan_two[24:28])
+
+
+def test_slew_rate_step_cadence_cap_and_zero_crossing():
+    # 5-minute polling with ramp_in=15 min reaches 1.0 in exactly 3 steps (matches offline)
+    cur = 0.0
+    last = T0
+    for step in range(1, 4):
+        cur, last = slew_rate_step(
+            cur, 1.0, last, T0 + timedelta(minutes=5 * step), 15.0, 15.0
+        )
+    assert abs(cur - 1.0) < 1e-9
+
+    # 30-second polling with ramp_in=15 min advances 1/30 per step (not throttled)
+    cur_30s, last_30s = slew_rate_step(
+        0.0, 1.0, T0, T0 + timedelta(seconds=30), 15.0, 15.0
+    )
+    assert abs(cur_30s - (30.0 / 900.0)) < 1e-9
+    assert last_30s == T0 + timedelta(seconds=30)
+
+    # Long gap (> 300s) is capped at 300s
+    cur_gap, _ = slew_rate_step(0.0, 1.0, T0, T0 + timedelta(hours=2), 15.0, 15.0)
+    assert abs(cur_gap - (300.0 / 900.0)) < 1e-9
+
+    # Backwards/duplicate timestamp does not advance ramp
+    cur_back, last_back = slew_rate_step(
+        0.4, 1.0, T0, T0 - timedelta(seconds=10), 15.0, 15.0
+    )
+    assert cur_back == 0.4
+    assert last_back == T0
+
+    # Zero-crossing uses ramp_out to reach 0 and ramp_in beyond 0:
+    # From +0.1 with ramp_out=15m (rate=1/900) and ramp_in=30m (rate=1/1800) over 300s:
+    # 90s to reach 0.0, then 210s * (1/1800) = -0.116666...
+    crossed, _ = slew_rate_step(0.1, -1.0, T0, T0 + timedelta(seconds=300), 30.0, 15.0)
+    assert abs(crossed - (-210.0 / 1800.0)) < 1e-9

@@ -391,9 +391,9 @@ test("weighted overview uses the controller result and marks excluded sensors", 
 });
 
 test("HEPS explanation, planned_action chart, and learning disclosure render cleanly in sv and en", () => {
-  for (const [lang, brakeTxt, recTxt, passiveTxt] of [
-    ["sv", "Önskad styrka 80 %, applicerad 65 %", "Återhämtningsfönster", "Adaptiv reglering är passiv i HEPS 3.1.0-beta.1"],
-    ["en", "Desired strength 80%, applied 65%", "Recovery window", "Adaptive control is passive in HEPS 3.1.0-beta.1"],
+  for (const [lang, brakeTxt, recTxt, passiveTxt, activeTxt] of [
+    ["sv", "Ekonomisk avsikt: broms 80 %, applicerad styrka: broms 65 %", "Återhämtningsfönster", "Adaptiv reglering är passiv i HEPS 3.1.0-beta.1", "HEPS-förvärmning aktiverad och aktiv just nu"],
+    ["en", "Economic intent: brake 80%, applied strength: brake 65%", "Recovery window", "Adaptive control is passive in HEPS 3.1.0-beta.1", "HEPS preheating enabled and active now"],
   ]) {
     const {p} = panel(lang);
     const attrs = {
@@ -404,6 +404,7 @@ test("HEPS explanation, planned_action chart, and learning disclosure render cle
       heps_recovery_price: 1.25,
       heps_recovery_start: "2026-12-07T14:00:00Z",
       heps_recovery_end: "2026-12-07T16:00:00Z",
+      heps_preheat_enabled: true,
       heps_preheat_active: true,
       current_price: 3.5,
       current_price_unit: "SEK/kWh",
@@ -424,8 +425,42 @@ test("HEPS explanation, planned_action chart, and learning disclosure render cle
     const planHtml = p._plan(attrs);
     assert.match(planHtml, /recovery_hold \(40%\)/);
     assert.ok(planHtml.includes(recTxt));
+    assert.doesNotMatch(planHtml, /Horizon reference · Horizon reference|Horisontreferens · Horisontreferens/);
     const learnHtml = p._learning(attrs, {control_strategy: "heps", adaptive_enabled: true});
     assert.ok(learnHtml.includes(passiveTxt));
+    assert.ok(learnHtml.includes(activeTxt));
     assert.match(learnHtml, /0[.,]15 °C/);
   }
+});
+
+test("HEPS UI distinguishes opposite-sign intent vs applied strength and preheat enabled vs active", () => {
+  const {p, states, ids} = panel("en");
+  const attrs = {
+    control_strategy: "heps",
+    heps_reason: "below_margin",
+    heps_desired_strength: 0.0,
+    heps_applied_strength: 0.45,
+    heps_preheat_enabled: true,
+    heps_preheat_active: false,
+    current_price: 1.8,
+    current_price_unit: "SEK/kWh",
+    price_reference: 2.0,
+  };
+  const expResidual = p._explain("braking", attrs);
+  assert.ok(expResidual.includes("Economic intent: none (0%), applied strength: brake 45%"));
+
+  const expOpposite = p._explain("preheating", {
+    ...attrs,
+    heps_reason: "economic_brake",
+    heps_desired_strength: 0.8,
+    heps_applied_strength: -0.2,
+  });
+  assert.ok(expOpposite.includes("Economic intent: brake 80%, applied strength: preheat 20%"));
+
+  const learnStandby = p._learning(attrs, {control_strategy: "heps"});
+  assert.ok(learnStandby.includes("HEPS preheating enabled (standby until profitable window)"));
+
+  const techHtml = p._technical(states[ids.control], attrs, "braking");
+  assert.ok(techHtml.includes("Enabled · standby"));
+  assert.ok(techHtml.includes("brake 45%"));
 });

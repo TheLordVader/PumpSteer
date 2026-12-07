@@ -30,7 +30,6 @@ from .thermal_model import ThermalModel, VALIDATION_BASIS
 
 from .const import (
     CONTROL_STRATEGY_OPTION,
-    DEFAULT_CONTROL_STRATEGY,
     NAME_OPTIONS,
     NOTIFICATION_COOLDOWN_OPTION,
     NOTIFICATION_LEVEL_OPTION,
@@ -43,6 +42,7 @@ from .const import (
 from .control import PIController
 from .control_ramps import (
     BRAKE_RAMP_MAX_DT_SECONDS as _BRAKE_RAMP_MAX_DT_SECONDS,
+    HEPS_SLEW_MAX_DT_SECONDS as _HEPS_SLEW_MAX_DT_SECONDS,
     PREHEAT_RAMP_MAX_DT_SECONDS as _PREHEAT_RAMP_MAX_DT_SECONDS,
     brake_ramp_step,
     preheat_ramp_step,
@@ -51,6 +51,7 @@ from .control_ramps import (
 from .price_planner import (
     HEPS_ETA_COP,
     PriceInterval,
+    blocks_overlap,
     build_heps_price_plan,
     plan_heps_step,
 )
@@ -219,7 +220,12 @@ class PumpSteerSensor(RestoreEntity):
         self._heps_applied: float = 0.0
         self._heps_last_t: Optional[datetime] = None
         self._heps_intervals: List[PriceInterval] = []
-        self._control_strategy: str = DEFAULT_CONTROL_STRATEGY
+        self._heps_preheat_block_start: Optional[datetime] = None
+        self._heps_preheat_block_end: Optional[datetime] = None
+        self._heps_preheat_used_minutes: float = 0.0
+        self._heps_preheat_budget_last_t: Optional[datetime] = None
+        self._heps_had_preheat: bool = False
+        self._control_strategy: str = self._control_strategy_mode(self._cfg())
 
         # Track whether the previous control cycle had active braking.
         # Used to trigger a thermal-model fit only when a brake phase has ended.
@@ -596,6 +602,9 @@ class PumpSteerSensor(RestoreEntity):
                 if getattr(self, "platform", None) is not None:
                     self.async_write_ha_state()
             return
+        self._handle_strategy_transition(
+            self._control_strategy_mode(self._options_snapshot), dt_util.now()
+        )
         self._adaptive_transport_ok = False
         destinations = output_destinations(self._options_snapshot)
         self._confirmed_output_destinations = {
@@ -794,9 +803,31 @@ class PumpSteerSensor(RestoreEntity):
             else STRATEGY_HEPS
         )
 
-    def _clear_heps_state(self) -> None:
+    def _clear_heps_state(self, *, clear_budget: bool = False) -> None:
         self._heps_applied = 0.0
         self._heps_last_t = None
+        self._heps_preheat_budget_last_t = None
+        if clear_budget:
+            self._heps_preheat_block_start = None
+            self._heps_preheat_block_end = None
+            self._heps_preheat_used_minutes = 0.0
+            self._heps_had_preheat = False
+
+    def _handle_strategy_transition(self, strategy: str, now: datetime) -> None:
+        """Reset ramp/slew state cleanly when switching between Base and HEPS."""
+        if strategy == self._control_strategy:
+            return
+        self._control_strategy = strategy
+        self._clear_heps_state(clear_budget=True)
+        self._brake_ramp = 0.0
+        self._preheat_ramp = 0.0
+        self._preheat_last_t = None
+        self._brake_last_t = None
+        self._brake_last_expensive_t = None
+        self._was_braking_last_cycle = False
+        self._bridge_short_dip_active = False
+        self._restored_ramp_pending = False
+        self._pi.restart_clock(now)
 
     def _aggressiveness(self, cfg: Dict[str, Any]) -> int:
         value = self._helper_value_with_fallback(
@@ -1279,7 +1310,7 @@ class PumpSteerSensor(RestoreEntity):
         self._brake_last_expensive_t = None
         self._was_braking_last_cycle = False
         self._controller_held = False
-        self._clear_heps_state()
+        self._clear_heps_state(clear_budget=True)
 
     def _controller_state_expired(self, now: datetime) -> bool:
         """Return True when safe mode has lasted too long to keep controller memory."""
@@ -1452,6 +1483,58 @@ class PumpSteerSensor(RestoreEntity):
         )
         return self._preheat_ramp
 
+    def _pi_preview(
+        self,
+        target: float,
+        indoor: float,
+        outdoor: float,
+        now: datetime,
+        cfg: Dict[str, Any],
+    ) -> float:
+        """Side-effect-free preview of frozen-integral PI heating demand."""
+        kp = float(cfg.get("pid_kp", PID_KP))
+        ki = float(cfg.get("pid_ki", PID_KI))
+        kd = float(cfg.get("pid_kd", PID_KD))
+        integral_clamp = float(cfg.get("pid_integral_clamp", PID_INTEGRAL_CLAMP))
+        output_clamp = float(cfg.get("pid_output_clamp", PID_OUTPUT_CLAMP))
+        result = self._pi.preview(
+            target_temp=target,
+            indoor_temp=indoor,
+            outdoor_temp=outdoor,
+            aggressiveness=1.0,
+            update_time=now,
+            kp=kp,
+            ki=ki,
+            kd=kd,
+            feedforward_bias=0.0,
+            integral_clamp=integral_clamp,
+            output_clamp=output_clamp,
+            min_fake_temp=MIN_FAKE_TEMP,
+            max_fake_temp=MAX_FAKE_TEMP,
+        )
+        return -result.offset
+
+    @staticmethod
+    def _apply_heps_overlay(
+        applied: float,
+        pi_demand: float,
+        pi_fake: float,
+        outdoor: float,
+        brake_temp: float,
+    ) -> tuple[float, float]:
+        """Apply signed HEPS strength on top of PI demand and clamp to fake bounds."""
+        preheat_boost_c = 0.0
+        if applied > 0.0 and brake_temp > pi_fake:
+            fake_temp = pi_fake + (brake_temp - pi_fake) * applied
+        elif applied < 0.0:
+            raw_boost = PREHEAT_BOOST_C * (-applied)
+            preheat_boost_c = max(0.0, raw_boost - 0.5 * max(0.0, pi_demand))
+            fake_temp = outdoor - (pi_demand + preheat_boost_c)
+        else:
+            fake_temp = pi_fake
+        fake_temp = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, fake_temp))
+        return fake_temp, preheat_boost_c
+
     def _pi_output(
         self,
         target: float,
@@ -1526,6 +1609,7 @@ class PumpSteerSensor(RestoreEntity):
                     self._thermal_model.cancel_validation_session()
                     self._thermal_learning_active = False
                     self._thermal_learning_reason = "update_error"
+                    self._clear_heps_state(clear_budget=True)
                     _LOGGER.exception("PumpSteer update failed: %s", err)
                     self._last_pi_result = None
                     self._state = None
@@ -1546,6 +1630,7 @@ class PumpSteerSensor(RestoreEntity):
                 if not self._options_update_pending:
                     break
         except asyncio.CancelledError:
+            self._clear_heps_state()
             self._recovery.interrupt()
             self._experience.start = None
             self._clear_input_temperatures()
@@ -1978,7 +2063,7 @@ class PumpSteerSensor(RestoreEntity):
             target = HOLIDAY_TEMP
 
         strategy = self._control_strategy_mode(cfg)
-        self._control_strategy = strategy
+        self._handle_strategy_transition(strategy, now)
 
         prices, categories, interval_minutes, current_slot = await self._get_prices(
             cfg,
@@ -2102,7 +2187,7 @@ class PumpSteerSensor(RestoreEntity):
             self._brake_last_t = None
             self._brake_last_expensive_t = None
             self._was_braking_last_cycle = False
-            self._clear_heps_state()
+            self._clear_heps_state(clear_budget=True)
 
             fake_temp = outdoor
             await self._set_state(
@@ -2187,7 +2272,7 @@ class PumpSteerSensor(RestoreEntity):
                 self._brake_last_t = None
                 self._brake_last_expensive_t = None
                 self._was_braking_last_cycle = False
-            self._clear_heps_state()
+            self._clear_heps_state(clear_budget=True)
 
             self._prev_aggressiveness = 0
 
@@ -2667,6 +2752,39 @@ class PumpSteerSensor(RestoreEntity):
         """Run HEPS-v4 economic braking, price-aware recovery, and gated preheating."""
         price_scale = price_scale_to_currency(self._current_price_unit)
         preheat_enabled = self._preheat_enabled(cfg)
+
+        if (
+            self._heps_preheat_block_end is not None
+            and now >= self._heps_preheat_block_end
+        ):
+            self._heps_preheat_block_start = None
+            self._heps_preheat_block_end = None
+            self._heps_preheat_used_minutes = 0.0
+            self._heps_preheat_budget_last_t = None
+        elif (
+            self._heps_preheat_budget_last_t is not None
+            and self._heps_preheat_block_start is not None
+        ):
+            dt_min = min(
+                max(
+                    0.0,
+                    (now - self._heps_preheat_budget_last_t).total_seconds() / 60.0,
+                ),
+                15.0,
+            )
+            self._heps_preheat_used_minutes += dt_min
+
+        preheat_used = (
+            (
+                self._heps_preheat_block_start,
+                self._heps_preheat_block_end,
+                self._heps_preheat_used_minutes,
+            )
+            if self._heps_preheat_block_start is not None
+            and self._heps_preheat_block_end is not None
+            else None
+        )
+
         decision = plan_heps_step(
             self._heps_intervals,
             now,
@@ -2679,6 +2797,7 @@ class PumpSteerSensor(RestoreEntity):
             preheat_enabled=preheat_enabled,
             weather_available=weather_available,
             preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
+            preheat_used=preheat_used,
         )
         self._price_reference = decision.reference_price
         self._price_plan = build_heps_price_plan(
@@ -2693,6 +2812,7 @@ class PumpSteerSensor(RestoreEntity):
             preheat_enabled=preheat_enabled,
             weather_available=weather_available,
             preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
+            preheat_used=preheat_used,
         )
 
         band = max(0.1, target - comfort_floor)
@@ -2703,37 +2823,48 @@ class PumpSteerSensor(RestoreEntity):
             indoor, target, preheat_headroom
         )
 
-        # Direct safety/comfort overrides (Codex condition 1): immediately release
-        # any economic offset and reset slew state when a guard triggers.
+        # Direct safety/comfort overrides (Codex condition 1): guards ALWAYS take
+        # precedence over actually applied control, including when desired_strength
+        # has the opposite sign while the ramp has not yet crossed zero.
+        prev_applied = self._heps_applied
+        brake_blocked = indoor <= comfort_floor
+        preheat_blocked = (not preheat_enabled) or (headroom_factor <= 0.0)
+        preheat_block_reason = (
+            "preheat_disabled" if not preheat_enabled else "preheat_ceiling"
+        )
+
+        if self._heps_applied > 0.0 and brake_blocked:
+            self._heps_applied = 0.0
+        elif self._heps_applied < 0.0 and preheat_blocked:
+            self._heps_applied = 0.0
+
         direct_clear = False
         heps_reason = decision.reason
         target_strength = 0.0
 
         if decision.desired_strength > 0.0:
-            if indoor <= comfort_floor:
+            if brake_blocked:
                 direct_clear = True
                 heps_reason = "comfort_floor"
             else:
                 target_strength = decision.desired_strength * comfort_factor
+                if prev_applied < 0.0 and preheat_blocked:
+                    heps_reason = preheat_block_reason
         elif decision.desired_strength < 0.0:
-            if not preheat_enabled:
+            if preheat_blocked:
                 direct_clear = True
-                heps_reason = "preheat_disabled"
-            elif headroom_factor <= 0.0:
-                direct_clear = True
-                heps_reason = "preheat_ceiling"
+                heps_reason = preheat_block_reason
             else:
                 target_strength = decision.desired_strength * headroom_factor
+                if prev_applied > 0.0 and brake_blocked:
+                    heps_reason = "comfort_floor"
         else:
-            if self._heps_applied > 0.0 and indoor <= comfort_floor:
+            if prev_applied > 0.0 and brake_blocked:
                 direct_clear = True
                 heps_reason = "comfort_floor"
-            elif self._heps_applied < 0.0 and not preheat_enabled:
+            elif prev_applied < 0.0 and preheat_blocked:
                 direct_clear = True
-                heps_reason = "preheat_disabled"
-            elif self._heps_applied < 0.0 and headroom_factor <= 0.0:
-                direct_clear = True
-                heps_reason = "preheat_ceiling"
+                heps_reason = preheat_block_reason
 
         if direct_clear:
             self._clear_heps_state()
@@ -2745,52 +2876,43 @@ class PumpSteerSensor(RestoreEntity):
                 now,
                 ramp_in,
                 ramp_out,
-                max_dt_seconds=_BRAKE_RAMP_MAX_DT_SECONDS,
+                max_dt_seconds=_HEPS_SLEW_MAX_DT_SECONDS,
             )
+            if self._heps_applied > 0.0 and brake_blocked:
+                self._clear_heps_state()
+                heps_reason = "comfort_floor"
+            elif self._heps_applied < 0.0 and preheat_blocked:
+                self._clear_heps_state()
+                heps_reason = preheat_block_reason
 
-        # Clear stale negative integral from prior preheating if braking below target.
-        if self._heps_applied > 0.0 and indoor < target:
+        # Clear stale negative integral only when transitioning from prior HEPS
+        # preheating into braking below target (never wipe ordinary PI braking).
+        if self._heps_had_preheat and self._heps_applied > 0.0 and indoor < target:
             self._pi.clear_negative_integral()
+            self._heps_had_preheat = False
 
         # Determine unambiguously whether an economic offset will actually apply
-        # to the output before running PI (Codex condition 1).
-        kp = float(cfg.get("pid_kp", PID_KP))
+        # to the output using the exact same clamped PI calculation as _pi_output().
         brake_delta = float(
             cfg.get("brake_delta_c", cfg.get("legacy_brake_delta_c", BRAKE_DELTA_C))
         )
         brake_temp = self._brake_temp(outdoor, delta_c=brake_delta)
-        preview_demand = kp * (target - indoor) + self._pi._integral
+        preview_demand = self._pi_preview(target, indoor, outdoor, now, cfg)
         preview_pi_fake = max(
             MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - preview_demand)
         )
-
-        will_offset = False
-        if self._heps_applied > 0.0 and brake_temp > preview_pi_fake:
-            will_offset = True
-        elif self._heps_applied < 0.0:
-            raw_boost = PREHEAT_BOOST_C * (-self._heps_applied)
-            eff_boost = max(0.0, raw_boost - 0.5 * max(0.0, preview_demand))
-            if (
-                eff_boost > 0.0
-                and outdoor - (preview_demand + eff_boost) < preview_pi_fake
-            ):
-                will_offset = True
+        preview_fake, _ = self._apply_heps_overlay(
+            self._heps_applied, preview_demand, preview_pi_fake, outdoor, brake_temp
+        )
+        will_offset = abs(preview_fake - preview_pi_fake) > 1e-4
 
         pi_demand = self._pi_output(
             target, indoor, outdoor, now, cfg, freeze_integral=will_offset
         )
         pi_fake = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - pi_demand))
-
-        preheat_boost_c = 0.0
-        if self._heps_applied > 0.0 and brake_temp > pi_fake:
-            fake_temp = pi_fake + (brake_temp - pi_fake) * self._heps_applied
-        elif self._heps_applied < 0.0:
-            raw_boost = PREHEAT_BOOST_C * (-self._heps_applied)
-            preheat_boost_c = max(0.0, raw_boost - 0.5 * max(0.0, pi_demand))
-            fake_temp = outdoor - (pi_demand + preheat_boost_c)
-        else:
-            fake_temp = pi_fake
-        fake_temp = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, fake_temp))
+        fake_temp, preheat_boost_c = self._apply_heps_overlay(
+            self._heps_applied, pi_demand, pi_fake, outdoor, brake_temp
+        )
         price_offset_c = fake_temp - pi_fake
 
         if holiday:
@@ -2801,6 +2923,44 @@ class PumpSteerSensor(RestoreEntity):
             mode = MODE_PREHEAT
         else:
             mode = MODE_PI
+
+        if mode == MODE_PREHEAT:
+            self._heps_had_preheat = True
+            if (
+                decision.preheat_block_start is not None
+                and decision.preheat_block_end is not None
+            ):
+                if (
+                    self._heps_preheat_block_start is not None
+                    and self._heps_preheat_block_end is not None
+                    and blocks_overlap(
+                        self._heps_preheat_block_start,
+                        self._heps_preheat_block_end,
+                        decision.preheat_block_start,
+                        decision.preheat_block_end,
+                    )
+                ):
+                    self._heps_preheat_block_start = min(
+                        self._heps_preheat_block_start, decision.preheat_block_start
+                    )
+                    self._heps_preheat_block_end = max(
+                        self._heps_preheat_block_end, decision.preheat_block_end
+                    )
+                else:
+                    self._heps_preheat_block_start = decision.preheat_block_start
+                    self._heps_preheat_block_end = decision.preheat_block_end
+                    self._heps_preheat_used_minutes = 0.0
+            self._heps_preheat_budget_last_t = now
+        else:
+            self._heps_preheat_budget_last_t = None
+            if (
+                self._heps_had_preheat
+                and mode == MODE_PI
+                and indoor < target
+                and self._last_pi_result is not None
+                and self._last_pi_result.i_term >= 0.0
+            ):
+                self._heps_had_preheat = False
 
         # Passive ThermalModel observation continues cleanly when stable braking applies.
         learning_active = (
@@ -2858,7 +3018,8 @@ class PumpSteerSensor(RestoreEntity):
             ),
             "heps_recovery_start": rec.start.isoformat() if rec is not None else None,
             "heps_recovery_end": rec.end.isoformat() if rec is not None else None,
-            "heps_preheat_active": preheat_enabled,
+            "heps_preheat_enabled": preheat_enabled,
+            "heps_preheat_active": mode == MODE_PREHEAT,
             "heps_adaptive_active": False,
         }
         await self._set_state(fake_temp, mode, extra, now)

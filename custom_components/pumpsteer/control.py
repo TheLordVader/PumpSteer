@@ -65,6 +65,70 @@ class PIController:
         if self._integral < 0.0:
             self._integral = 0.0
 
+    def _dt_minutes(self, update_time: datetime) -> float:
+        if self._last_time is None:
+            return 1.0
+        dt_seconds = update_time.timestamp() - self._last_time.timestamp()
+        return max(dt_seconds / 60.0, 0.01)
+
+    def _compute_terms(
+        self,
+        target_temp: float,
+        indoor_temp: float,
+        dt_minutes: float,
+        integral: float,
+        *,
+        kp: float,
+        kd: float,
+        feedforward_bias: float,
+        output_clamp: float,
+    ) -> PIResult:
+        error = target_temp - indoor_temp
+        p_term = kp * error
+        d_term = 0.0
+        if kd > 0 and dt_minutes > 0:
+            d_term = kd * (error - self._last_error) / dt_minutes
+        raw_output = -(p_term + integral + d_term + feedforward_bias)
+        clamped = max(-output_clamp, min(output_clamp, raw_output))
+        return PIResult(offset=clamped, p_term=p_term, i_term=integral, error=error)
+
+    def preview(
+        self,
+        target_temp: float,
+        indoor_temp: float,
+        outdoor_temp: float,
+        aggressiveness: float,
+        update_time: datetime,
+        kp: float = 8.0,
+        ki: float = 0.05,
+        kd: float = 0.0,
+        feedforward_bias: float = 0.0,
+        integral_clamp: float = 10.0,
+        output_clamp: float = 20.0,
+        min_fake_temp: float = -25.0,
+        max_fake_temp: float = 25.0,
+    ) -> PIResult:
+        """Side-effect-free preview of the frozen-integral PI output."""
+        del (
+            outdoor_temp,
+            aggressiveness,
+            ki,
+            integral_clamp,
+            min_fake_temp,
+            max_fake_temp,
+        )
+        dt_minutes = self._dt_minutes(update_time)
+        return self._compute_terms(
+            target_temp,
+            indoor_temp,
+            dt_minutes,
+            self._integral,
+            kp=kp,
+            kd=kd,
+            feedforward_bias=feedforward_bias,
+            output_clamp=output_clamp,
+        )
+
     def compute(
         self,
         target_temp: float,
@@ -84,39 +148,36 @@ class PIController:
         brake_behavior: str = "freeze",
         decay_per_minute_on_brake: float = 0.98,
     ) -> PIResult:
-        if self._last_time is None:
-            dt_minutes = 1.0
-        else:
-            dt_seconds = update_time.timestamp() - self._last_time.timestamp()
-            dt_minutes = max(dt_seconds / 60.0, 0.01)
+        dt_minutes = self._dt_minutes(update_time)
         self._last_time = update_time
 
         error = target_temp - indoor_temp
-        p_term = kp * error
-
         if braking_active:
             if brake_behavior == "decay":
                 self._integral *= decay_per_minute_on_brake**dt_minutes
         else:
             self._integral += ki * error * dt_minutes
             self._integral = max(-integral_clamp, min(integral_clamp, self._integral))
-        i_term = self._integral
 
-        d_term = 0.0
-        if kd > 0 and dt_minutes > 0:
-            d_term = kd * (error - self._last_error) / dt_minutes
+        result = self._compute_terms(
+            target_temp,
+            indoor_temp,
+            dt_minutes,
+            self._integral,
+            kp=kp,
+            kd=kd,
+            feedforward_bias=feedforward_bias,
+            output_clamp=output_clamp,
+        )
         self._last_error = error
-
-        raw_output = -(p_term + i_term + d_term + feedforward_bias)
-        clamped = max(-output_clamp, min(output_clamp, raw_output))
 
         _LOGGER.debug(
             "PI: error=%.2f P=%.2f I=%.2f → offset=%.2f (dt=%.1f min, braking=%s)",
-            error,
-            p_term,
-            i_term,
-            clamped,
+            result.error,
+            result.p_term,
+            result.i_term,
+            result.offset,
             dt_minutes,
             braking_active,
         )
-        return PIResult(offset=clamped, p_term=p_term, i_term=i_term, error=error)
+        return result

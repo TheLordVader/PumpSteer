@@ -35,7 +35,14 @@ const TEXT = {
     hepsLabel: "Ekonomisk styrning (HEPS-v4)",
     hepsPassiveAdaptive: "Adaptiv reglering är passiv i HEPS 3.1.0-beta.1 (historik bevaras).",
     hepsPreheatOn: "HEPS-förvärmning aktiverad via Förvärmning-reglaget.",
+    hepsPreheatActive: "HEPS-förvärmning aktiverad och aktiv just nu.",
+    hepsPreheatStandby: "HEPS-förvärmning aktiverad (väntar på lönsamt fönster).",
     hepsPreheatOff: "HEPS-förvärmning avstängd via Förvärmning-reglaget.",
+    economicIntent: "Ekonomisk avsikt",
+    preheatStatus: "Förvärmning",
+    preheatStatusActive: "Aktiverad · aktiv nu",
+    preheatStatusStandby: "Aktiverad · vilande",
+    preheatStatusOff: "Avstängd",
     horizonRef: "Horisontreferens",
     recoveryWin: "Återhämtningsfönster",
     planBrakeHold: "återhämtningsbroms",
@@ -171,7 +178,14 @@ const TEXT = {
     hepsLabel: "Economic control (HEPS-v4)",
     hepsPassiveAdaptive: "Adaptive control is passive in HEPS 3.1.0-beta.1 (history preserved).",
     hepsPreheatOn: "HEPS preheating enabled via Preheat boost switch.",
+    hepsPreheatActive: "HEPS preheating enabled and active now.",
+    hepsPreheatStandby: "HEPS preheating enabled (standby until profitable window).",
     hepsPreheatOff: "HEPS preheating disabled via Preheat boost switch.",
+    economicIntent: "Economic intent",
+    preheatStatus: "Preheating",
+    preheatStatusActive: "Enabled · active now",
+    preheatStatusStandby: "Enabled · standby",
+    preheatStatusOff: "Disabled",
     horizonRef: "Horizon reference",
     recoveryWin: "Recovery window",
     planBrakeHold: "recovery hold",
@@ -751,13 +765,22 @@ class PumpSteerPanel extends HTMLElement {
     return a.status || "";
   }
 
+  _hepsSignedStrength(val) {
+    const sv = this._t === TEXT.sv;
+    const v = num(val) ?? 0;
+    const pct = Math.round(Math.abs(v) * 100);
+    if (pct === 0) return sv ? "ingen (0 %)" : "none (0%)";
+    const dir = v > 0 ? this._t.planBrake : this._t.planPreheat;
+    return sv ? `${dir} ${pct} %` : `${dir} ${pct}%`;
+  }
+
   _hepsExplanation(mode, a) {
     const sv = this._t === TEXT.sv;
     const unit = esc(a.current_price_unit || "");
     const price = `${this._fmt(a.current_price, 2)} ${unit}`.trim();
     const refPrice = `${this._fmt(a.price_reference, 2)} ${unit}`.trim();
-    const desired = Math.round(Math.abs(num(a.heps_desired_strength) ?? 0) * 100);
-    const applied = Math.round(Math.abs(num(a.heps_applied_strength) ?? 0) * 100);
+    const desired = num(a.heps_desired_strength) ?? 0;
+    const applied = num(a.heps_applied_strength) ?? 0;
     const recPrice = num(a.heps_recovery_price) !== null ? `${this._fmt(a.heps_recovery_price, 2)} ${unit}`.trim() : null;
     const recWindow = a.heps_recovery_start && a.heps_recovery_end
       ? `${this._time(a.heps_recovery_start)}–${this._time(a.heps_recovery_end)}`
@@ -765,19 +788,19 @@ class PumpSteerPanel extends HTMLElement {
     const recInfo = recPrice && recWindow
       ? (sv ? ` Återhämtningsfönster: ${recWindow} (${recPrice}).` : ` Recovery window: ${recWindow} (${recPrice}).`)
       : "";
-    const strengthInfo = (desired > 0 || applied > 0)
-      ? (sv ? ` Önskad styrka ${desired} %, applicerad ${applied} %.` : ` Desired strength ${desired}%, applied ${applied}%.`)
+    const strengthInfo = (Math.abs(desired) > 0.005 || Math.abs(applied) > 0.005)
+      ? ` ${this._t.economicIntent}: ${this._hepsSignedStrength(desired)}, ${this._t.appliedStrength.toLowerCase()}: ${this._hepsSignedStrength(applied)}.`
       : "";
     const reasons = {
       economic_brake: sv
-        ? `Elpriset (${price}) ger lönsam lastflytt mot återhämtningsfönstret.${strengthInfo}${recInfo}`
-        : `Price (${price}) justifies braking against the recovery window.${strengthInfo}${recInfo}`,
+        ? `Elpriset (${price}) ger lönsam lastflytt mot återhämtningsfönstret.${recInfo}`
+        : `Price (${price}) justifies braking against the recovery window.${recInfo}`,
       recovery_hold: sv
-        ? `Priset (${price}) är fortfarande för högt jämfört med kommande återhämtningsfönster – håller mjuk broms för att undvika dyr återhämtning.${strengthInfo}${recInfo}`
-        : `Price (${price}) remains high compared to the upcoming recovery window – holding soft brake to avoid costly recovery.${strengthInfo}${recInfo}`,
+        ? `Priset (${price}) är fortfarande för högt jämfört med kommande återhämtningsfönster – håller mjuk broms för att undvika dyr återhämtning.${recInfo}`
+        : `Price (${price}) remains high compared to the upcoming recovery window – holding soft brake to avoid costly recovery.${recInfo}`,
       economic_preheat: sv
-        ? `Elpriset (${price}) är tillräckligt billigt mot kommande högprisblock (${refPrice} referens) för ekonomisk förvärmning.${strengthInfo}`
-        : `Price (${price}) is low enough vs upcoming peak (${refPrice} reference) for economic preheating.${strengthInfo}`,
+        ? `Elpriset (${price}) är tillräckligt billigt mot kommande högprisblock (${refPrice} referens) för ekonomisk förvärmning.`
+        : `Price (${price}) is low enough vs upcoming peak (${refPrice} reference) for economic preheating.`,
       below_margin: sv
         ? `Elpriset (${price}) avviker inte tillräckligt från återhämtningsfönstret för att bära verkningsgradsförlusten.`
         : `Price (${price}) margin against the recovery window does not cover efficiency losses.`,
@@ -799,9 +822,14 @@ class PumpSteerPanel extends HTMLElement {
       preheat_disabled: sv
         ? `Förvärmning är avstängd via reglaget.`
         : `Preheating is disabled via the switch.`,
+      preheat_budget_reached: sv
+        ? `Förvärmningens tidsbudget inför kommande dyrblock är förbrukad.`
+        : `Preheating time budget for the upcoming expensive block has been reached.`,
     };
-    if (Object.hasOwn(reasons, a.heps_reason)) return reasons[a.heps_reason];
-    return sv ? `HEPS-v4 reglerar mot målet (${price}).` : `HEPS-v4 is regulating towards target (${price}).`;
+    const baseMsg = Object.hasOwn(reasons, a.heps_reason)
+      ? reasons[a.heps_reason]
+      : (sv ? `HEPS-v4 reglerar mot målet (${price}).` : `HEPS-v4 is regulating towards target (${price}).`);
+    return `${baseMsg}${strengthInfo}`;
   }
 
   _explain(mode, a) {
@@ -1282,13 +1310,15 @@ class PumpSteerPanel extends HTMLElement {
     out.hidden = false;
     out.style.left = f > 0.55 ? "auto" : `${(x + 10).toFixed(1)}px`;
     out.style.right = f > 0.55 ? `${(rect.width - x + 10).toFixed(1)}px` : "auto";
-    const strength = num(a.heps_applied_strength ?? a.brake_factor);
+    const strengthTxt = num(a.heps_applied_strength) !== null
+      ? this._hepsSignedStrength(a.heps_applied_strength)
+      : (num(a.brake_factor) !== null ? `${Math.round(Math.abs(num(a.brake_factor)) * 100)}%` : null);
     const offset = num(a.price_offset_c);
     out.innerHTML = `
       <b>${this._time(tt)} · ${esc(t.modes[a.mode] || a.mode || "")}</b>
       <div>${t.sIndoor} ${this._fmt(a.indoor_temperature)}° · ${t.sTarget} ${this._fmt(a.target_temperature)}°</div>
       <div>${t.sFake} ${this._fmt(r.s)}° · ${t.sOutdoor} ${this._fmt(a.outdoor_temperature)}°</div>
-      <div>${t.priceNow} ${this._fmt(a.current_price, 2)}${strength !== null ? ` · ${t.appliedStrength} ${Math.round(Math.abs(strength) * 100)}%` : ""}${offset !== null ? ` · ${t.priceOffset} ${offset > 0 ? "+" : ""}${this._fmt(offset, 1)}°` : ""}</div>`;
+      <div>${t.priceNow} ${this._fmt(a.current_price, 2)}${strengthTxt !== null ? ` · ${t.appliedStrength} ${esc(strengthTxt)}` : ""}${offset !== null ? ` · ${t.priceOffset} ${offset > 0 ? "+" : ""}${this._fmt(offset, 1)}°` : ""}</div>`;
     root.setAttribute("aria-valuenow", String(this._chartIndex));
     root.setAttribute("aria-valuetext", out.textContent.trim());
   }
@@ -1646,10 +1676,14 @@ class PumpSteerPanel extends HTMLElement {
     const confidence = num(a.thermal_confidence_percent);
     const mae = num(a.thermal_prediction_mae_c);
     const isHeps = a.control_strategy === "heps" || cfg?.control_strategy === "heps" || !!a.heps_reason;
-    const preheatOn = a.heps_preheat_active ?? (this._state("preheat")?.state === "on");
+    const preheatEnabled = a.heps_preheat_enabled ?? a.preheat_enabled ?? (this._state("preheat")?.state === "on");
+    const preheatActive = a.heps_preheat_active === true || a.mode === "preheating";
     const enabled = cfg?.adaptive_enabled === true || !!a.adaptive_reason;
+    const preheatText = !preheatEnabled
+      ? t.hepsPreheatOff
+      : (preheatActive ? t.hepsPreheatActive : t.hepsPreheatStandby);
     const hepsBlock = isHeps
-      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatOn ? t.hepsPreheatOn : t.hepsPreheatOff}</p><p class="small muted">${t.hepsPassiveAdaptive}</p>`
+      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${t.hepsPassiveAdaptive}</p>`
       : "";
     const adaptation = !isHeps && enabled ? `<h3>${t.adaptive}</h3>${learned ?
       this._stat(t.piHours, this._fmt(learned.pi_hours, 0))
@@ -1678,8 +1712,17 @@ class PumpSteerPanel extends HTMLElement {
     const outdoor = num(a.outdoor_temperature);
     const signal = num(a.fake_outdoor_temperature) ?? (mode === "unknown" ? null : num(ctrl.state));
     const delta = (value) => `${value > 0 ? "+" : ""}${this._fmt(value, 2)} °C`;
+    const isHeps = a.control_strategy === "heps" || !!a.heps_reason;
+    const preheatEnabled = a.heps_preheat_enabled ?? a.preheat_enabled ?? (this._state("preheat")?.state === "on");
+    const preheatActive = a.heps_preheat_active === true || mode === "preheating";
+    const hepsStats = isHeps
+      ? (num(a.heps_desired_strength) !== null ? this._stat(t.economicIntent, esc(this._hepsSignedStrength(a.heps_desired_strength))) : "")
+        + (num(a.heps_applied_strength) !== null ? this._stat(t.appliedStrength, esc(this._hepsSignedStrength(a.heps_applied_strength))) : "")
+        + this._stat(t.preheatStatus, esc(!preheatEnabled ? t.preheatStatusOff : (preheatActive ? t.preheatStatusActive : t.preheatStatusStandby)))
+      : "";
     const body = this._stat(t.recentDecision, esc(updated)) + this._stat(t.status, esc(this._statusText(a) || "–"))
       + (outdoor !== null && signal !== null ? this._stat(t.temperatureDiff, delta(signal - outdoor)) : "")
+      + hepsStats
       + (num(a.adaptive_base_signal_c) !== null ? this._stat(t.baseSignal, this._temp(a.adaptive_base_signal_c)) : "")
       + (num(a.adaptive_delta_c) !== null ? this._stat(t.signalChange, delta(a.adaptive_delta_c)) : "")
       + this._pumpReport(a.heatpump_advice);
@@ -1693,7 +1736,7 @@ class PumpSteerPanel extends HTMLElement {
     const isHeps = a.control_strategy === "heps" || !!a.heps_reason;
     const thresholds = isHeps
       ? (num(a.price_reference) !== null ? `${t.horizonRef} ${this._fmt(a.price_reference, 2)}` : "")
-      : (num(a.p30) !== null && num(a.p80) !== null ? `P30 ${this._fmt(a.p30, 2)} · P80 ${this._fmt(a.p80, 2)}` : "");
+      : (num(a.p30) !== null && num(a.p80) !== null ? `${t.thresholds} · P30 ${this._fmt(a.p30, 2)} · P80 ${this._fmt(a.p80, 2)}` : "");
     const recFoot = isHeps && num(a.heps_recovery_price) !== null && a.heps_recovery_start && a.heps_recovery_end
       ? ` · ${t.recoveryWin} ${this._time(a.heps_recovery_start)}–${this._time(a.heps_recovery_end)} (${this._fmt(a.heps_recovery_price, 2)})`
       : "";
@@ -1703,7 +1746,7 @@ class PumpSteerPanel extends HTMLElement {
       <small>${t.nightMin} ${this._temp(outlook.attributes?.night_min_temp)} · ${esc(t.outlookStates[outlook.state] || outlook.state)}</small></span></div>` : "";
     return `<section class="card plan"><div class="plan-head"><div><h2>${t.planTitle}</h2><span class="small muted">${t.next24}</span></div>${weather}</div>
       ${this._priceChart(a, this._state("preheat")?.state === "on")}
-      ${thresholds ? `<div class="small muted plan-foot">${isHeps ? t.horizonRef : t.thresholds} · ${thresholds}${recFoot}${priceCat ? ` · ${t.now} ${priceCat.toLowerCase()}` : ""}</div>` : ""}
+      ${thresholds ? `<div class="small muted plan-foot">${thresholds}${recFoot}${priceCat ? ` · ${t.now} ${priceCat.toLowerCase()}` : ""}</div>` : ""}
     </section>`;
   }
 

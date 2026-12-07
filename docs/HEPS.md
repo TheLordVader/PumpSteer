@@ -33,9 +33,9 @@
 ## 3. Ekonomisk förvärmning och orsaksåtgärder
 
 HEPS-förvärmningen styrs av befintligt `switch.pumpsteer_preheat_boost`-reglage:
-- Skannar i **verklig tid** ($\text{clamp}(0.25\,\tau, 4\text{ h}, 10\text{ h})$) efter första sammanhängande dyrblock $\ge 30\text{ min}$, värderar blockets medelpris mot $\text{shifted\_cost}(p_0, \eta_{\text{COP}} \cdot e^{-\Delta t_{\text{mid}}/\tau})$ och budgeterar högst $\text{clamp}(\text{block\_min}, 30\text{ min}, 180\text{ min})$ bland de billigaste intervallen med tie-break närmast blocket.
+- Skannar i **verklig tid** ($\text{clamp}(0.25\,\tau, 4\text{ h}, 10\text{ h})$) efter första sammanhängande dyrblock $\ge 30\text{ min}$, värderar blockets medelpris mot $\text{shifted\_cost}(p_0, \eta_{\text{COP}} \cdot e^{-\Delta t_{\text{mid}}/\tau})$ och budgeterar högst $\text{clamp}(\text{block\_min}, 30\text{ min}, 180\text{ min})$ ackumulerat per överlappande dyrblock bland de billigaste intervallen med tie-break närmast blocket.
 - **Två orsaksåtgärder från offline-analysen:**
-  1. **Rensad negativ PI-integral vid broms under mål:** `PIController.clear_negative_integral()` förhindrar att negativ integral från ett tidigare förvärmningsöverskott förvärrar efterföljande köldunderskott under bromsning.
+  1. **Rensad negativ PI-integral vid broms under mål:** `PIController.clear_negative_integral()` rensar endast negativ integral när HEPS faktiskt går från föregående förvärmning in i bromsning under mål (bevarar legitim negativ integral vid vanlig bromsning).
   2. **Icke-staplande förvärmningsboost:** `effective_boost = max(0.0, raw_boost - 0.5 * max(0.0, pi_demand))` förhindrar att full `+4 °C` boost staplas ovanpå ett redan högt positivt PI-behov och minskar därmed effekttopparna.
 
 ---

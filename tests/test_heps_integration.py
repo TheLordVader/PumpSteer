@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 from test_safe_mode_output import setup_sensor  # noqa: F401
 
 from custom_components.pumpsteer.const import CONTROL_STRATEGY_OPTION
+from custom_components.pumpsteer.control import PIController
 from custom_components.pumpsteer.price_planner import PriceInterval
 from custom_components.pumpsteer.savings import SavingsEstimator, SavingsSample
 from custom_components.pumpsteer.sensor import (
@@ -132,6 +133,7 @@ def test_heps_preheat_on_preheats_clears_negative_integral_and_non_stacks(
 
     # Simulate stale negative PI integral from prior overshoot, then step into braking below target
     sensor._pi._integral = -3.0
+    sensor._heps_had_preheat = True
     _set_intervals(sensor, [5.0] * 8 + [1.0] * 16, clock[0])
     states["sensor.indoor"].state = "20.5"
     for _ in range(5):
@@ -205,3 +207,181 @@ def test_savings_estimator_respects_shift_efficiency():
     )
     # 5 min * 10 C * 0.10 kWh/C/h = 1/12 kWh; (2.0 - 1.5 / 0.88) / 12
     assert abs(added - ((2.0 - 1.5 / 0.88) / 12.0)) < 1e-6
+
+
+def test_heps_cross_sign_guards_always_precede_applied_state(request, monkeypatch):
+    # 1. Active brake (+0.8) + comfort_floor + cheap preheat desired -> never keep positive brake
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=True)
+    sensor._heps_applied = 0.8
+    sensor._heps_last_t = clock[0] - timedelta(minutes=1)
+    states["sensor.indoor"].state = "19.5"  # comfort_floor = 21.0 - 1.5 = 19.5
+    _set_intervals(sensor, [0.4] * 4 + [5.0] * 4 + [1.5] * 16, clock[0])
+    asyncio.run(sensor.async_update())
+    attrs = sensor.extra_state_attributes
+    assert attrs["heps_applied_strength"] <= 0.0
+    assert attrs["mode"] != MODE_BRAKING
+    assert attrs["heps_reason"] == "comfort_floor"
+
+    # 2. Active preheat (-0.8) + preheat_ceiling + expensive brake desired -> never keep negative preheat
+    sensor2, states2, clock2 = _setup_heps(request, monkeypatch, preheat_on=True)
+    sensor2._heps_applied = -0.8
+    sensor2._heps_last_t = clock2[0] - timedelta(minutes=1)
+    states2["sensor.indoor"].state = "21.8"  # ceiling = 21.0 + 0.7 = 21.7
+    _set_intervals(sensor2, [5.0] * 8 + [1.0] * 16, clock2[0])
+    asyncio.run(sensor2.async_update())
+    attrs2 = sensor2.extra_state_attributes
+    assert attrs2["heps_applied_strength"] >= 0.0
+    assert attrs2["mode"] != MODE_PREHEAT
+    assert attrs2["heps_reason"] == "preheat_ceiling"
+
+    # 3. Active preheat (-0.8) + preheat switch turned OFF + expensive brake desired -> never keep negative preheat
+    sensor3, states3, clock3 = _setup_heps(request, monkeypatch, preheat_on=False)
+    sensor3._heps_applied = -0.8
+    sensor3._heps_last_t = clock3[0] - timedelta(minutes=1)
+    states3["sensor.indoor"].state = "21.0"
+    _set_intervals(sensor3, [5.0] * 8 + [1.0] * 16, clock3[0])
+    asyncio.run(sensor3.async_update())
+    attrs3 = sensor3.extra_state_attributes
+    assert attrs3["heps_applied_strength"] >= 0.0
+    assert attrs3["mode"] != MODE_PREHEAT
+    assert attrs3["heps_reason"] == "preheat_disabled"
+
+
+def test_clear_negative_integral_scoped_to_prior_preheat_and_pi_preview_matches_clamp(
+    request, monkeypatch
+):
+    # Without prior preheat, braking below target must preserve legitimate negative PI integral
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+    sensor._pi._integral = -2.0
+    sensor._heps_had_preheat = False
+    states["sensor.indoor"].state = "20.5"
+    _set_intervals(sensor, [5.0] * 8 + [1.0] * 16, clock[0])
+    asyncio.run(sensor.async_update())
+    assert sensor.extra_state_attributes["mode"] == MODE_BRAKING
+    assert sensor.extra_state_attributes["pi_i_term"] == -2.0
+
+    # PIController.preview matches PIController.compute(braking_active=True) including output_clamp & kd
+    pi = PIController()
+    pi._integral = -1.5
+    pi._last_error = 0.5
+    pi._last_time = clock[0] - timedelta(minutes=5)
+    prev = pi.preview(
+        21.0, 14.0, 2.0, 1.0, clock[0], kp=2.4, ki=0.035, kd=0.5, output_clamp=12.0
+    )
+    comp = pi.compute(
+        21.0,
+        14.0,
+        2.0,
+        1.0,
+        clock[0],
+        braking_active=True,
+        kp=2.4,
+        ki=0.035,
+        kd=0.5,
+        output_clamp=12.0,
+    )
+    assert prev == comp
+
+
+def test_heps_preheat_budget_accumulates_and_preheat_status_attributes(
+    request, monkeypatch
+):
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=True)
+    # 2h rising cheap prices before 1h expensive block (budget = 60 min)
+    prices = [0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1] + [5.0] * 4 + [1.5] * 16
+    step = timedelta(minutes=15)
+    t_start = clock[0]
+    ivs = [
+        PriceInterval(start=t_start + step * i, end=t_start + step * (i + 1), price=p)
+        for i, p in enumerate(prices)
+    ]
+
+    preheat_minutes = 0.0
+    desired_preheat_minutes = 0.0
+    saw_budget_reached = False
+    # Step 5 minutes at a time across the 2h cheap window
+    for m in range(0, 120, 5):
+        now = t_start + timedelta(minutes=m)
+        clock[0] = now
+        states["sensor.indoor"].last_reported = now
+        states["sensor.outdoor"].last_reported = now
+        slot_idx = m // 15
+
+        async def _fake_get_prices(cfg, n, _idx=slot_idx):
+            sensor._current_price = prices[_idx]
+            sensor._current_price_unit = "SEK/kWh"
+            sensor._price_reference = sum(prices) / len(prices)
+            sensor._heps_intervals = ivs
+            return prices, ["normal"] * len(prices), 15, _idx
+
+        sensor._get_prices = _fake_get_prices
+        asyncio.run(sensor.async_update())
+        attrs = sensor.extra_state_attributes
+        if attrs["heps_desired_strength"] < 0.0:
+            desired_preheat_minutes += 5.0
+        if attrs["mode"] == MODE_PREHEAT:
+            preheat_minutes += 5.0
+        if attrs["heps_reason"] == "preheat_budget_reached":
+            saw_budget_reached = True
+
+    # Planner stops requesting preheat at exact 60 min budget; ramp_out (15 min) tapers off smoothly
+    assert desired_preheat_minutes <= 60.0
+    assert preheat_minutes <= 75.0
+    assert saw_budget_reached is True
+    assert sensor.extra_state_attributes["heps_preheat_enabled"] is True
+
+    # During braking with preheat switch ON: enabled=True, active=False
+    _set_intervals(sensor, [5.0] * 8 + [1.0] * 16, clock[0] + timedelta(minutes=5))
+    clock[0] += timedelta(minutes=5)
+    states["sensor.indoor"].last_reported = clock[0]
+    states["sensor.outdoor"].last_reported = clock[0]
+    asyncio.run(sensor.async_update())
+    attrs = sensor.extra_state_attributes
+    assert attrs["mode"] == MODE_BRAKING
+    assert attrs["heps_preheat_enabled"] is True
+    assert attrs["heps_preheat_active"] is False
+
+
+def test_heps_resets_state_on_error_and_strategy_switch_preserving_base_restore(
+    request, monkeypatch
+):
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=True)
+    sensor._heps_applied = 0.65
+    sensor._heps_last_t = clock[0]
+    sensor._heps_preheat_used_minutes = 30.0
+    sensor._heps_had_preheat = True
+
+    # Unexpected error during _do_update() must clear HEPS state
+    monkeypatch.setattr(
+        sensor, "_do_update", AsyncMock(side_effect=RuntimeError("boom"))
+    )
+    asyncio.run(sensor.async_update())
+    assert sensor._heps_applied == 0.0
+    assert sensor._heps_last_t is None
+    assert sensor._heps_preheat_used_minutes == 0.0
+    assert sensor._heps_had_preheat is False
+
+    # Switching heps -> base -> heps resets HEPS and Base ramp state cleanly
+    sensor2, states2, clock2 = _setup_heps(request, monkeypatch, preheat_on=False)
+    sensor2._heps_applied = 0.7
+    sensor2._heps_last_t = clock2[0]
+    sensor2._handle_strategy_transition("base", clock2[0])
+    assert sensor2._control_strategy == "base"
+    assert sensor2._heps_applied == 0.0
+    assert sensor2._heps_last_t is None
+
+    sensor2._brake_ramp = 0.9
+    sensor2._was_braking_last_cycle = True
+    sensor2._handle_strategy_transition("heps", clock2[0] + timedelta(minutes=1))
+    assert sensor2._control_strategy == "heps"
+    assert sensor2._brake_ramp == 0.0
+    assert sensor2._was_braking_last_cycle is False
+
+    # Base entry initialized with strategy='base' keeps restored _brake_ramp on first update
+    base, states_b, clock_b = request.getfixturevalue("setup_sensor")
+    base._config_entry.options[CONTROL_STRATEGY_OPTION] = "base"
+    sensor_b = PumpSteerSensor(base.hass, base._config_entry)
+    assert sensor_b._control_strategy == "base"
+    sensor_b._brake_ramp = 0.5
+    sensor_b._handle_strategy_transition("base", clock_b[0])
+    assert sensor_b._brake_ramp == 0.5
