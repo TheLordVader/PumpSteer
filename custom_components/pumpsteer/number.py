@@ -130,11 +130,11 @@ class PumpSteerNumberEntity(RestoreNumber, NumberEntity):
         if self.entity_description.key == "aggressiveness":
             return {
                 "description_0": "No price control, pure comfort",
-                "description_1": "Very gentle, barely noticeable",
-                "description_2": "Mild saving",
-                "description_3": "Balanced (recommended)",
-                "description_4": "Aggressive saving",
-                "description_5": "Maximum saving, can get cold",
+                "description_1": "Very gentle, high profit margin required, minimal comfort swing (0.5 °C)",
+                "description_2": "Mild saving, conservative comfort margin (1.0 °C)",
+                "description_3": "Balanced economic optimization (recommended, 1.5 °C margin)",
+                "description_4": "Active economic optimization, wider comfort leeway (2.0 °C)",
+                "description_5": "Maximum economic leeway, widest comfort margin (3.0 °C)",
             }
 
         if self.entity_description.key == "house_inertia":

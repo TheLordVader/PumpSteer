@@ -46,6 +46,7 @@ def setup_sensor(monkeypatch, request):
             "aggressiveness": 3,
             "house_inertia": 2,
             "preheat_boost_enabled": False,
+            "control_strategy": "base",
         },
     )
     return PumpSteerSensor(

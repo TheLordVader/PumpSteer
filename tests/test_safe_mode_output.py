@@ -49,6 +49,7 @@ def setup_sensor(monkeypatch):
             "modbus_service": "test_output.set_value",
             "modbus_payload_template": "{{ {'value': fake_temp} }}",
             "modbus_interval_minutes": 7,
+            "control_strategy": "base",
         },
     )
     registry = SimpleNamespace(

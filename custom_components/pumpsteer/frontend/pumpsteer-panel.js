@@ -30,7 +30,17 @@ const TEXT = {
     sessions: "Verifierade perioder", piHours: "Observerade timmar med vanlig PI-styrning", recoveries: "Avslutade återhämtningar",
     recoveryShortfall: "Typiskt underskott under mål, andel av komfortmarginalen",
     adaptive: "Adaptiv styrning", baseOnly: "Base-styrning", waitingEvidence: "Väntar på inlärningsunderlag",
-    thermalHelp: "Modellen lär sig hur snabbt huset svalnar när PumpSteer bromsar värmen.",
+    thermalHelp: "Passiv diagnostik: lär sig hur snabbt huset svalnar när PumpSteer bromsar värmen.",
+    maeLabel: "Prediktionsfel (MAE)",
+    hepsLabel: "Ekonomisk styrning (HEPS-v4)",
+    hepsPassiveAdaptive: "Adaptiv reglering är passiv i HEPS 3.1.0-beta.1 (historik bevaras).",
+    hepsPreheatOn: "HEPS-förvärmning aktiverad via Förvärmning-reglaget.",
+    hepsPreheatOff: "HEPS-förvärmning avstängd via Förvärmning-reglaget.",
+    horizonRef: "Horisontreferens",
+    recoveryWin: "Återhämtningsfönster",
+    planBrakeHold: "återhämtningsbroms",
+    appliedStrength: "Applicerad styrka",
+    priceOffset: "Prispåslag",
     tech: "Tekniska uppgifter", baseSignal: "Ordinarie Base-signal", signalChange: "Adaptiv ändring",
     recentDecision: "Senaste styrbeslut", noRanges: "Elpriset saknas för perioden.", commandError: "Home Assistant kunde inte utföra ändringen.",
     safeReasons: { temperatures_changed: "Temperaturunderlaget ändrades under beräkningen.", starting: "Väntar på att Home Assistant startar.", missing_temperatures: "Temperaturunderlag saknas.", missing_prices: "Elprisunderlag saknas." },
@@ -49,9 +59,9 @@ const TEXT = {
     cheap: "Billigt",
     normal: "Normalt",
     expensive: "Dyrt",
-    plan: "Förväntad åtgärd",
+    plan: "Planerad åtgärd (prognos)",
     planBrake: "broms",
-    planPreheat: "förvärmning möjlig",
+    planPreheat: "förvärmning",
     planNormal: "normal",
     noPlan: "Ingen prisplan ännu – väntar på nästa uppdatering.",
     why: "Varför?",
@@ -67,7 +77,7 @@ const TEXT = {
     rangeName: { 7: "senaste 7 dagarna", 30: "senaste 30 dagarna", 365: "senaste året" },
     noStats: "Ingen statistik ännu. Home Assistant sammanställer den en gång i timmen.",
     collecting: "Samlar data – staplarna fylls på dag för dag. Besparing uppstår bara när PumpSteer bromsar eller förvärmer.",
-    estimateNote: "Uppskattning, inte mätning. Justera kWh per °C och timme under integrationens alternativ.",
+    estimateNote: "Verkningsgradsjusterad styrsignaluppskattning, inte verifierad nettobesparing. Justera kWh per °C och timme under integrationens alternativ.",
     settings: "Inställningar",
     aggressiveness: "Sparnivå",
     aggrNames: ["Av – bara komfort", "Mycket försiktig", "Försiktig", "Balanserad", "Sparsam", "Max besparing"],
@@ -101,7 +111,7 @@ const TEXT = {
       aggressiveness: (n) =>
         n === 0
           ? "Nivå 0 stänger av all prisstyrning. PumpSteer håller bara innetemperaturen mot målet med PI-reglering."
-          : `Hur hårt PumpSteer får spara. På nivå ${n} bromsar den vid dyr el men släpper bromsen om inne går under målet −${COMFORT_DROP[n].toLocaleString("sv")}°. Vid förvärmning får inne bli högst +${PREHEAT_HEADROOM[n].toLocaleString("sv")}° över målet. Högre nivå = större besparing men större temperatursvängningar.`,
+          : `Anger ekonomisk handlingsfrihet och komfortutrymme. Högre nivå ger större ekonomiskt handlingsutrymme, aldrig omotiverad bromsning. På nivå ${n} tillåts nedgång till målet −${COMFORT_DROP[n].toLocaleString("sv")}° och förvärmning upp till +${PREHEAT_HEADROOM[n].toLocaleString("sv")}° över målet.`,
       target_temperature: () =>
         "Innetemperaturen PumpSteer styr mot. PI-regulatorn justerar signalen till värmepumpen så att inne hamnar här, och både bromsens komfortgräns och förvärmningens tak räknas från detta värde.",
       preheat: () =>
@@ -156,7 +166,17 @@ const TEXT = {
     sessions: "Validated periods", piHours: "Observed hours under ordinary PI control", recoveries: "Completed recoveries",
     recoveryShortfall: "Typical shortfall below target, as a share of the comfort margin",
     adaptive: "Adaptive control", baseOnly: "Base control", waitingEvidence: "Waiting for learning data",
-    thermalHelp: "The model learns how quickly the house cools while PumpSteer brakes heating.",
+    thermalHelp: "Passive diagnostics: learns how quickly the house cools while PumpSteer brakes heating.",
+    maeLabel: "Prediction error (MAE)",
+    hepsLabel: "Economic control (HEPS-v4)",
+    hepsPassiveAdaptive: "Adaptive control is passive in HEPS 3.1.0-beta.1 (history preserved).",
+    hepsPreheatOn: "HEPS preheating enabled via Preheat boost switch.",
+    hepsPreheatOff: "HEPS preheating disabled via Preheat boost switch.",
+    horizonRef: "Horizon reference",
+    recoveryWin: "Recovery window",
+    planBrakeHold: "recovery hold",
+    appliedStrength: "Applied strength",
+    priceOffset: "Price offset",
     tech: "Technical details", baseSignal: "Ordinary Base signal", signalChange: "Adaptive change",
     recentDecision: "Last control decision", noRanges: "No prices for this period.", commandError: "Home Assistant could not apply the change.",
     safeReasons: { temperatures_changed: "The temperature inputs changed during the calculation.", starting: "Waiting for Home Assistant to start.", missing_temperatures: "Temperature data is missing.", missing_prices: "Electricity price data is missing." },
@@ -175,9 +195,9 @@ const TEXT = {
     cheap: "Cheap",
     normal: "Normal",
     expensive: "Expensive",
-    plan: "Expected action",
+    plan: "Planned action (forecast)",
     planBrake: "brake",
-    planPreheat: "preheat possible",
+    planPreheat: "preheat",
     planNormal: "normal",
     noPlan: "No price plan yet – waiting for the next update.",
     why: "Why?",
@@ -193,7 +213,7 @@ const TEXT = {
     rangeName: { 7: "last 7 days", 30: "last 30 days", 365: "last year" },
     noStats: "No statistics yet. Home Assistant compiles them once per hour.",
     collecting: "Collecting data – bars fill in day by day. Savings only accrue while PumpSteer brakes or preheats.",
-    estimateNote: "An estimate, not a measurement. Tune kWh per °C and hour in the integration options.",
+    estimateNote: "Efficiency-adjusted control-signal estimate, not a verified net saving. Tune kWh per °C and hour in the integration options.",
     settings: "Settings",
     aggressiveness: "Saving level",
     aggrNames: ["Off – comfort only", "Very gentle", "Gentle", "Balanced", "Saving", "Max saving"],
@@ -227,7 +247,7 @@ const TEXT = {
       aggressiveness: (n) =>
         n === 0
           ? "Level 0 turns off all price control. PumpSteer only holds the indoor temperature at target with PI control."
-          : `How hard PumpSteer may save. At level ${n} it brakes on expensive power but releases the brake if indoor drops below target −${COMFORT_DROP[n]}°. When preheating, indoor may rise at most +${PREHEAT_HEADROOM[n]}° above target. Higher level = more saving but larger temperature swings.`,
+          : `Sets economic leeway and comfort margin. Higher levels grant wider economic freedom, never unmotivated braking. At level ${n}, indoor may dip to target −${COMFORT_DROP[n]}° and preheat up to +${PREHEAT_HEADROOM[n]}° above target.`,
       target_temperature: () =>
         "The indoor temperature PumpSteer steers towards. The PI controller adjusts the signal to the heat pump so indoor ends up here; the brake's comfort floor and the preheat ceiling are both counted from this value.",
       preheat: () =>
@@ -731,9 +751,65 @@ class PumpSteerPanel extends HTMLElement {
     return a.status || "";
   }
 
+  _hepsExplanation(mode, a) {
+    const sv = this._t === TEXT.sv;
+    const unit = esc(a.current_price_unit || "");
+    const price = `${this._fmt(a.current_price, 2)} ${unit}`.trim();
+    const refPrice = `${this._fmt(a.price_reference, 2)} ${unit}`.trim();
+    const desired = Math.round(Math.abs(num(a.heps_desired_strength) ?? 0) * 100);
+    const applied = Math.round(Math.abs(num(a.heps_applied_strength) ?? 0) * 100);
+    const recPrice = num(a.heps_recovery_price) !== null ? `${this._fmt(a.heps_recovery_price, 2)} ${unit}`.trim() : null;
+    const recWindow = a.heps_recovery_start && a.heps_recovery_end
+      ? `${this._time(a.heps_recovery_start)}–${this._time(a.heps_recovery_end)}`
+      : null;
+    const recInfo = recPrice && recWindow
+      ? (sv ? ` Återhämtningsfönster: ${recWindow} (${recPrice}).` : ` Recovery window: ${recWindow} (${recPrice}).`)
+      : "";
+    const strengthInfo = (desired > 0 || applied > 0)
+      ? (sv ? ` Önskad styrka ${desired} %, applicerad ${applied} %.` : ` Desired strength ${desired}%, applied ${applied}%.`)
+      : "";
+    const reasons = {
+      economic_brake: sv
+        ? `Elpriset (${price}) ger lönsam lastflytt mot återhämtningsfönstret.${strengthInfo}${recInfo}`
+        : `Price (${price}) justifies braking against the recovery window.${strengthInfo}${recInfo}`,
+      recovery_hold: sv
+        ? `Priset (${price}) är fortfarande för högt jämfört med kommande återhämtningsfönster – håller mjuk broms för att undvika dyr återhämtning.${strengthInfo}${recInfo}`
+        : `Price (${price}) remains high compared to the upcoming recovery window – holding soft brake to avoid costly recovery.${strengthInfo}${recInfo}`,
+      economic_preheat: sv
+        ? `Elpriset (${price}) är tillräckligt billigt mot kommande högprisblock (${refPrice} referens) för ekonomisk förvärmning.${strengthInfo}`
+        : `Price (${price}) is low enough vs upcoming peak (${refPrice} reference) for economic preheating.${strengthInfo}`,
+      below_margin: sv
+        ? `Elpriset (${price}) avviker inte tillräckligt från återhämtningsfönstret för att bära verkningsgradsförlusten.`
+        : `Price (${price}) margin against the recovery window does not cover efficiency losses.`,
+      no_recovery_window: sv
+        ? `Inget komplett billigare 2-timmars återhämtningsfönster ryms inom 8 timmar – broms avstår.`
+        : `No complete cheaper 2-hour recovery window fits within 8 hours – holding off braking.`,
+      non_positive_price: sv
+        ? `Elpriset (${price}) är noll eller negativt – ingen bromsning.`
+        : `Price (${price}) is zero or negative – no braking.`,
+      short_spike: sv
+        ? `Kort pristopp under 30 min – avstår från broms.`
+        : `Short price spike under 30 min – holding off braking.`,
+      comfort_floor: sv
+        ? `Komfortgolvet (${this._fmt(a.comfort_floor_c)}°) är nått – ekonomisk broms släppt omedelbart.`
+        : `Comfort floor (${this._fmt(a.comfort_floor_c)}°) reached – economic brake released immediately.`,
+      preheat_ceiling: sv
+        ? `Förvärmningens komforttak (${this._fmt(a.preheat_ceiling_c)}°) är nått – förvärmning avslutad.`
+        : `Preheat comfort ceiling (${this._fmt(a.preheat_ceiling_c)}°) reached – preheating stopped.`,
+      preheat_disabled: sv
+        ? `Förvärmning är avstängd via reglaget.`
+        : `Preheating is disabled via the switch.`,
+    };
+    if (Object.hasOwn(reasons, a.heps_reason)) return reasons[a.heps_reason];
+    return sv ? `HEPS-v4 reglerar mot målet (${price}).` : `HEPS-v4 is regulating towards target (${price}).`;
+  }
+
   _explain(mode, a) {
     const t = this._t;
     const sv = t === TEXT.sv;
+    if ((a.control_strategy === "heps" || a.heps_reason) && !["summer_mode", "precool", "holiday", "safe_mode", "error"].includes(mode) && num(a.aggressiveness) !== 0) {
+      return this._hepsExplanation(mode, a);
+    }
     const unit = esc(a.current_price_unit || "");
     const price = `${this._fmt(a.current_price, 2)} ${unit}`.trim();
     const brakeOffset = num(a.price_offset_c);
@@ -758,19 +834,9 @@ class PumpSteerPanel extends HTMLElement {
           ? `Kort billigare paus mellan två dyra perioder – bromsen hålls kvar i stället för att släppa och ta i igen.`
           : `Short cheaper gap between two expensive periods – the brake is held instead of releasing and re-engaging.`;
       case "preheating": {
-        if (!a.adaptive_reason && a.experience_boost_factor == null) {
-          return sv
-            ? `Dyr el om ${minTxt} och kallt väder väntas. Huset värms ${this._fmt(a.preheat_boost_c)}° extra medan elen är billigare.`
-            : `Expensive power in ${minTxt} and cold weather ahead. The house is heated ${this._fmt(a.preheat_boost_c)}° extra while power is cheaper.`;
-        }
-        const factor = num(a.experience_boost_factor);
-        const reduction = factor !== null && factor < 1 ? Math.round(100 * (1 - factor)) : 0;
-        const reason = reduction ? (sv
-          ? ` Tidigare PI-timmar med stigande innetemperatur minskade tillägget med ${reduction} %.`
-          : ` Earlier PI hours with rising indoor temperatures reduced the boost by ${reduction}%.`) : "";
-        return (sv
+        return sv
           ? `Dyr el om ${minTxt} och kallt väder väntas. Förvärmningstillägget till PI-signalen är ${this._fmt(a.preheat_boost_c)} °C.`
-          : `Expensive power in ${minTxt} and cold weather ahead. The preheat boost on the PI signal is ${this._fmt(a.preheat_boost_c)} °C.`) + reason;
+          : `Expensive power in ${minTxt} and cold weather ahead. The preheat boost on the PI signal is ${this._fmt(a.preheat_boost_c)} °C.`;
       }
       case "precool":
         return sv
@@ -819,6 +885,19 @@ class PumpSteerPanel extends HTMLElement {
       .join("");
     const planRow = plan
       .map((p) => {
+        if (p.planned_action) {
+          const str = num(p.planned_strength) ?? 0;
+          const color = p.planned_action === "braking"
+            ? MODE_COLOR.braking
+            : p.planned_action === "recovery_hold"
+              ? MODE_COLOR.brake_hold
+              : p.planned_action === "preheating"
+                ? MODE_COLOR.preheating
+                : "var(--ps-track)";
+          const op = p.planned_action === "normal" ? 1 : (0.35 + 0.65 * Math.min(1, Math.max(0, str))).toFixed(2);
+          const tip = `${this._time(p.start)} · ${p.planned_action} (${Math.round(str * 100)}%)`;
+          return `<div class="seg" title="${esc(tip)}" style="background:${color};opacity:${op}"></div>`;
+        }
         const c = p.category === "expensive" ? MODE_COLOR.braking : p.category === "cheap" && preheatOn ? MODE_COLOR.preheating : "var(--ps-track)";
         return `<div class="seg" style="background:${c}"></div>`;
       })
@@ -849,6 +928,7 @@ class PumpSteerPanel extends HTMLElement {
         <span><i style="background:${CAT_COLOR.expensive}"></i>${t.expensive}</span>
         <span class="sep"></span>
         <span><i style="background:${MODE_COLOR.braking}"></i>${t.planBrake}</span>
+        <span><i style="background:${MODE_COLOR.brake_hold}"></i>${t.planBrakeHold}</span>
         <span><i style="background:${MODE_COLOR.preheating}"></i>${t.planPreheat}</span>
       </div>`;
   }
@@ -1202,11 +1282,13 @@ class PumpSteerPanel extends HTMLElement {
     out.hidden = false;
     out.style.left = f > 0.55 ? "auto" : `${(x + 10).toFixed(1)}px`;
     out.style.right = f > 0.55 ? `${(rect.width - x + 10).toFixed(1)}px` : "auto";
+    const strength = num(a.heps_applied_strength ?? a.brake_factor);
+    const offset = num(a.price_offset_c);
     out.innerHTML = `
       <b>${this._time(tt)} · ${esc(t.modes[a.mode] || a.mode || "")}</b>
       <div>${t.sIndoor} ${this._fmt(a.indoor_temperature)}° · ${t.sTarget} ${this._fmt(a.target_temperature)}°</div>
       <div>${t.sFake} ${this._fmt(r.s)}° · ${t.sOutdoor} ${this._fmt(a.outdoor_temperature)}°</div>
-      <div>${t.priceNow} ${this._fmt(a.current_price, 2)}</div>`;
+      <div>${t.priceNow} ${this._fmt(a.current_price, 2)}${strength !== null ? ` · ${t.appliedStrength} ${Math.round(Math.abs(strength) * 100)}%` : ""}${offset !== null ? ` · ${t.priceOffset} ${offset > 0 ? "+" : ""}${this._fmt(offset, 1)}°` : ""}</div>`;
     root.setAttribute("aria-valuenow", String(this._chartIndex));
     root.setAttribute("aria-valuetext", out.textContent.trim());
   }
@@ -1562,19 +1644,30 @@ class PumpSteerPanel extends HTMLElement {
     const t = this._t;
     const learned = a.adaptive_learning;
     const confidence = num(a.thermal_confidence_percent);
+    const mae = num(a.thermal_prediction_mae_c);
+    const isHeps = a.control_strategy === "heps" || cfg?.control_strategy === "heps" || !!a.heps_reason;
+    const preheatOn = a.heps_preheat_active ?? (this._state("preheat")?.state === "on");
     const enabled = cfg?.adaptive_enabled === true || !!a.adaptive_reason;
-    const adaptation = enabled ? `<h3>${t.adaptive}</h3>${learned ?
+    const hepsBlock = isHeps
+      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatOn ? t.hepsPreheatOn : t.hepsPreheatOff}</p><p class="small muted">${t.hepsPassiveAdaptive}</p>`
+      : "";
+    const adaptation = !isHeps && enabled ? `<h3>${t.adaptive}</h3>${learned ?
       this._stat(t.piHours, this._fmt(learned.pi_hours, 0))
       + (num(learned.pi_change_c_per_hour) === null ? "" : this._stat(t.piDrift, `${this._fmt(learned.pi_change_c_per_hour, 2)} °C/h`))
       + this._stat(t.recoveries, this._fmt(learned.recoveries, 0))
       + (num(learned.recovery_shortfall_pct) === null ? "" : this._stat(t.recoveryShortfall, `${this._fmt(learned.recovery_shortfall_pct, 0)} %`)) :
       `<p class="muted">${t.waitingEvidence}</p>`}` : "";
-    const evidence = learned ? `${this._fmt(learned.pi_hours, 0)} ${t === TEXT.sv ? "PI-timmar" : "PI hours"} · ${this._fmt(learned.recoveries, 0)} ${t.recoveries.toLowerCase()}` :
+    const evidence = isHeps
+      ? (confidence !== null ? `${t.hepsLabel} · ${t.confidence} ${this._fmt(confidence, 0)} %` : t.hepsLabel)
+      : learned ? `${this._fmt(learned.pi_hours, 0)} ${t === TEXT.sv ? "PI-timmar" : "PI hours"} · ${this._fmt(learned.recoveries, 0)} ${t.recoveries.toLowerCase()}` :
       (confidence !== null ? `${t.confidence} ${this._fmt(confidence, 0)} %` : t.waitingEvidence);
-    const preview = enabled ? `${t.adaptiveOn} · ${learned ? evidence : t.waitingEvidence}` : cfg ? t.adaptiveOff : evidence;
+    const preview = isHeps
+      ? evidence
+      : enabled ? `${t.adaptiveOn} · ${learned ? evidence : t.waitingEvidence}` : cfg ? t.adaptiveOff : evidence;
     return this._details("learning", t.model, preview,
-      `${adaptation}<h3>${t.thermalModel}</h3><p class="small muted">${t.thermalHelp}</p>
+      `${hepsBlock}${adaptation}<h3>${t.thermalModel}</h3><p class="small muted">${t.thermalHelp}</p>
        ${this._stat(t.confidence, confidence !== null ? `${this._fmt(confidence, 0)} %` : "–")}
+       ${mae !== null ? this._stat(t.maeLabel, `${this._fmt(mae, 2)} °C`) : ""}
        ${this._stat(t.sessions, this._fmt(a.thermal_validated_sessions, 0))}`, "chart-timeline-variant");
   }
 
@@ -1597,14 +1690,20 @@ class PumpSteerPanel extends HTMLElement {
     const t = this._t;
     const outlook = this._state("outlook");
     const priceCat = ["cheap", "normal", "expensive"].includes(a.price_category) ? t[a.price_category] : "";
-    const thresholds = num(a.p30) !== null && num(a.p80) !== null ? `P30 ${this._fmt(a.p30, 2)} · P80 ${this._fmt(a.p80, 2)}` : "";
+    const isHeps = a.control_strategy === "heps" || !!a.heps_reason;
+    const thresholds = isHeps
+      ? (num(a.price_reference) !== null ? `${t.horizonRef} ${this._fmt(a.price_reference, 2)}` : "")
+      : (num(a.p30) !== null && num(a.p80) !== null ? `P30 ${this._fmt(a.p30, 2)} · P80 ${this._fmt(a.p80, 2)}` : "");
+    const recFoot = isHeps && num(a.heps_recovery_price) !== null && a.heps_recovery_start && a.heps_recovery_end
+      ? ` · ${t.recoveryWin} ${this._time(a.heps_recovery_start)}–${this._time(a.heps_recovery_end)} (${this._fmt(a.heps_recovery_price, 2)})`
+      : "";
     const weather = outlook && !["unavailable", "unknown"].includes(outlook.state)
       && [outlook.attributes?.night_min_temp, outlook.attributes?.day_max_temp].some((v) => num(v) !== null)
       ? `<div class="weather"><span class="section-icon">${this._icon("weather-night")}</span><span><strong>${t.outlook}</strong>
       <small>${t.nightMin} ${this._temp(outlook.attributes?.night_min_temp)} · ${esc(t.outlookStates[outlook.state] || outlook.state)}</small></span></div>` : "";
     return `<section class="card plan"><div class="plan-head"><div><h2>${t.planTitle}</h2><span class="small muted">${t.next24}</span></div>${weather}</div>
       ${this._priceChart(a, this._state("preheat")?.state === "on")}
-      ${thresholds ? `<div class="small muted plan-foot">${t.thresholds} · ${thresholds}${priceCat ? ` · ${t.now} ${priceCat.toLowerCase()}` : ""}</div>` : ""}
+      ${thresholds ? `<div class="small muted plan-foot">${isHeps ? t.horizonRef : t.thresholds} · ${thresholds}${recFoot}${priceCat ? ` · ${t.now} ${priceCat.toLowerCase()}` : ""}</div>` : ""}
     </section>`;
   }
 

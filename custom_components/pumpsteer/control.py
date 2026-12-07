@@ -60,6 +60,11 @@ class PIController:
         """
         self._last_time = now
 
+    def clear_negative_integral(self) -> None:
+        """Clear a negative integral (e.g. from preheat overshoot) when braking below target."""
+        if self._integral < 0.0:
+            self._integral = 0.0
+
     def compute(
         self,
         target_temp: float,

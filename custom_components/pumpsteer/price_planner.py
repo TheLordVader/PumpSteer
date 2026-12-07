@@ -1,0 +1,509 @@
+"""HEPS-v4 pure economic price planner for PumpSteer.
+
+Pure Python (no Home Assistant I/O).  Computes:
+- Future-only, weather-weighted reference cost ``c_ref_future``
+- Conservative, time-bounded reachable contiguous recovery window (120 min
+  fitting completely within ``now + 8 h``)
+- Proportional economic braking and price-aware recovery hold
+- Time-budgeted, arbitrage-gated preheating (when ``preheat_enabled=True``)
+- 24-hour ``heat_plan`` rows shared directly with the sidebar UI
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Optional
+
+from .electricity_price import PRICE_CHEAP, PRICE_EXPENSIVE, PRICE_NORMAL
+
+HEPS_ETA_COP: float = 0.88
+HEPS_GAIN_BY_AGGRESSIVENESS: tuple[float, ...] = (0.0, 0.60, 0.80, 1.00, 1.25, 1.50)
+HEPS_RECOVERY_WINDOW_MINUTES: float = 120.0
+HEPS_RECOVERY_HORIZON_MINUTES: float = 480.0
+HEPS_REFERENCE_HORIZON_MINUTES: float = 1440.0
+HEPS_MIN_BLOCK_MINUTES: float = 30.0
+HEPS_PREHEAT_MAX_MINUTES: float = 180.0
+HEPS_PREHEAT_HORIZON_MIN_MINUTES: float = 240.0
+HEPS_PREHEAT_HORIZON_MAX_MINUTES: float = 600.0
+HEPS_BASE_CURRENCY_FLOOR: float = 0.30
+HEPS_SPIKE_OVERRIDE_RATIO: float = 0.25
+HEPS_BRAKE_SPAN: float = 0.45
+HEPS_PREHEAT_SPAN: float = 0.35
+
+
+@dataclass(frozen=True)
+class PriceInterval:
+    """One qualified UTC price interval with optional forecast outdoor temp."""
+
+    start: datetime
+    end: datetime
+    price: float
+    outdoor_temp: Optional[float] = None
+
+    @property
+    def duration_minutes(self) -> float:
+        return max(0.0, (self.end - self.start).total_seconds() / 60.0)
+
+
+@dataclass(frozen=True)
+class RecoveryWindow:
+    """Cheapest contiguous reachable future window within the recovery horizon."""
+
+    start: datetime
+    end: datetime
+    mean_price: float
+    effective_price: float
+    duration_minutes: float
+
+
+@dataclass(frozen=True)
+class HEPSDecision:
+    """Economic intent returned by ``plan_heps_step``."""
+
+    action: str  # "normal" | "braking" | "preheating"
+    desired_strength: float  # [-1.0, 1.0]; >0 brake, <0 preheat, 0 normal
+    reason: str
+    reference_price: float
+    recovery_window: Optional[RecoveryWindow]
+    profitable_minutes: float
+    preheat_block_price: Optional[float] = None
+    preheat_block_minutes: float = 0.0
+
+
+def shifted_cost(price: float, efficiency: float) -> float:
+    """Sign-safe shifted energy cost: efficiency penalty applies only for price > 0."""
+    eff = max(0.05, min(1.0, float(efficiency)))
+    return price + ((1.0 / eff) - 1.0) * max(0.0, price)
+
+
+def tau_from_inertia(house_inertia: float) -> float:
+    """Map user house_inertia (0.5..10.0) to thermal time constant tau in hours."""
+    return max(15.0, min(100.0, 20.0 * float(house_inertia)))
+
+
+def clip_intervals_from_now(
+    intervals: list[PriceInterval],
+    now: datetime,
+    *,
+    max_horizon_minutes: float = HEPS_REFERENCE_HORIZON_MINUTES,
+) -> list[PriceInterval]:
+    """Clip intervals to ``[now, now + max_horizon_minutes]`` in real time."""
+    if not intervals:
+        return []
+    horizon_end = now + timedelta(minutes=max_horizon_minutes)
+    clipped: list[PriceInterval] = []
+    for iv in intervals:
+        if iv.end <= now or iv.start >= horizon_end:
+            continue
+        start = max(iv.start, now)
+        end = min(iv.end, horizon_end)
+        if end > start:
+            clipped.append(
+                PriceInterval(
+                    start=start,
+                    end=end,
+                    price=iv.price,
+                    outdoor_temp=iv.outdoor_temp,
+                )
+            )
+    return clipped
+
+
+def _find_recovery_window(
+    future_intervals: list[PriceInterval],
+    now: datetime,
+    tau_hours: float,
+    *,
+    window_minutes: float = HEPS_RECOVERY_WINDOW_MINUTES,
+    horizon_minutes: float = HEPS_RECOVERY_HORIZON_MINUTES,
+) -> Optional[RecoveryWindow]:
+    """Find cheapest contiguous future window fitting completely within ``now + horizon_minutes``."""
+    if not future_intervals:
+        return None
+    horizon_end = now + timedelta(minutes=horizon_minutes)
+    # Candidate intervals strictly after current interval and inside [now, horizon_end]
+    candidates: list[PriceInterval] = []
+    for iv in future_intervals:
+        if iv.start >= horizon_end:
+            break
+        end = min(iv.end, horizon_end)
+        if end > iv.start:
+            candidates.append(
+                PriceInterval(
+                    start=iv.start,
+                    end=end,
+                    price=iv.price,
+                    outdoor_temp=iv.outdoor_temp,
+                )
+            )
+    if not candidates:
+        return None
+
+    best: Optional[RecoveryWindow] = None
+    n = len(candidates)
+    for start_idx in range(n):
+        win_start = candidates[start_idx].start
+        target_end = win_start + timedelta(minutes=window_minutes)
+        if target_end > horizon_end:
+            break
+
+        acc_min = 0.0
+        weighted_price = 0.0
+        prev_end = win_start
+        valid = True
+        for j in range(start_idx, n):
+            iv = candidates[j]
+            # Require contiguous intervals (allow <= 1s rounding)
+            if (iv.start - prev_end).total_seconds() > 1.0:
+                valid = False
+                break
+            need = window_minutes - acc_min
+            take = min(iv.duration_minutes, need)
+            weighted_price += iv.price * take
+            acc_min += take
+            prev_end = iv.start + timedelta(minutes=take)
+            if acc_min >= window_minutes - 1e-6:
+                break
+        if not valid or acc_min < window_minutes - 1e-6:
+            continue
+
+        mean_price = weighted_price / acc_min
+        mid_dt_hours = max(
+            0.0, ((win_start - now).total_seconds() / 3600.0) + (acc_min / 120.0)
+        )
+        eff_price = (
+            mean_price * math.exp(mid_dt_hours / tau_hours)
+            if mean_price > 0.0
+            else mean_price
+        )
+        cand_win = RecoveryWindow(
+            start=win_start,
+            end=prev_end,
+            mean_price=mean_price,
+            effective_price=eff_price,
+            duration_minutes=acc_min,
+        )
+        if best is None or cand_win.effective_price < best.effective_price:
+            best = cand_win
+
+    return best
+
+
+def _compute_reference_price(
+    intervals: list[PriceInterval],
+    target_temp: float,
+    use_weather: bool,
+) -> float:
+    """Duration- and weather-demand-weighted future reference price."""
+    if not intervals:
+        return 0.0
+    total_w = 0.0
+    total_wp = 0.0
+    for iv in intervals:
+        dur = iv.duration_minutes
+        if dur <= 0.0:
+            continue
+        demand_w = (
+            max(1.0, target_temp - iv.outdoor_temp)
+            if (use_weather and iv.outdoor_temp is not None)
+            else 1.0
+        )
+        w = dur * demand_w
+        total_w += w
+        total_wp += w * iv.price
+    if total_w <= 0.0:
+        return intervals[0].price
+    return total_wp / total_w
+
+
+def _profitable_brake_minutes(
+    intervals: list[PriceInterval],
+    recovery_shifted_cost: float,
+) -> float:
+    """Contiguous minutes from slot 0 where price > recovery_shifted_cost."""
+    total = 0.0
+    prev_end = intervals[0].start
+    for iv in intervals:
+        if (iv.start - prev_end).total_seconds() > 1.0:
+            break
+        if iv.price <= 0.0 or iv.price <= recovery_shifted_cost:
+            break
+        total += iv.duration_minutes
+        prev_end = iv.end
+    return total
+
+
+def _evaluate_preheat(
+    intervals: list[PriceInterval],
+    now: datetime,
+    c_ref_future: float,
+    scale: float,
+    agg_gain: float,
+    tau_hours: float,
+    *,
+    target_temp: float,
+    outdoor_now: float,
+    use_weather: bool,
+) -> Optional[tuple[float, float, float]]:
+    """Return (desired_strength_magnitude, block_mean_price, block_minutes) or None."""
+    c0 = intervals[0].price
+    if c0 >= c_ref_future:
+        return None
+
+    look_minutes = max(
+        HEPS_PREHEAT_HORIZON_MIN_MINUTES,
+        min(HEPS_PREHEAT_HORIZON_MAX_MINUTES, 0.25 * tau_hours * 60.0),
+    )
+    look_end = now + timedelta(minutes=look_minutes)
+    exp_threshold = shifted_cost(c_ref_future, HEPS_ETA_COP)
+
+    # Scan for the FIRST contiguous expensive block >= HEPS_MIN_BLOCK_MINUTES
+    block: list[PriceInterval] = []
+    cur_run: list[PriceInterval] = []
+    cur_min = 0.0
+    prev_end: Optional[datetime] = None
+
+    for iv in intervals[1:]:
+        if iv.start >= look_end:
+            break
+        contiguous = prev_end is None or (iv.start - prev_end).total_seconds() <= 1.0
+        if iv.price > 0.0 and iv.price > exp_threshold and contiguous:
+            cur_run.append(iv)
+            cur_min += iv.duration_minutes
+        else:
+            if cur_min >= HEPS_MIN_BLOCK_MINUTES:
+                block = cur_run
+                break
+            cur_run = []
+            cur_min = 0.0
+            if iv.price > 0.0 and iv.price > exp_threshold:
+                cur_run = [iv]
+                cur_min = iv.duration_minutes
+        prev_end = iv.end
+
+    if not block and cur_min >= HEPS_MIN_BLOCK_MINUTES:
+        block = cur_run
+    if not block:
+        return None
+
+    block_start = block[0].start
+    block_minutes = sum(iv.duration_minutes for iv in block)
+    block_mean = sum(iv.price * iv.duration_minutes for iv in block) / block_minutes
+    mid_dt_hours = max(
+        0.0, ((block_start - now).total_seconds() / 3600.0) + (block_minutes / 120.0)
+    )
+    eff = HEPS_ETA_COP * math.exp(-mid_dt_hours / tau_hours)
+    arb = block_mean - shifted_cost(c0, eff)
+    if arb <= 0.0:
+        return None
+
+    # Time budget: between HEPS_MIN_BLOCK_MINUTES and HEPS_PREHEAT_MAX_MINUTES
+    budget_minutes = max(
+        HEPS_MIN_BLOCK_MINUTES, min(HEPS_PREHEAT_MAX_MINUTES, block_minutes)
+    )
+    pre_intervals = [iv for iv in intervals if iv.end <= block_start]
+    if not pre_intervals:
+        return None
+
+    scored: list[tuple[float, int, int, float]] = []
+    for idx, iv in enumerate(pre_intervals):
+        dt_to_block = max(0.0, (block_start - iv.start).total_seconds() / 3600.0)
+        eff_pre = shifted_cost(iv.price, math.exp(-dt_to_block / tau_hours))
+        # Tie-break closest to block (-idx)
+        scored.append((eff_pre, -idx, idx, iv.duration_minutes))
+    scored.sort()
+
+    chosen_indices: set[int] = set()
+    acc_min = 0.0
+    for _, _, idx, dur in scored:
+        if acc_min >= budget_minutes - 1e-6 and idx != 0:
+            continue
+        if acc_min < budget_minutes - 1e-6:
+            chosen_indices.add(idx)
+            acc_min += dur
+
+    if 0 not in chosen_indices:
+        return None
+
+    arb_ratio = arb / scale
+    demand_factor = (
+        min(1.0, max(0.25, (target_temp - outdoor_now) / 15.0)) if use_weather else 0.7
+    )
+    strength = min(
+        1.0, (arb_ratio / HEPS_PREHEAT_SPAN) * agg_gain * (0.5 + 0.5 * demand_factor)
+    )
+    return strength, block_mean, block_minutes
+
+
+def plan_heps_step(
+    intervals: list[PriceInterval],
+    now: datetime,
+    *,
+    target_temp: float,
+    outdoor_now: float,
+    summer_threshold: float,
+    house_inertia: float,
+    aggressiveness: int,
+    price_scale: float = 1.0,
+    preheat_enabled: bool = False,
+    weather_available: bool = True,
+    preheat_on_missing_forecast: bool = False,
+) -> HEPSDecision:
+    """Compute one HEPS-v4 economic intent from qualified future intervals."""
+    clipped = clip_intervals_from_now(intervals, now)
+    if not clipped:
+        return HEPSDecision("normal", 0.0, "no_prices", 0.0, None, 0.0)
+
+    agg = max(0, min(5, int(aggressiveness)))
+    c_ref_future = _compute_reference_price(clipped, target_temp, weather_available)
+    if agg <= 0 or outdoor_now >= summer_threshold:
+        return HEPSDecision("normal", 0.0, "disabled", c_ref_future, None, 0.0)
+
+    tau_hours = tau_from_inertia(house_inertia)
+    agg_gain = HEPS_GAIN_BY_AGGRESSIVENESS[agg]
+    currency_floor = HEPS_BASE_CURRENCY_FLOOR / max(price_scale, 1e-6)
+    c0 = clipped[0].price
+    scale = max(abs(c_ref_future), abs(c0), currency_floor)
+
+    future_after_now = clipped[1:]
+    recovery = _find_recovery_window(future_after_now, now, tau_hours)
+
+    if c0 <= 0.0:
+        reason_if_normal = "non_positive_price"
+    elif recovery is None:
+        reason_if_normal = "no_recovery_window"
+    else:
+        rec_cost = shifted_cost(recovery.effective_price, HEPS_ETA_COP)
+        brake_save = c0 - rec_cost
+        if brake_save > 0.0:
+            prof_min = _profitable_brake_minutes(clipped, rec_cost)
+            gain_ratio = brake_save / scale
+            if (
+                prof_min >= HEPS_MIN_BLOCK_MINUTES
+                or gain_ratio >= HEPS_SPIKE_OVERRIDE_RATIO
+            ):
+                strength = min(1.0, (gain_ratio / HEPS_BRAKE_SPAN) * agg_gain)
+                reason = "recovery_hold" if c0 <= c_ref_future else "economic_brake"
+                return HEPSDecision(
+                    action="braking",
+                    desired_strength=strength,
+                    reason=reason,
+                    reference_price=c_ref_future,
+                    recovery_window=recovery,
+                    profitable_minutes=prof_min,
+                )
+            reason_if_normal = "short_spike"
+        else:
+            reason_if_normal = "below_margin"
+
+    allow_preheat = (
+        preheat_enabled
+        and (weather_available or preheat_on_missing_forecast)
+        and outdoor_now < summer_threshold - 2.0
+    )
+    if allow_preheat:
+        pre = _evaluate_preheat(
+            clipped,
+            now,
+            c_ref_future,
+            scale,
+            agg_gain,
+            tau_hours,
+            target_temp=target_temp,
+            outdoor_now=outdoor_now,
+            use_weather=weather_available,
+        )
+        if pre is not None:
+            strength, block_mean, block_min = pre
+            return HEPSDecision(
+                action="preheating",
+                desired_strength=-strength,
+                reason="economic_preheat",
+                reference_price=c_ref_future,
+                recovery_window=recovery,
+                profitable_minutes=0.0,
+                preheat_block_price=block_mean,
+                preheat_block_minutes=block_min,
+            )
+
+    return HEPSDecision(
+        action="normal",
+        desired_strength=0.0,
+        reason=reason_if_normal,
+        reference_price=c_ref_future,
+        recovery_window=recovery,
+        profitable_minutes=0.0,
+    )
+
+
+def build_heps_price_plan(
+    intervals: list[PriceInterval],
+    now: datetime,
+    *,
+    target_temp: float,
+    outdoor_now: float,
+    summer_threshold: float,
+    house_inertia: float,
+    aggressiveness: int,
+    price_scale: float = 1.0,
+    preheat_enabled: bool = False,
+    weather_available: bool = True,
+    preheat_on_missing_forecast: bool = False,
+    hours: int = 24,
+) -> list[dict[str, Any]]:
+    """Build the 24h planned price/heat schedule directly from ``plan_heps_step``."""
+    future_all = [iv for iv in intervals if iv.end > now]
+    clipped = clip_intervals_from_now(future_all, now, max_horizon_minutes=hours * 60.0)
+    if not clipped:
+        return []
+
+    plan: list[dict[str, Any]] = []
+    for idx, iv in enumerate(clipped):
+        step_now = iv.start
+        step_outdoor = iv.outdoor_temp if iv.outdoor_temp is not None else outdoor_now
+        decision = plan_heps_step(
+            future_all[idx:],
+            step_now,
+            target_temp=target_temp,
+            outdoor_now=step_outdoor,
+            summer_threshold=summer_threshold,
+            house_inertia=house_inertia,
+            aggressiveness=aggressiveness,
+            price_scale=price_scale,
+            preheat_enabled=preheat_enabled,
+            weather_available=weather_available,
+            preheat_on_missing_forecast=preheat_on_missing_forecast,
+        )
+        # Visual price category derived relative to future reference
+        ref = decision.reference_price
+        if iv.price <= 0.0 or (ref > 0.0 and iv.price < ref * 0.88):
+            category = PRICE_CHEAP
+        elif decision.action == "braking" and decision.reason == "economic_brake":
+            category = PRICE_EXPENSIVE
+        else:
+            category = PRICE_NORMAL
+
+        plan.append(
+            {
+                "start": iv.start.isoformat(),
+                "end": iv.end.isoformat(),
+                "price": round(iv.price, 4),
+                "category": category,
+                "planned_action": (
+                    "recovery_hold"
+                    if decision.reason == "recovery_hold"
+                    else decision.action
+                ),
+                "planned_strength": round(abs(decision.desired_strength), 3),
+                "reason": decision.reason,
+                "reference_price": round(decision.reference_price, 4),
+                "recovery_price": (
+                    round(decision.recovery_window.mean_price, 4)
+                    if decision.recovery_window is not None
+                    else None
+                ),
+            }
+        )
+    return plan

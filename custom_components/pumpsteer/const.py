@@ -3,6 +3,12 @@
 DOMAIN = "pumpsteer"
 OHMIGO_RELAY_ENTITY = "ohmigo_relay_entity"
 
+# Control strategy selection (HEPS-v4 default vs legacy Base reference).
+CONTROL_STRATEGY_OPTION = "control_strategy"
+STRATEGY_HEPS = "heps"
+STRATEGY_BASE = "base"
+DEFAULT_CONTROL_STRATEGY = STRATEGY_HEPS
+
 # Dashboard panel and savings estimate (optional, observational only).
 SHOW_PANEL_OPTION = "show_panel"
 SHOW_ESTIMATED_SAVINGS_OPTION = "show_estimated_savings"

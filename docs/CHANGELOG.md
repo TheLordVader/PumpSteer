@@ -15,6 +15,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.1.0-beta.1] — HEPS-v4 economic horizon control
+
+- Add `price_planner.py` implementing HEPS-v4: future-only weather-weighted reference cost, conservative 2-hour reachable contiguous recovery window strictly within 8 hours, sign-safe `shifted_cost`, proportional economic braking, price-aware recovery hold, and time-budgeted economic preheating gated by the existing `Preheat boost` switch.
+- Add `slew_rate_step` in `control_ramps.py` and immediate comfort/safety overrides (`comfort_floor`, `preheat_ceiling`, `preheat_disabled`, `safe_mode`) with unambiguous PI integral freeze/resume and preheat/brake interaction safeguards (clearing stale negative PI integral on braking below target; non-stacking preheat boost).
+- Preserve `Base` (`control_strategy: base`) as a verifiable fallback/reference alongside default `heps`; keep `Adaptive` passive and its stored snapshots preserved during HEPS `3.1.0-beta.1`.
+- Update `savings.py` with optional `shift_efficiency` (`0.88` in HEPS mode, `1.0` in Base mode) and clarify Saving level 0–5 descriptions in `number.py` and the sidebar panel.
+- Update the sidebar panel (`pumpsteer-panel.js`) to render the 24h heat plan from `planned_action`/`planned_strength`, display HEPS decision reasons, desired vs. applied strength, reachable recovery window, horizon reference, and applied strength/offset in history.
+
 ## [3.0.1-beta.2] — Sparse-sensor adaptive learning and conservative disturbance guard
 
 - Allow `PreheatExperience` and `RecoveryExperience` to learn from sparse, change-only, and multi-sensor weighted indoor setups using `indoor_latest_report_time` while still rejecting stale/frozen sensors (`MAX_REPORT_AGE_SECONDS = 6h`), dropouts, and context changes.

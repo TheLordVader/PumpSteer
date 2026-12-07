@@ -44,6 +44,7 @@ def _sensor(monkeypatch, holiday=False):
             "aggressiveness": 3,
             "house_inertia": 2,
             "preheat_boost_enabled": True,
+            "control_strategy": "base",
         },
     )
     sensor = PumpSteerSensor(

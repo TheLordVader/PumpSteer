@@ -53,6 +53,7 @@ class SavingsSample:
     kwh_per_c_hour: float
     action_confirmed: bool = True
     accounting_basis: str = "confirmed_output_estimate"
+    shift_efficiency: float = 1.0
 
 
 @dataclass
@@ -90,6 +91,7 @@ class SavingsEstimator:
             sample.price,
             sample.reference_price,
             sample.kwh_per_c_hour,
+            sample.shift_efficiency,
         )
         if any(v is None or not math.isfinite(v) for v in values):
             return 0.0
@@ -97,13 +99,21 @@ class SavingsEstimator:
         if k == 0.0 or sample.offset_c == 0.0:
             return 0.0
 
+        eff = max(0.05, min(1.0, float(sample.shift_efficiency)))
         delta_kwh = k * sample.offset_c * dt_s / 3600.0
         if delta_kwh > 0:
             self.reduced_kwh += delta_kwh
+            # Shifted energy must be bought back at reference_price / eff (for positive ref)
+            shifted_ref = sample.reference_price + ((1.0 / eff) - 1.0) * max(
+                0.0, sample.reference_price
+            )
+            value = delta_kwh * (sample.price - shifted_ref)
         else:
             self.added_kwh += -delta_kwh
+            # Preheating pays eff-adjusted cost now against reference_price later
+            shifted_now = sample.price + ((1.0 / eff) - 1.0) * max(0.0, sample.price)
+            value = (-delta_kwh) * (sample.reference_price - shifted_now)
 
-        value = delta_kwh * (sample.price - sample.reference_price)
         self.total += value
         return value
 

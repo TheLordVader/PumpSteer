@@ -57,3 +57,45 @@ def preheat_ramp_step(
     else:
         factor -= step_down
     return max(0.0, min(1.0, factor))
+
+
+def slew_rate_step(
+    current: float,
+    target: float,
+    last,
+    now,
+    ramp_in: float,
+    ramp_out: float,
+    *,
+    max_dt_seconds: float = BRAKE_RAMP_MAX_DT_SECONDS,
+) -> tuple[float, object]:
+    """Rate-limit a signed strength in [-1.0, 1.0] across irregular polling gaps.
+
+    Moving away from zero uses ``ramp_in``; moving toward zero or crossing zero
+    uses ``ramp_out``.  Elapsed time is capped at ``max_dt_seconds`` so restarts
+    or long gaps never cause an abrupt step jump.
+    """
+    if last is None:
+        dt_seconds = max_dt_seconds
+    else:
+        dt_seconds = min(max((now - last).total_seconds(), 1.0), max_dt_seconds)
+
+    clamped_target = max(-1.0, min(1.0, float(target)))
+    clamped_current = max(-1.0, min(1.0, float(current)))
+    diff = clamped_target - clamped_current
+    if abs(diff) <= 1e-9:
+        return clamped_target, now
+
+    # Moving toward zero (or crossing zero) uses ramp_out; moving away uses ramp_in.
+    moving_out = (
+        abs(clamped_target) < abs(clamped_current)
+        or (clamped_current > 0.0 and clamped_target < 0.0)
+        or (clamped_current < 0.0 and clamped_target > 0.0)
+    )
+    minutes = max(ramp_out if moving_out else ramp_in, 1.0)
+    max_step = dt_seconds / (minutes * 60.0)
+    if diff > 0:
+        nxt = min(clamped_target, clamped_current + max_step)
+    else:
+        nxt = max(clamped_target, clamped_current - max_step)
+    return max(-1.0, min(1.0, nxt)), now

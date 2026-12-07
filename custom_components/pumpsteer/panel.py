@@ -90,6 +90,9 @@ def _panel_sources(hass, entry, can_read):
             if isinstance(telemetry, dict) and (entity := visible(telemetry.get(role)))
         },
         "adaptive_enabled": cfg.get("adaptive_control_enabled") is True,
+        "control_strategy": (
+            "base" if cfg.get("control_strategy") == "base" else "heps"
+        ),
     }
 
 

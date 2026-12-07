@@ -59,6 +59,7 @@ def _make_sensor(brake_hold_minutes=30.0, house_inertia=2.0, preheat=False):
             "house_inertia": house_inertia,
             "preheat_boost_enabled": preheat,
             "brake_hold_minutes": brake_hold_minutes,
+            "control_strategy": "base",
         },
     )
     sensor = PumpSteerSensor(_DummyHass(), entry)

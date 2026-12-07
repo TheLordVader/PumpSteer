@@ -89,11 +89,12 @@
             }
           },
           "adaptation": {
-            "name": "Optional features · adaptive price control",
+            "name": "Optional features · control strategy & adaptation",
             "data": {
-              "adaptive_control_enabled": "Enable adaptive price control"
+              "control_strategy": "Price control strategy",
+              "adaptive_control_enabled": "Enable adaptive price control (Base only)"
             },
-            "description": "Uses indoor temperature and past outcomes. Pump telemetry is optional."
+            "description": "HEPS-v4 is the default economic strategy. Adaptive control only runs with Base."
           },
           "observations": {
             "name": "Optional features · heat pump signals",
@@ -284,6 +285,12 @@
     }
   },
   "selector": {
+    "control_strategy": {
+      "options": {
+        "heps": "HEPS-v4 (economic horizon & recovery)",
+        "base": "Base (v3.0 percentile threshold)"
+      }
+    },
     "notification_level": {
       "options": {
         "all": "All price alerts",

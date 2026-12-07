@@ -389,3 +389,43 @@ test("weighted overview uses the controller result and marks excluded sensors", 
   a.temperature_sources.indoor_active = [];
   assert.match(p._hero(ctrl, a, "safe_mode", cfg), /class="temperature">–/);
 });
+
+test("HEPS explanation, planned_action chart, and learning disclosure render cleanly in sv and en", () => {
+  for (const [lang, brakeTxt, recTxt, passiveTxt] of [
+    ["sv", "Önskad styrka 80 %, applicerad 65 %", "Återhämtningsfönster", "Adaptiv reglering är passiv i HEPS 3.1.0-beta.1"],
+    ["en", "Desired strength 80%, applied 65%", "Recovery window", "Adaptive control is passive in HEPS 3.1.0-beta.1"],
+  ]) {
+    const {p} = panel(lang);
+    const attrs = {
+      control_strategy: "heps",
+      heps_reason: "economic_brake",
+      heps_desired_strength: 0.8,
+      heps_applied_strength: 0.65,
+      heps_recovery_price: 1.25,
+      heps_recovery_start: "2026-12-07T14:00:00Z",
+      heps_recovery_end: "2026-12-07T16:00:00Z",
+      heps_preheat_active: true,
+      current_price: 3.5,
+      current_price_unit: "SEK/kWh",
+      price_reference: 2.1,
+      price_category: "expensive",
+      thermal_confidence_percent: 84.2,
+      thermal_prediction_mae_c: 0.145,
+      thermal_validated_sessions: 7,
+      price_plan: [
+        {start: "2026-12-07T10:00:00Z", price: 3.5, category: "expensive", planned_action: "braking", planned_strength: 0.8},
+        {start: "2026-12-07T10:15:00Z", price: 2.0, category: "normal", planned_action: "recovery_hold", planned_strength: 0.4},
+        {start: "2026-12-07T10:30:00Z", price: 1.1, category: "cheap", planned_action: "preheating", planned_strength: 0.6},
+      ],
+    };
+    const exp = p._explain("braking", attrs);
+    assert.ok(exp.includes(brakeTxt));
+    assert.ok(exp.includes(recTxt));
+    const planHtml = p._plan(attrs);
+    assert.match(planHtml, /recovery_hold \(40%\)/);
+    assert.ok(planHtml.includes(recTxt));
+    const learnHtml = p._learning(attrs, {control_strategy: "heps", adaptive_enabled: true});
+    assert.ok(learnHtml.includes(passiveTxt));
+    assert.match(learnHtml, /0[.,]15 °C/);
+  }
+});

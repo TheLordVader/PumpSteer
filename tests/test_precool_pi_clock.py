@@ -29,6 +29,7 @@ def _sensor(monkeypatch, holiday=False, aggressiveness=3):
             "summer_threshold": 18,
             "aggressiveness": aggressiveness,
             "house_inertia": 2,
+            "control_strategy": "base",
         },
     )
 

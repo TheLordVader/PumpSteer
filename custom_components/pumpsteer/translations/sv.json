@@ -89,11 +89,12 @@
             }
           },
           "adaptation": {
-            "name": "Tillval · adaptiv prisstyrning",
+            "name": "Tillval · styrstrategi och adaptiv reglering",
             "data": {
-              "adaptive_control_enabled": "Använd adaptiv prisstyrning"
+              "control_strategy": "Prisstyrningsstrategi",
+              "adaptive_control_enabled": "Använd adaptiv prisstyrning (endast Base)"
             },
-            "description": "Använder husets temperatur och tidigare utfall. Pumptelemetri är frivillig."
+            "description": "HEPS-v4 är standard för ekonomisk styrning. Adaptiv reglering körs endast i Base."
           },
           "observations": {
             "name": "Tillval · värmepumpens signaler",
@@ -284,6 +285,12 @@
     }
   },
   "selector": {
+    "control_strategy": {
+      "options": {
+        "heps": "HEPS-v4 (ekonomisk horisont och återhämtning)",
+        "base": "Base (v3.0 percentiltröskel)"
+      }
+    },
     "notification_level": {
       "options": {
         "all": "Alla prisnotiser",

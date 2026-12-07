@@ -58,6 +58,7 @@ def _make_sensor():
             "aggressiveness": 3.0,
             "house_inertia": 2.0,
             "preheat_boost_enabled": False,
+            "control_strategy": "base",
         },
     )
     return PumpSteerSensor(_DummyHass(), entry)

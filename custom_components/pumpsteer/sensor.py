@@ -29,12 +29,16 @@ from .temperature_inputs import read_inputs, report_cutoff
 from .thermal_model import ThermalModel, VALIDATION_BASIS
 
 from .const import (
+    CONTROL_STRATEGY_OPTION,
+    DEFAULT_CONTROL_STRATEGY,
     NAME_OPTIONS,
     NOTIFICATION_COOLDOWN_OPTION,
     NOTIFICATION_LEVEL_OPTION,
     SAVINGS_KWH_OPTION,
     SHOW_ESTIMATED_SAVINGS_OPTION,
     SHOW_PANEL_OPTION,
+    STRATEGY_BASE,
+    STRATEGY_HEPS,
 )
 from .control import PIController
 from .control_ramps import (
@@ -42,6 +46,13 @@ from .control_ramps import (
     PREHEAT_RAMP_MAX_DT_SECONDS as _PREHEAT_RAMP_MAX_DT_SECONDS,
     brake_ramp_step,
     preheat_ramp_step,
+    slew_rate_step,
+)
+from .price_planner import (
+    HEPS_ETA_COP,
+    PriceInterval,
+    build_heps_price_plan,
+    plan_heps_step,
 )
 from .electricity_price import (
     PRICE_EXPENSIVE,
@@ -197,6 +208,7 @@ class PumpSteerSensor(RestoreEntity):
         self._thermal_learning_active: bool = False
         self._thermal_learning_reason: str = "not_evaluated"
         self._last_outlook: Optional[Any] = None
+        self._last_forecast_points: List[Any] = []
         self._last_pi_result = None
 
         self._brake_ramp: float = 0.0
@@ -204,6 +216,10 @@ class PumpSteerSensor(RestoreEntity):
         self._preheat_last_t: Optional[datetime] = None
         self._brake_last_t: Optional[datetime] = None
         self._brake_last_expensive_t: Optional[datetime] = None
+        self._heps_applied: float = 0.0
+        self._heps_last_t: Optional[datetime] = None
+        self._heps_intervals: List[PriceInterval] = []
+        self._control_strategy: str = DEFAULT_CONTROL_STRATEGY
 
         # Track whether the previous control cycle had active braking.
         # Used to trigger a thermal-model fit only when a brake phase has ended.
@@ -771,6 +787,17 @@ class PumpSteerSensor(RestoreEntity):
 
         return bool(cfg.get("preheat_boost_enabled", True))
 
+    def _control_strategy_mode(self, cfg: Dict[str, Any]) -> str:
+        return (
+            STRATEGY_BASE
+            if cfg.get(CONTROL_STRATEGY_OPTION) == STRATEGY_BASE
+            else STRATEGY_HEPS
+        )
+
+    def _clear_heps_state(self) -> None:
+        self._heps_applied = 0.0
+        self._heps_last_t = None
+
     def _aggressiveness(self, cfg: Dict[str, Any]) -> int:
         value = self._helper_value_with_fallback(
             helper_key="aggressiveness",
@@ -981,6 +1008,7 @@ class PumpSteerSensor(RestoreEntity):
         return False
 
     async def _forecast_temps(self) -> Optional[List[float]]:
+        self._last_forecast_points = []
         cfg = self._cfg()
         weather_entity = cfg.get("weather_entity")
         price_entity = cfg.get("electricity_price_entity")
@@ -1013,6 +1041,7 @@ class PumpSteerSensor(RestoreEntity):
                 self._forecast_available_last = False
             return None
 
+        self._last_forecast_points = points
         temps = [p.outdoor_temp for p in points if p.outdoor_temp is not None]
         available_now = bool(temps)
 
@@ -1072,6 +1101,7 @@ class PumpSteerSensor(RestoreEntity):
     ) -> Dict[str, Any]:
         """Return standard attributes included in all modes."""
         return {
+            "control_strategy": self._control_strategy,
             "heating_demand_c": round(heating_demand_c, 2),
             "indoor_temperature": indoor,
             "target_temperature": target,
@@ -1189,6 +1219,7 @@ class PumpSteerSensor(RestoreEntity):
         self._thermal_model.cancel_validation_session()
         self._thermal_learning_active = False
         self._thermal_learning_reason = "safe_mode"
+        self._clear_heps_state()
         if not self._safe_mode_warned:
             _LOGGER.warning(
                 "PumpSteer entered SAFE MODE: %s — optimization paused",
@@ -1248,6 +1279,7 @@ class PumpSteerSensor(RestoreEntity):
         self._brake_last_expensive_t = None
         self._was_braking_last_cycle = False
         self._controller_held = False
+        self._clear_heps_state()
 
     def _controller_state_expired(self, now: datetime) -> bool:
         """Return True when safe mode has lasted too long to keep controller memory."""
@@ -1945,6 +1977,9 @@ class PumpSteerSensor(RestoreEntity):
         if holiday:
             target = HOLIDAY_TEMP
 
+        strategy = self._control_strategy_mode(cfg)
+        self._control_strategy = strategy
+
         prices, categories, interval_minutes, current_slot = await self._get_prices(
             cfg,
             now,
@@ -1971,7 +2006,7 @@ class PumpSteerSensor(RestoreEntity):
             return
 
         adaptive = cfg.get("adaptive_control_enabled") is True
-        if not adaptive:
+        if strategy == STRATEGY_BASE and not adaptive:
             if self._experience.context is not None or self._experience.hours:
                 self._experience = PreheatExperience()
             self._pending_experience = None
@@ -1993,23 +2028,16 @@ class PumpSteerSensor(RestoreEntity):
 
         comfort_floor = self._comfort_floor(target, aggressiveness)
         comfort_floor_reached = indoor < comfort_floor
+
+        # Single deduplicated forecast fetch per cycle via _forecast_temps().
+        self._last_forecast_points = []
         forecast_temps = await self._forecast_temps()
-
-        # Compute ThermalOutlook for preheat gating (block 5b).
-        # Reuses the same weather entity already used by _forecast_temps.
         self._last_outlook = None
-        _cfg_weather = cfg.get("weather_entity")
-        _cfg_price = cfg.get("electricity_price_entity")
-        if _cfg_weather and _cfg_price:
+        _outlook_points = self._last_forecast_points
+        if _outlook_points:
             try:
-                from .forecast import async_build_forecast, analyze_thermal_outlook
+                from .forecast import analyze_thermal_outlook
 
-                _outlook_points = await async_build_forecast(
-                    self.hass,
-                    price_entity_id=_cfg_price,
-                    weather_entity_id=_cfg_weather,
-                    horizon_hours=24,
-                )
                 self._last_outlook = analyze_thermal_outlook(
                     _outlook_points,
                     summer_threshold=summer_threshold,
@@ -2017,11 +2045,37 @@ class PumpSteerSensor(RestoreEntity):
             except Exception as _err:
                 _LOGGER.debug("ThermalOutlook computation failed: %s", _err)
 
+        if _outlook_points and self._heps_intervals:
+            hourly_weather = {
+                p.timestamp.replace(minute=0, second=0, microsecond=0): p.outdoor_temp
+                for p in _outlook_points
+                if p.outdoor_temp is not None
+            }
+            if hourly_weather:
+                self._heps_intervals = [
+                    PriceInterval(
+                        start=iv.start,
+                        end=iv.end,
+                        price=iv.price,
+                        outdoor_temp=hourly_weather.get(
+                            iv.start.astimezone(timezone.utc).replace(
+                                minute=0, second=0, microsecond=0
+                            )
+                        ),
+                    )
+                    for iv in self._heps_intervals
+                ]
+
         if not self._temperature_inputs_match(cfg, expected):
             await self._temperature_interrupted(cfg)
             return
 
-        if adaptive and not holiday and aggressiveness > 0:
+        if (
+            strategy == STRATEGY_BASE
+            and adaptive
+            and not holiday
+            and aggressiveness > 0
+        ):
             self._adaptive_inputs = (
                 cfg,
                 house_inertia,
@@ -2048,6 +2102,7 @@ class PumpSteerSensor(RestoreEntity):
             self._brake_last_t = None
             self._brake_last_expensive_t = None
             self._was_braking_last_cycle = False
+            self._clear_heps_state()
 
             fake_temp = outdoor
             await self._set_state(
@@ -2090,6 +2145,7 @@ class PumpSteerSensor(RestoreEntity):
             fake_temp = outdoor + (brake_temp - outdoor) * factor
             fake_temp = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, fake_temp))
             self._last_pi_result = None
+            self._clear_heps_state()
 
             await self._set_state(
                 fake_temp,
@@ -2131,6 +2187,7 @@ class PumpSteerSensor(RestoreEntity):
                 self._brake_last_t = None
                 self._brake_last_expensive_t = None
                 self._was_braking_last_cycle = False
+            self._clear_heps_state()
 
             self._prev_aggressiveness = 0
 
@@ -2149,6 +2206,25 @@ class PumpSteerSensor(RestoreEntity):
             return
 
         self._prev_aggressiveness = aggressiveness
+
+        if strategy == STRATEGY_HEPS:
+            await self._run_heps_control(
+                cfg=cfg,
+                now=now,
+                target=target,
+                indoor=indoor,
+                outdoor=outdoor,
+                summer_threshold=summer_threshold,
+                aggressiveness=aggressiveness,
+                house_inertia=house_inertia,
+                comfort_floor=comfort_floor,
+                ramp_in=ramp_in,
+                ramp_out=ramp_out,
+                current_cat=current_cat,
+                holiday=holiday,
+                weather_available=bool(forecast_temps),
+            )
+            return
 
         # 4. Braking during expensive period.
         if current_cat == PRICE_EXPENSIVE:
@@ -2570,6 +2646,223 @@ class PumpSteerSensor(RestoreEntity):
             now,
         )
 
+    async def _run_heps_control(
+        self,
+        *,
+        cfg: Dict[str, Any],
+        now: datetime,
+        target: float,
+        indoor: float,
+        outdoor: float,
+        summer_threshold: float,
+        aggressiveness: int,
+        house_inertia: float,
+        comfort_floor: float,
+        ramp_in: float,
+        ramp_out: float,
+        current_cat: str,
+        holiday: bool,
+        weather_available: bool,
+    ) -> None:
+        """Run HEPS-v4 economic braking, price-aware recovery, and gated preheating."""
+        price_scale = price_scale_to_currency(self._current_price_unit)
+        preheat_enabled = self._preheat_enabled(cfg)
+        decision = plan_heps_step(
+            self._heps_intervals,
+            now,
+            target_temp=target,
+            outdoor_now=outdoor,
+            summer_threshold=summer_threshold,
+            house_inertia=house_inertia,
+            aggressiveness=aggressiveness,
+            price_scale=price_scale,
+            preheat_enabled=preheat_enabled,
+            weather_available=weather_available,
+            preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
+        )
+        self._price_reference = decision.reference_price
+        self._price_plan = build_heps_price_plan(
+            self._heps_intervals,
+            now,
+            target_temp=target,
+            outdoor_now=outdoor,
+            summer_threshold=summer_threshold,
+            house_inertia=house_inertia,
+            aggressiveness=aggressiveness,
+            price_scale=price_scale,
+            preheat_enabled=preheat_enabled,
+            weather_available=weather_available,
+            preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
+        )
+
+        band = max(0.1, target - comfort_floor)
+        comfort_factor = max(0.0, min(1.0, (indoor - comfort_floor) / band))
+        preheat_headroom = self._preheat_headroom(aggressiveness)
+        preheat_ceiling = target + preheat_headroom
+        headroom_factor = self._preheat_headroom_factor(
+            indoor, target, preheat_headroom
+        )
+
+        # Direct safety/comfort overrides (Codex condition 1): immediately release
+        # any economic offset and reset slew state when a guard triggers.
+        direct_clear = False
+        heps_reason = decision.reason
+        target_strength = 0.0
+
+        if decision.desired_strength > 0.0:
+            if indoor <= comfort_floor:
+                direct_clear = True
+                heps_reason = "comfort_floor"
+            else:
+                target_strength = decision.desired_strength * comfort_factor
+        elif decision.desired_strength < 0.0:
+            if not preheat_enabled:
+                direct_clear = True
+                heps_reason = "preheat_disabled"
+            elif headroom_factor <= 0.0:
+                direct_clear = True
+                heps_reason = "preheat_ceiling"
+            else:
+                target_strength = decision.desired_strength * headroom_factor
+        else:
+            if self._heps_applied > 0.0 and indoor <= comfort_floor:
+                direct_clear = True
+                heps_reason = "comfort_floor"
+            elif self._heps_applied < 0.0 and not preheat_enabled:
+                direct_clear = True
+                heps_reason = "preheat_disabled"
+            elif self._heps_applied < 0.0 and headroom_factor <= 0.0:
+                direct_clear = True
+                heps_reason = "preheat_ceiling"
+
+        if direct_clear:
+            self._clear_heps_state()
+        else:
+            self._heps_applied, self._heps_last_t = slew_rate_step(
+                self._heps_applied,
+                target_strength,
+                self._heps_last_t,
+                now,
+                ramp_in,
+                ramp_out,
+                max_dt_seconds=_BRAKE_RAMP_MAX_DT_SECONDS,
+            )
+
+        # Clear stale negative integral from prior preheating if braking below target.
+        if self._heps_applied > 0.0 and indoor < target:
+            self._pi.clear_negative_integral()
+
+        # Determine unambiguously whether an economic offset will actually apply
+        # to the output before running PI (Codex condition 1).
+        kp = float(cfg.get("pid_kp", PID_KP))
+        brake_delta = float(
+            cfg.get("brake_delta_c", cfg.get("legacy_brake_delta_c", BRAKE_DELTA_C))
+        )
+        brake_temp = self._brake_temp(outdoor, delta_c=brake_delta)
+        preview_demand = kp * (target - indoor) + self._pi._integral
+        preview_pi_fake = max(
+            MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - preview_demand)
+        )
+
+        will_offset = False
+        if self._heps_applied > 0.0 and brake_temp > preview_pi_fake:
+            will_offset = True
+        elif self._heps_applied < 0.0:
+            raw_boost = PREHEAT_BOOST_C * (-self._heps_applied)
+            eff_boost = max(0.0, raw_boost - 0.5 * max(0.0, preview_demand))
+            if (
+                eff_boost > 0.0
+                and outdoor - (preview_demand + eff_boost) < preview_pi_fake
+            ):
+                will_offset = True
+
+        pi_demand = self._pi_output(
+            target, indoor, outdoor, now, cfg, freeze_integral=will_offset
+        )
+        pi_fake = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - pi_demand))
+
+        preheat_boost_c = 0.0
+        if self._heps_applied > 0.0 and brake_temp > pi_fake:
+            fake_temp = pi_fake + (brake_temp - pi_fake) * self._heps_applied
+        elif self._heps_applied < 0.0:
+            raw_boost = PREHEAT_BOOST_C * (-self._heps_applied)
+            preheat_boost_c = max(0.0, raw_boost - 0.5 * max(0.0, pi_demand))
+            fake_temp = outdoor - (pi_demand + preheat_boost_c)
+        else:
+            fake_temp = pi_fake
+        fake_temp = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, fake_temp))
+        price_offset_c = fake_temp - pi_fake
+
+        if holiday:
+            mode = MODE_HOLIDAY
+        elif self._heps_applied > 0.0 and price_offset_c > 1e-4:
+            mode = MODE_BRAKING
+        elif self._heps_applied < 0.0 and price_offset_c < -1e-4:
+            mode = MODE_PREHEAT
+        else:
+            mode = MODE_PI
+
+        # Passive ThermalModel observation continues cleanly when stable braking applies.
+        learning_active = (
+            mode == MODE_BRAKING
+            and self._heps_applied >= 0.75
+            and outdoor <= summer_threshold - 2.0
+            and indoor - outdoor >= 2.0
+        )
+        learning_reason = (
+            "active"
+            if learning_active
+            else ("comfort_floor" if indoor <= comfort_floor else "heps_inactive")
+        )
+        self._update_thermal_learning(
+            active=learning_active,
+            reason=learning_reason,
+            now=now,
+            indoor=indoor,
+            outdoor=outdoor,
+        )
+        if mode == MODE_BRAKING:
+            self._was_braking_last_cycle = True
+        elif self._was_braking_last_cycle and self._heps_applied <= 0.0:
+            if self._thermal_model.should_refit():
+                self._thermal_model.fit()
+            self._was_braking_last_cycle = False
+
+        rec = decision.recovery_window
+        extra: Dict[str, Any] = {
+            **self._base_attrs(
+                indoor,
+                target,
+                outdoor,
+                current_cat,
+                aggressiveness,
+                pi_demand + preheat_boost_c,
+            ),
+            "price_offset_c": round(price_offset_c, 2),
+            "brake_factor": round(max(0.0, self._heps_applied), 3),
+            "comfort_floor_c": round(comfort_floor, 2),
+            "ramp_in_minutes": round(ramp_in, 1),
+            "ramp_out_minutes": round(ramp_out, 1),
+            "preheat_enabled": preheat_enabled,
+            "preheat_boost_c": round(preheat_boost_c, 2),
+            "preheat_factor": round(max(0.0, -self._heps_applied), 3),
+            "preheat_headroom_c": round(preheat_headroom, 2),
+            "preheat_ceiling_c": round(preheat_ceiling, 2),
+            "preheat_headroom_factor": round(headroom_factor, 3),
+            "heps_reason": heps_reason,
+            "heps_desired_strength": round(decision.desired_strength, 3),
+            "heps_comfort_factor": round(comfort_factor, 3),
+            "heps_applied_strength": round(self._heps_applied, 3),
+            "heps_recovery_price": (
+                round(rec.mean_price, 4) if rec is not None else None
+            ),
+            "heps_recovery_start": rec.start.isoformat() if rec is not None else None,
+            "heps_recovery_end": rec.end.isoformat() if rec is not None else None,
+            "heps_preheat_active": preheat_enabled,
+            "heps_adaptive_active": False,
+        }
+        await self._set_state(fake_temp, mode, extra, now)
+
     def _send_savings_sample(
         self,
         now: datetime,
@@ -2597,10 +2890,66 @@ class PumpSteerSensor(RestoreEntity):
                     kwh_per_c_hour=k if k is not None else DEFAULT_KWH_PER_C_HOUR,
                     action_confirmed=action_confirmed,
                     accounting_basis=accounting_basis,
+                    shift_efficiency=(
+                        HEPS_ETA_COP if self._control_strategy == STRATEGY_HEPS else 1.0
+                    ),
                 ),
             )
         except Exception as err:
             _LOGGER.debug("Savings sample not sent: %s", err)
+
+    @staticmethod
+    def _build_heps_intervals(
+        raw_today: List[Any],
+        today_prices: List[float],
+        raw_tomorrow: List[Any],
+        tomorrow_prices: List[float],
+        now: datetime,
+        interval_minutes: int,
+    ) -> List[PriceInterval]:
+        """Build qualified UTC PriceInterval objects for today + tomorrow."""
+        intervals: List[PriceInterval] = []
+        step = timedelta(minutes=max(1, interval_minutes))
+
+        def _append_day(
+            raw_items: List[Any], parsed_prices: List[float], day_ref: datetime
+        ) -> None:
+            if not parsed_prices:
+                return
+            has_ts = PumpSteerSensor._has_slot_timestamps(raw_items)
+            day_start = day_ref.replace(hour=0, minute=0, second=0, microsecond=0)
+            if day_start.utcoffset() is not None:
+                day_start_utc = day_start.astimezone(timezone.utc)
+            else:
+                day_start_utc = day_start.replace(tzinfo=timezone.utc)
+            for idx, price in enumerate(parsed_prices):
+                if has_ts and idx < len(raw_items) and isinstance(raw_items[idx], dict):
+                    item = raw_items[idx]
+                    try:
+                        s_dt = datetime.fromisoformat(str(item["start"]))
+                        e_dt = datetime.fromisoformat(str(item["end"]))
+                        if (
+                            s_dt.utcoffset() is not None
+                            and e_dt.utcoffset() is not None
+                        ):
+                            intervals.append(
+                                PriceInterval(
+                                    start=s_dt.astimezone(timezone.utc),
+                                    end=e_dt.astimezone(timezone.utc),
+                                    price=price,
+                                )
+                            )
+                            continue
+                    except (KeyError, TypeError, ValueError):
+                        pass
+                s_dt = day_start_utc + step * idx
+                intervals.append(
+                    PriceInterval(start=s_dt, end=s_dt + step, price=price)
+                )
+
+        _append_day(raw_today, today_prices, now)
+        _append_day(raw_tomorrow, tomorrow_prices, now + timedelta(days=1))
+        return intervals
 
     @staticmethod
     def _build_price_plan(
@@ -2639,6 +2988,7 @@ class PumpSteerSensor(RestoreEntity):
         self._current_price = None
         self._current_price_unit = None
         self._price_reference = None
+        self._heps_intervals = []
 
         today_entity_id = cfg.get("electricity_price_entity")
         tomorrow_entity_id = cfg.get("price_tomorrow_entity") or today_entity_id
@@ -2776,6 +3126,14 @@ class PumpSteerSensor(RestoreEntity):
 
         prices = today_prices + (tomorrow_prices or [])
         self._price_reference = sum(today_prices) / len(today_prices)
+        self._heps_intervals = self._build_heps_intervals(
+            raw_today,
+            today_prices,
+            raw_tomorrow if tomorrow_prices is not None else [],
+            tomorrow_prices or [],
+            now,
+            interval_minutes,
+        )
 
         # Cache price thresholds once per calendar day per entity.
         # Recomputing hourly caused mid-slot reclassification: P80 could shift

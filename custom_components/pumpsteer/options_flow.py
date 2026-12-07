@@ -8,6 +8,8 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.helpers.selector import selector
 
 from .const import (
+    CONTROL_STRATEGY_OPTION,
+    DEFAULT_CONTROL_STRATEGY,
     NAME_KEYS,
     NAME_OPTIONS,
     NOTIFICATION_COOLDOWN_CHOICES,
@@ -17,6 +19,8 @@ from .const import (
     SAVINGS_KWH_OPTION,
     SHOW_PANEL_OPTION,
     SHOW_ESTIMATED_SAVINGS_OPTION,
+    STRATEGY_BASE,
+    STRATEGY_HEPS,
 )
 from .heatpump_advice import ROLES, valid_limits
 from .savings import MAX_KWH_PER_C_HOUR, MIN_KWH_PER_C_HOUR
@@ -119,7 +123,12 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                 "modbus_payload_template": selector({"text": {"multiline": True}}),
                 "modbus_interval_minutes": INTERVAL,
             },
-            "adaptation": {"adaptive_control_enabled": BOOLEAN},
+            "adaptation": {
+                CONTROL_STRATEGY_OPTION: choice(
+                    [STRATEGY_HEPS, STRATEGY_BASE], "control_strategy"
+                ),
+                "adaptive_control_enabled": BOOLEAN,
+            },
             "observations": roles,
             "calibration": {
                 "deficit_start": number(step="any"),
@@ -241,6 +250,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         previous = old.get(OBSERVATIONS) or {}
         sections = self._sections(old)
         defaults = {
+            CONTROL_STRATEGY_OPTION: DEFAULT_CONTROL_STRATEGY,
             "adaptive_control_enabled": False,
             SHOW_PANEL_OPTION: False,
             SHOW_ESTIMATED_SAVINGS_OPTION: True,
