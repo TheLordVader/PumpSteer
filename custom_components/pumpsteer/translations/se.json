@@ -26,6 +26,15 @@
     "step": {
       "init": {
         "title": "PumpSteers inställningar",
+        "description": "Aktiv strategi: {strategy}. Kompletterande värmekällor: {sources_count}. Välj grundinställningar eller frivillig optimering.",
+        "menu_options": {
+          "basic_settings": "Grundinställningar (Base)",
+          "advanced_optimization": "Avancerad optimering (HEPS & Thermal Intelligence)",
+          "external_heat_menu": "Kompletterande värmekällor (endast observation)"
+        }
+      },
+      "basic_settings": {
+        "title": "Grundinställningar",
         "description": "Öppna de avsnitt du vill ändra och spara alla ändringar tillsammans.",
         "sections": {
           "basic": {
@@ -88,14 +97,6 @@
               "modbus_interval_minutes": "Standard är 5 minuter."
             }
           },
-          "adaptation": {
-            "name": "Tillval · styrstrategi och adaptiv reglering",
-            "data": {
-              "control_strategy": "Prisstyrningsstrategi",
-              "adaptive_control_enabled": "Använd adaptiv prisstyrning (endast Base)"
-            },
-            "description": "HEPS-v4 är standard för ekonomisk styrning. Adaptiv reglering körs endast i Base."
-          },
           "observations": {
             "name": "Tillval · värmepumpens signaler",
             "data": {
@@ -113,27 +114,6 @@
               "space_heating": "Välj en signal som är aktiv enbart vid rumsvärme och utesluter varmvatten och avfrostning.",
               "compressor": "Välj kompressorns driftstatus eller dess frekvens eller belastning.",
               "valve_heat_state": "Ange det rapporterade tillstånd som betyder rumsvärme, exempelvis on eller off för en binär givare. Signalerna måste kunna skilja rumsvärme från varmvatten och avfrostning."
-            }
-          },
-          "external_heat_sources": {
-            "name": "Tillval · kompletterande värmekällor och sol",
-            "data": {
-              "aux_temp_entity_1": "Rumsgivare vid värmekälla 1",
-              "aux_temp_entity_2": "Rumsgivare vid värmekälla 2",
-              "aux_heat_power_entity": "Effektgivare för kompletterande värmekälla",
-              "aux_heat_climate_entity": "Klimatentitet för luft-luftvärmepump",
-              "aux_heat_status_entity": "Driftstatus för kompletterande värmekälla",
-              "solar_radiation_entity": "Solinstrålningsgivare",
-              "heatpump_power_entity": "Huvudvärmepumpens el-effekt"
-            },
-            "data_description": {
-              "aux_temp_entity_1": "Valfri givare nära kamin, spis, kök eller solrum. Observeras endast och styrs aldrig av PumpSteer.",
-              "aux_temp_entity_2": "Andra valfri rumsgivare vid eldstad eller annan extern värmekälla.",
-              "aux_heat_power_entity": "Effektgivare (W eller kW) för luft-luftvärmepump eller annan kompletterande värmare.",
-              "aux_heat_climate_entity": "Klimatentitet för observerad luft-luftvärmepump (driftläge/hvac_action).",
-              "aux_heat_status_entity": "Valfri binär status eller brytare för kompletterande värmekälla.",
-              "solar_radiation_entity": "Givare för global solinstrålning (W/m²) för inlärningsspärr och solplanering.",
-              "heatpump_power_entity": "Valfri effektgivare för huvudvärmepumpen för att förbättra restvärmekompensation."
             }
           },
           "calibration": {
@@ -228,6 +208,84 @@
             }
           }
         }
+      },
+      "advanced_optimization": {
+        "title": "Avancerad optimering (HEPS & Thermal Intelligence)",
+        "description": "Grundstyrning (Base) är standard. Du kan alltid återgå till Base utan att förlora inställningar, värmekällor eller inlärda data.",
+        "data": {
+          "control_strategy": "Styrstrategi",
+          "heps_thermal_coupling_enabled": "Använd inlärd värmetröghet aktivt i HEPS",
+          "solar_radiation_entity": "Solinstrålningsgivare (valfri)",
+          "heatpump_power_entity": "Huvudvärmepumpens el-effekt (valfri)",
+          "adaptive_control_enabled": "Adaptiv prisstyrning (endast Base)"
+        },
+        "data_description": {
+          "control_strategy": "Base använder beprövade percentiltrösklar. HEPS optimerar horisontkostnad, sol/extern värme och inlärd tröghet.",
+          "heps_thermal_coupling_enabled": "När detta är av fortsätter Thermal Intelligence att logga passivt medan HEPS använder inställd tröghet.",
+          "solar_radiation_entity": "Valfri givare för global solinstrålning (W/m²) som förfinar solspärr och solplanering.",
+          "heatpump_power_entity": "Valfri effektgivare för huvudvärmepumpen för säkrare restvärmekompensation.",
+          "adaptive_control_enabled": "Gäller endast när styrstrategin Base används."
+        }
+      },
+      "external_heat_menu": {
+        "title": "Kompletterande värmekällor",
+        "description": "Konfigurerade källor ({sources_count}):\n{configured_sources}\n\nKompletterande källor observeras enbart – PumpSteer styr dem aldrig.",
+        "menu_options": {
+          "add_external_heat": "Lägg till värmekälla",
+          "edit_external_heat": "Ändra värmekälla",
+          "remove_external_heat": "Ta bort värmekälla",
+          "back_to_init": "Tillbaka"
+        }
+      },
+      "add_external_heat": {
+        "title": "Lägg till kompletterande värmekälla",
+        "description": "Välj minst en givare för att observera eldstad, kamin, luft-luftvärmepump eller uppvärmt rum. Detektionsgivare ingår inte i viktad inomhustemperatur om du inte också väljer dem som innegivare.",
+        "data": {
+          "name": "Namn på källa",
+          "kind": "Typ av källa",
+          "temp_entity": "Rumsgivare vid källa",
+          "power_entity": "Effektgivare",
+          "climate_entity": "Klimatentitet",
+          "status_entity": "Driftstatus / brytare"
+        },
+        "data_description": {
+          "temp_entity": "Valfri temperaturgivare nära värmekällan. Samma givare får även användas som komfortgivare om du vill.",
+          "power_entity": "Valfri givare (W eller kW); trågvärme/viloeffekt vid avstängt läge filtreras automatiskt.",
+          "climate_entity": "Valfri klimatentitet för att observera driftläge och uppvärmning.",
+          "status_entity": "Valfri binär givare eller brytare som visar drift."
+        }
+      },
+      "edit_external_heat": {
+        "title": "Välj värmekälla att ändra",
+        "description": "Välj vilken kompletterande värmekälla du vill uppdatera.",
+        "data": {
+          "source_id": "Värmekälla"
+        }
+      },
+      "edit_external_heat_details": {
+        "title": "Ändra kompletterande värmekälla",
+        "description": "Uppdatera givare eller visningsnamn. Källans inlärda termiska profil bevaras.",
+        "data": {
+          "name": "Namn på källa",
+          "kind": "Typ av källa",
+          "temp_entity": "Rumsgivare vid källa",
+          "power_entity": "Effektgivare",
+          "climate_entity": "Klimatentitet",
+          "status_entity": "Driftstatus / brytare"
+        },
+        "data_description": {
+          "temp_entity": "Valfri temperaturgivare nära värmekällan. Samma givare får även användas som komfortgivare om du vill.",
+          "power_entity": "Valfri givare (W eller kW); trågvärme/viloeffekt vid avstängt läge filtreras automatiskt.",
+          "climate_entity": "Valfri klimatentitet för att observera driftläge och uppvärmning.",
+          "status_entity": "Valfri binär givare eller brytare som visar drift."
+        }
+      },
+      "remove_external_heat": {
+        "title": "Ta bort kompletterande värmekälla",
+        "description": "Välj vilken kompletterande värmekälla du vill sluta observera.",
+        "data": {
+          "source_id": "Värmekälla"
+        }
       }
     },
     "error": {
@@ -239,7 +297,8 @@
       "invalid_calibration": "Välj en givare med enhet och två gränser med samma tecken och ökande storlek, eller töm båda gränserna.",
       "check_control_sources": "Kontrollera konfigurerade temperatur- och prisgivare innan du aktiverar adaptiv styrning.",
       "positive_number": "Ange ett tal större än noll.",
-      "settings_changed": "Inställningarna ändrades medan formuläret var öppet. Kontrollera de nya värdena innan du sparar."
+      "settings_changed": "Inställningarna ändrades medan formuläret var öppet. Kontrollera de nya värdena innan du sparar.",
+      "at_least_one_entity": "Välj minst en givare eller statusentitet för värmekällan."
     }
   },
   "entity": {
@@ -308,8 +367,15 @@
   "selector": {
     "control_strategy": {
       "options": {
-        "heps": "HEPS-v4 (ekonomisk horisont och återhämtning)",
-        "base": "Base (v3.0 percentiltröskel)"
+        "base": "Grundstyrning (Base — enkel och beprövad)",
+        "heps": "Avancerad optimering (HEPS + Thermal Intelligence)"
+      }
+    },
+    "external_heat_kind": {
+      "options": {
+        "fireplace": "Eldstad / kamin / spis",
+        "aux_heatpump": "Luft-luftvärmepump (endast observation)",
+        "other": "Annan kompletterande värmekälla"
       }
     },
     "notification_level": {

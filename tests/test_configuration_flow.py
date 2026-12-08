@@ -19,13 +19,13 @@ class Options(PumpSteerOptionsFlowHandler):
         return self.entry
 
     def async_show_menu(self, **kwargs):
-        return kwargs
+        return {"type": "menu", **kwargs}
 
     def async_show_form(self, **kwargs):
-        return kwargs
+        return {"type": "form", **kwargs}
 
     def async_create_entry(self, **kwargs):
-        return kwargs
+        return {"type": "create_entry", **kwargs}
 
 
 class Setup(PumpSteerConfigFlow):
@@ -110,9 +110,57 @@ def test_setup_requires_three_sources_preserves_output_off_and_opens_panel(flow)
 
 
 def test_sections_and_all_translations(flow):
-    result = step(flow, "init")
-    sections = result["data_schema"]
-    sections = getattr(sections, "schema", sections)
+    menu = step(flow, "init")
+    assert menu["type"] == "menu"
+    assert menu["menu_options"] == [
+        "basic_settings",
+        "advanced_optimization",
+        "external_heat_menu",
+    ]
+    basic = step(flow, "basic_settings")
+    sections = getattr(basic["data_schema"], "schema", basic["data_schema"])
+    adv = step(flow, "advanced_optimization")
+    adv_fields = {
+        str(k) for k in getattr(adv["data_schema"], "schema", adv["data_schema"])
+    }
+    ext_menu = step(flow, "external_heat_menu")
+    add_form = step(flow, "add_external_heat")
+    add_fields = {
+        str(k)
+        for k in getattr(add_form["data_schema"], "schema", add_form["data_schema"])
+    }
+
+    flow.entry.options["external_heat_sources"] = [
+        {"id": "src_1", "name": "Kamin", "kind": "fireplace", "temp_entity": "sensor.room"}
+    ]
+    ext_menu_pop = step(flow, "external_heat_menu")
+    assert set(ext_menu_pop["menu_options"]) == {
+        "add_external_heat",
+        "edit_external_heat",
+        "remove_external_heat",
+        "back_to_init",
+    }
+    edit_pick = step(flow, "edit_external_heat")
+    edit_pick_fields = {
+        str(k)
+        for k in getattr(edit_pick["data_schema"], "schema", edit_pick["data_schema"])
+    }
+    flow._edit_source_id = "src_1"
+    edit_details = step(flow, "edit_external_heat_details")
+    edit_details_fields = {
+        str(k)
+        for k in getattr(
+            edit_details["data_schema"], "schema", edit_details["data_schema"]
+        )
+    }
+    remove_pick = step(flow, "remove_external_heat")
+    remove_fields = {
+        str(k)
+        for k in getattr(
+            remove_pick["data_schema"], "schema", remove_pick["data_schema"]
+        )
+    }
+
     package = Path(__file__).resolve().parents[1] / "custom_components/pumpsteer"
     for filename in (
         "strings.json",
@@ -121,12 +169,33 @@ def test_sections_and_all_translations(flow):
         "translations/se.json",
     ):
         catalog = json.loads((package / filename).read_text())
-        labels = catalog["options"]["step"]["init"]["sections"]
+        steps = catalog["options"]["step"]
+        assert set(steps["init"]["menu_options"]) == set(menu["menu_options"])
+        assert set(steps["external_heat_menu"]["menu_options"]) == {
+            "add_external_heat",
+            "edit_external_heat",
+            "remove_external_heat",
+            "back_to_init",
+        }
+        assert set(ext_menu["menu_options"]) == {"add_external_heat", "back_to_init"}
+        labels = steps["basic_settings"]["sections"]
         assert set(labels) == {str(k) for k in sections}
         for name, section in sections.items():
             fields = getattr(section.schema, "schema", section.schema)
             assert {str(k) for k in fields} == set(labels[str(name)]["data"])
             assert section.options["collapsed"]
+        assert set(steps["advanced_optimization"]["data"]) == adv_fields
+        assert set(steps["add_external_heat"]["data"]) == add_fields
+        assert set(steps["edit_external_heat"]["data"]) == edit_pick_fields
+        assert set(steps["edit_external_heat_details"]["data"]) == edit_details_fields
+        assert set(steps["remove_external_heat"]["data"]) == remove_fields
+        assert "at_least_one_entity" in catalog["options"]["error"]
+        assert set(catalog["selector"]["control_strategy"]["options"]) == {"base", "heps"}
+        assert set(catalog["selector"]["external_heat_kind"]["options"]) == {
+            "fireplace",
+            "aux_heatpump",
+            "other",
+        }
 
 
 @pytest.mark.parametrize("storage", ["data", "options"])
@@ -135,7 +204,9 @@ def test_clear_inherited_settings_without_replacing_other_groups(flow, storage):
         modbus_service="notify.example", modbus_interval_minutes="7"
     )
     flow.entry.options["modbus_service"] = "notify.example"
-    result = step(flow, "init", {"output_settings": {"modbus_interval_minutes": 7.0}})
+    result = step(
+        flow, "basic_settings", {"output_settings": {"modbus_interval_minutes": 7.0}}
+    )
     cfg = {**flow.entry.data, **result["data"]}
     assert "modbus_service" not in cfg
     assert cfg["modbus_interval_minutes"] == "7"
@@ -147,7 +218,7 @@ def test_new_indoor_and_zone_in_one_submission(flow):
     flow.hass.states["sensor.second"] = flow.hass.states["sensor.room"]
     result = step(
         flow,
-        "init",
+        "basic_settings",
         {
             "additional_sources": {
                 "indoor_temp_entity_2": "sensor.second",
@@ -168,7 +239,6 @@ def test_new_indoor_and_zone_in_one_submission(flow):
 
 def test_empty_zone_and_implicit_defaults_remain_absent(flow):
     values = {
-        "adaptation": {"adaptive_control_enabled": False},
         "display": {"show_panel": False, "show_estimated_savings": True},
         "room_2": {
             "zone_2_enabled": True,
@@ -181,7 +251,15 @@ def test_empty_zone_and_implicit_defaults_remain_absent(flow):
             "zone_fault_notifications": False,
         },
     }
-    assert step(flow, "init", values)["data"] == flow.entry.options
+    assert step(flow, "basic_settings", values)["data"] == flow.entry.options
+    adv_defaults = {
+        "control_strategy": "base",
+        "heps_thermal_coupling_enabled": True,
+        "adaptive_control_enabled": False,
+    }
+    assert (
+        step(flow, "advanced_optimization", adv_defaults)["data"] == flow.entry.options
+    )
 
 
 def test_zone_removal_includes_legacy_and_advanced_fields(flow):
@@ -192,7 +270,7 @@ def test_zone_removal_includes_legacy_and_advanced_fields(flow):
         zone_2_notify_service="notify.family",
         zone_3_entity="sensor.cellar",
     )
-    result = step(flow, "init", {"room_2": {}})
+    result = step(flow, "basic_settings", {"room_2": {}})
     cfg = flow.entry.data | result["data"]
     assert not any(k.startswith("zone_2_") for k in cfg)
     assert cfg["zone_3_entity"] == "sensor.cellar"
@@ -202,19 +280,21 @@ def test_outage_noop_and_enabling_adaptation(flow):
     flow.hass.states["sensor.room"].state = "unavailable"
     flow.entry.data["indoor_temp_weight_1"] = "2"
     assert (
-        step(flow, "init", {"basic": {**flow.entry.data, "indoor_temp_weight_1": 2}})[
-            "data"
-        ]
+        step(
+            flow,
+            "basic_settings",
+            {"basic": {**flow.entry.data, "indoor_temp_weight_1": 2}},
+        )["data"]
         == flow.entry.options
     )
     assert (
-        step(flow, "init", {"adaptation": {"adaptive_control_enabled": True}})[
+        step(flow, "advanced_optimization", {"adaptive_control_enabled": True})[
             "errors"
         ]["base"]
         == "check_control_sources"
     )
     flow.hass.states["sensor.room"].state = "20"
-    assert step(flow, "init", {"adaptation": {"adaptive_control_enabled": True}})[
+    assert step(flow, "advanced_optimization", {"adaptive_control_enabled": True})[
         "data"
     ]["adaptive_control_enabled"]
 
@@ -225,7 +305,9 @@ def test_duplicate_and_invalid_weight(flow):
         ({"indoor_temp_weight_2": -1}, "positive_number"),
     ]:
         assert (
-            step(flow, "init", {"additional_sources": changes})["errors"]["base"]
+            step(flow, "basic_settings", {"additional_sources": changes})["errors"][
+                "base"
+            ]
             == reason
         )
 
@@ -238,17 +320,19 @@ def test_calibration_uses_current_unit_and_preserves_unrelated_roles(flow):
         "balance": "sensor.balance",
         "future_role": "sensor.other",
     }
-    form = step(flow, "init")
+    form = step(flow, "basic_settings")
     assert "-15 °min" in form["description_placeholders"]["balance_reading"]
     saved = step(
-        flow, "init", {"calibration": {"deficit_start": -10, "deficit_full": -50}}
+        flow,
+        "basic_settings",
+        {"calibration": {"deficit_start": -10, "deficit_full": -50}},
     )
     obs = saved["data"]["heatpump_observations"]
     assert obs["balance_unit"] == "°min" and obs["future_role"] == "sensor.other"
     flow.entry.options.update(saved["data"])
-    step(flow, "init")
+    step(flow, "basic_settings")
     assert (
-        step(flow, "init", {"observations": {"balance": "sensor.replacement"}})[
+        step(flow, "basic_settings", {"observations": {"balance": "sensor.replacement"}})[
             "errors"
         ]["base"]
         == "clear_calibration"
@@ -257,11 +341,13 @@ def test_calibration_uses_current_unit_and_preserves_unrelated_roles(flow):
 
 def test_concurrent_change_including_nested_values(flow):
     flow.entry.options["heatpump_observations"] = {"balance": "sensor.original"}
-    step(flow, "init")
+    step(flow, "basic_settings")
     flow.entry.options["heatpump_observations"]["balance"] = "sensor.replacement"
     assert (
         step(
-            flow, "init", {"calibration": {"deficit_start": -10, "deficit_full": -50}}
+            flow,
+            "basic_settings",
+            {"calibration": {"deficit_start": -10, "deficit_full": -50}},
         )["errors"]["base"]
         == "settings_changed"
     )
@@ -273,7 +359,7 @@ def test_unknown_saved_notification_values_remain_editable(flow):
     )
     saved = step(
         flow,
-        "init",
+        "basic_settings",
         {
             "notifications": {
                 "notification_level": "all",
@@ -282,3 +368,90 @@ def test_unknown_saved_notification_values_remain_editable(flow):
         },
     )
     assert saved["data"] == flow.entry.options
+
+
+def test_unlimited_external_heat_sources_crud_shared_sensor_and_strategy_switch(flow):
+    for eid in (
+        "sensor.kok",
+        "sensor.kakelugn",
+        "sensor.llvp_1",
+        "climate.llvp_1",
+        "sensor.llvp_2",
+        "sensor.solrum",
+    ):
+        flow.hass.states[eid] = SimpleNamespace(state="20", attributes={})
+
+    # Validation: must pick at least one sensor/status entity
+    bad = step(flow, "add_external_heat", {"name": "Tom källa", "kind": "fireplace"})
+    assert bad["errors"]["base"] == "at_least_one_entity"
+
+    # Add 4 sources, explicitly reusing sensor.room (same physical sensor as indoor_temp_entity)
+    entries = [
+        {"name": "Köksspis", "kind": "fireplace", "temp_entity": "sensor.kok"},
+        {"name": "Salong kakelugn", "kind": "fireplace", "temp_entity": "sensor.kakelugn"},
+        {
+            "name": "Hall LLVP",
+            "kind": "aux_heatpump",
+            "power_entity": "sensor.llvp_1",
+            "climate_entity": "climate.llvp_1",
+        },
+        {"name": "Vardagsrum kamin", "kind": "fireplace", "temp_entity": "sensor.room"},
+        {"name": "Källare LLVP", "kind": "aux_heatpump", "power_entity": "sensor.llvp_2"},
+    ]
+    for item in entries:
+        res = step(flow, "add_external_heat", item)
+        assert res["type"] == "create_entry"
+        flow.entry.options = res["data"]
+
+    srcs = flow.entry.options["external_heat_sources"]
+    assert len(srcs) == 5
+    assert [s["name"] for s in srcs] == [e["name"] for e in entries]
+    assert srcs[3]["temp_entity"] == "sensor.room"
+    kak_id = srcs[1]["id"]
+
+    # Edit preserves profile id even when renaming
+    pick_res = step(flow, "edit_external_heat", {"source_id": kak_id})
+    assert pick_res["step_id"] == "edit_external_heat_details"
+    edited = step(
+        flow,
+        "edit_external_heat_details",
+        {
+            "name": "Gammal kakelugn",
+            "kind": "fireplace",
+            "temp_entity": "sensor.kakelugn",
+        },
+    )
+    flow.entry.options = edited["data"]
+    assert any(
+        s["id"] == kak_id and s["name"] == "Gammal kakelugn"
+        for s in flow.entry.options["external_heat_sources"]
+    )
+
+    # Remove one source
+    removed = step(flow, "remove_external_heat", {"source_id": kak_id})
+    flow.entry.options = removed["data"]
+    assert len(flow.entry.options["external_heat_sources"]) == 4
+
+    # Enable HEPS, then switch back to Base preserving other form fields: external sources & solar stay intact
+    flow.entry.options = step(
+        flow,
+        "advanced_optimization",
+        {
+            "control_strategy": "heps",
+            "heps_thermal_coupling_enabled": True,
+            "solar_radiation_entity": "sensor.solrum",
+        },
+    )["data"]
+    assert flow.entry.options["control_strategy"] == "heps"
+    flow.entry.options = step(
+        flow,
+        "advanced_optimization",
+        {
+            "control_strategy": "base",
+            "heps_thermal_coupling_enabled": True,
+            "solar_radiation_entity": "sensor.solrum",
+        },
+    )["data"]
+    assert flow.entry.options["control_strategy"] == "base"
+    assert flow.entry.options["solar_radiation_entity"] == "sensor.solrum"
+    assert len(flow.entry.options["external_heat_sources"]) == 4

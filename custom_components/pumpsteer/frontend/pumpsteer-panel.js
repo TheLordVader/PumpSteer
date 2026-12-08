@@ -32,8 +32,16 @@ const TEXT = {
     adaptive: "Adaptiv styrning", baseOnly: "Base-styrning", waitingEvidence: "Väntar på inlärningsunderlag",
     thermalHelp: "Passiv diagnostik: lär sig hur snabbt huset svalnar när PumpSteer bromsar värmen.",
     maeLabel: "Prediktionsfel (MAE)",
-    hepsLabel: "Ekonomisk styrning (HEPS-v4)",
-    hepsPassiveAdaptive: "Adaptiv reglering är passiv i HEPS 3.1.0-beta.1 (historik bevaras).",
+    hepsLabel: "Ekonomisk styrning (HEPS & Thermal Intelligence)",
+    hepsPassiveAdaptive: "Adaptiv reglering är passiv i HEPS (historik bevaras).",
+    thermalTau: "Inlärd tidskonstant",
+    thermalCouplingActive: "Inlärd tröghet används aktivt i HEPS.",
+    thermalCouplingPassive: "Thermal Intelligence loggar passivt.",
+    extHeatTitle: "Kompletterande värmekällor (endast observation)",
+    extHeatActive: "Aktiv extern värmekälla",
+    extHeatAfterheat: "Eftervärme observeras",
+    extHeatKinds: { fireplace: "Eldstad/kamin", aux_heatpump: "Luft-luftvärmepump", other: "Övrig källa" },
+    extHealthLabels: { frozen: "Frusen givare ignorerad", stale: "Föråldrad", unavailable: "Otillgänglig" },
     hepsPreheatOn: "HEPS-förvärmning aktiverad via Förvärmning-reglaget.",
     hepsPreheatActive: "HEPS-förvärmning aktiverad och aktiv just nu.",
     hepsPreheatStandby: "HEPS-förvärmning aktiverad (väntar på lönsamt fönster).",
@@ -175,8 +183,16 @@ const TEXT = {
     adaptive: "Adaptive control", baseOnly: "Base control", waitingEvidence: "Waiting for learning data",
     thermalHelp: "Passive diagnostics: learns how quickly the house cools while PumpSteer brakes heating.",
     maeLabel: "Prediction error (MAE)",
-    hepsLabel: "Economic control (HEPS-v4)",
-    hepsPassiveAdaptive: "Adaptive control is passive in HEPS 3.1.0-beta.1 (history preserved).",
+    hepsLabel: "Economic control (HEPS & Thermal Intelligence)",
+    hepsPassiveAdaptive: "Adaptive control is passive in HEPS (history preserved).",
+    thermalTau: "Learned time constant",
+    thermalCouplingActive: "Learned thermal inertia is active in HEPS.",
+    thermalCouplingPassive: "Thermal Intelligence is logging passively.",
+    extHeatTitle: "Complementary heat sources (observation only)",
+    extHeatActive: "Active external heat source",
+    extHeatAfterheat: "External afterheat observed",
+    extHeatKinds: { fireplace: "Fireplace/stove", aux_heatpump: "Air-to-air heat pump", other: "Other source" },
+    extHealthLabels: { frozen: "Frozen sensor ignored", stale: "Stale", unavailable: "Unavailable" },
     hepsPreheatOn: "HEPS preheating enabled via Preheat boost switch.",
     hepsPreheatActive: "HEPS preheating enabled and active now.",
     hepsPreheatStandby: "HEPS preheating enabled (standby until profitable window).",
@@ -524,6 +540,8 @@ class PumpSteerPanel extends HTMLElement {
       ...Object.values(sources?.outdoor || {}),
       ...(sources?.zones || []).map((row) => row.entity_id),
       ...Object.values(sources?.telemetry || {}),
+      ...(sources?.external_heat_sources || []).flatMap((src) => (src.entities || []).map((e) => e.entity_id)),
+      ...(sources?.solar_radiation_entity ? [sources.solar_radiation_entity] : []),
     ];
     for (const id of inputIds) parts.push(this._hass.states[id]?.last_updated || "");
     return [this._view, this._lang, this._hass.language, this._actionError, this._hass.user?.is_admin, parts.join("|"), this._range, this._entryIndex, this._statsKey, this._narrow, !!this._stats, this._histHours, this._histKey, [...this._helpOpen].join(","), this._confirm ? this._confirm.key : ""].join("#");
@@ -825,6 +843,9 @@ class PumpSteerPanel extends HTMLElement {
       preheat_budget_reached: sv
         ? `Förvärmningens tidsbudget inför kommande dyrblock är förbrukad.`
         : `Preheating time budget for the upcoming expensive block has been reached.`,
+      external_heat_active: sv
+        ? `Kompletterande värmekälla ger värme just nu – onödig förvärmning pausas.`
+        : `Complementary heat source is warming the home – unnecessary preheating is paused.`,
     };
     const baseMsg = Object.hasOwn(reasons, a.heps_reason)
       ? reasons[a.heps_reason]
@@ -1664,8 +1685,20 @@ class PumpSteerPanel extends HTMLElement {
     }
     const telemetry = Object.entries(cfg?.telemetry || {}).filter(([role, id]) => id && Object.hasOwn(t.telemetryLabels, role));
     const pumpRows = telemetry.map(([role, id]) => sensor(id, t.telemetryLabels[role])).join("");
+    const extHealth = a.external_heat_sensor_health || {};
+    const extRows = (cfg?.external_heat_sources || []).map((src) => {
+      const ents = src.entities || [];
+      const primaryEid = ents[0]?.entity_id;
+      if (!primaryEid) return "";
+      const health = extHealth[src.id] || extHealth[`${src.id}:temp`];
+      const kindTxt = t.extHeatKinds?.[src.kind] || src.kind || "";
+      const healthTxt = health && health !== "ok" && t.extHealthLabels?.[health] ? ` · ${t.extHealthLabels[health]}` : "";
+      const roleCat = `${kindTxt}${ents.length > 1 ? ` · ${ents.map((e) => e.entity_id).join(", ")}` : ""}${healthTxt}`;
+      return sensor(primaryEid, roleCat, undefined, src.name);
+    }).join("");
     const body = (sources.length ? `<p class="small muted">${t.sourceIntro}</p>` + sources.join("") : `<p class="muted">${t.noSources}</p>`)
       + (indoors.length > 1 ? `<p class="small muted">${t.weightHelp}</p>` : "")
+      + (extRows ? `<h3>${t.extHeatTitle}</h3>${extRows}` : "")
       + (pumpRows ? `<h3>${t.pumpInputs}</h3>${pumpRows}` : cfg ? `<p class="small muted">${t.noPumpSignals}</p>` : "");
     return this._details("sources", t.sensors, preview, body, "access-point");
   }
@@ -1675,15 +1708,25 @@ class PumpSteerPanel extends HTMLElement {
     const learned = a.adaptive_learning;
     const confidence = num(a.thermal_confidence_percent);
     const mae = num(a.thermal_prediction_mae_c);
-    const isHeps = a.control_strategy === "heps" || cfg?.control_strategy === "heps" || !!a.heps_reason;
+    const isHeps = (a.control_strategy ? a.control_strategy === "heps" : cfg?.control_strategy === "heps") || !!a.heps_reason;
     const preheatEnabled = a.heps_preheat_enabled ?? a.preheat_enabled ?? (this._state("preheat")?.state === "on");
     const preheatActive = a.heps_preheat_active === true || a.mode === "preheating";
     const enabled = cfg?.adaptive_enabled === true || !!a.adaptive_reason;
     const preheatText = !preheatEnabled
       ? t.hepsPreheatOff
       : (preheatActive ? t.hepsPreheatActive : t.hepsPreheatStandby);
+    const tauVal = num(a.thermal_tau_learned_hours);
+    const couplingTxt = a.heps_thermal_active
+      ? t.thermalCouplingActive
+      : (cfg?.heps_thermal_coupling_enabled === false ? t.thermalCouplingPassive : "");
+    const extActiveTxt = a.external_heat_active || a.external_heat_afterheat
+      ? this._stat(
+          a.external_heat_active ? t.extHeatActive : t.extHeatAfterheat,
+          `${esc(a.external_heat_source_name || a.external_heat_source || "–")}${num(a.external_heat_gain_c) !== null ? ` (+${this._fmt(a.external_heat_gain_c, 1)} °C)` : ""}`
+        )
+      : "";
     const hepsBlock = isHeps
-      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${t.hepsPassiveAdaptive}</p>`
+      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${t.hepsPassiveAdaptive}${couplingTxt ? ` ${couplingTxt}` : ""}</p>${extActiveTxt}`
       : "";
     const adaptation = !isHeps && enabled ? `<h3>${t.adaptive}</h3>${learned ?
       this._stat(t.piHours, this._fmt(learned.pi_hours, 0))
@@ -1701,6 +1744,7 @@ class PumpSteerPanel extends HTMLElement {
     return this._details("learning", t.model, preview,
       `${hepsBlock}${adaptation}<h3>${t.thermalModel}</h3><p class="small muted">${t.thermalHelp}</p>
        ${this._stat(t.confidence, confidence !== null ? `${this._fmt(confidence, 0)} %` : "–")}
+       ${isHeps && tauVal !== null ? this._stat(t.thermalTau, `${this._fmt(tauVal, 1)} h${a.thermal_tau_valid ? " ✓" : ""}`) : ""}
        ${mae !== null ? this._stat(t.maeLabel, `${this._fmt(mae, 2)} °C`) : ""}
        ${this._stat(t.sessions, this._fmt(a.thermal_validated_sessions, 0))}`, "chart-timeline-variant");
   }

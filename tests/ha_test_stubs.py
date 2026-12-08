@@ -127,7 +127,13 @@ class RestoreEntity(Entity):
         return None
 
 
+class ExtraStoredData:
+    def as_dict(self):
+        return {}
+
+
 restore_state_mod.RestoreEntity = RestoreEntity
+restore_state_mod.ExtraStoredData = ExtraStoredData
 sys.modules["homeassistant.helpers.restore_state"] = restore_state_mod
 
 # ── helpers.event ─────────────────────────────────────────────────────────────

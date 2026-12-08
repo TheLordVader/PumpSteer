@@ -3,11 +3,12 @@
 DOMAIN = "pumpsteer"
 OHMIGO_RELAY_ENTITY = "ohmigo_relay_entity"
 
-# Control strategy selection (HEPS-v4 default vs legacy Base reference).
+# Control strategy selection (safe Base default vs optional HEPS + Thermal Intelligence).
 CONTROL_STRATEGY_OPTION = "control_strategy"
 STRATEGY_HEPS = "heps"
 STRATEGY_BASE = "base"
-DEFAULT_CONTROL_STRATEGY = STRATEGY_HEPS
+DEFAULT_CONTROL_STRATEGY = STRATEGY_BASE
+HEPS_THERMAL_COUPLING_OPTION = "heps_thermal_coupling_enabled"
 
 # Dashboard panel and savings estimate (optional, observational only).
 SHOW_PANEL_OPTION = "show_panel"
@@ -26,6 +27,17 @@ NOTIFICATION_LEVELS = frozenset(
 NOTIFICATION_COOLDOWN_CHOICES = (0, 30, 60, 120)
 
 # Optional complementary heat-source & telemetry entities (strictly observation-only).
+CONF_EXTERNAL_HEAT_SOURCES = "external_heat_sources"
+EXTERNAL_HEAT_KIND_FIREPLACE = "fireplace"
+EXTERNAL_HEAT_KIND_AUX_HEATPUMP = "aux_heatpump"
+EXTERNAL_HEAT_KIND_OTHER = "other"
+EXTERNAL_HEAT_KINDS = (
+    EXTERNAL_HEAT_KIND_FIREPLACE,
+    EXTERNAL_HEAT_KIND_AUX_HEATPUMP,
+    EXTERNAL_HEAT_KIND_OTHER,
+)
+
+# Legacy flat keys preserved for backwards-compatible migration.
 AUX_TEMP_ENTITY_1 = "aux_temp_entity_1"
 AUX_TEMP_ENTITY_2 = "aux_temp_entity_2"
 AUX_HEAT_POWER_ENTITY = "aux_heat_power_entity"

@@ -26,6 +26,15 @@
     "step": {
       "init": {
         "title": "PumpSteer settings",
+        "description": "Active strategy: {strategy}. Complementary heat sources: {sources_count}. Choose Base settings or optional optimization.",
+        "menu_options": {
+          "basic_settings": "Basic settings (Base)",
+          "advanced_optimization": "Advanced optimization (HEPS & Thermal Intelligence)",
+          "external_heat_menu": "Complementary heat sources (observation only)"
+        }
+      },
+      "basic_settings": {
+        "title": "Basic settings",
         "description": "Open the sections you want to edit, then save your changes together.",
         "sections": {
           "basic": {
@@ -88,14 +97,6 @@
               "modbus_interval_minutes": "Default 5 minutes."
             }
           },
-          "adaptation": {
-            "name": "Optional features · control strategy & adaptation",
-            "data": {
-              "control_strategy": "Price control strategy",
-              "adaptive_control_enabled": "Enable adaptive price control (Base only)"
-            },
-            "description": "HEPS-v4 is the default economic strategy. Adaptive control only runs with Base."
-          },
           "observations": {
             "name": "Optional features · heat pump signals",
             "data": {
@@ -113,27 +114,6 @@
               "space_heating": "Choose a signal active exclusively during space heating. It must exclude hot water and defrost.",
               "compressor": "Select the compressor status, frequency or load.",
               "valve_heat_state": "Enter the reported state for space heating, such as on or off for a binary sensor. The signals must distinguish space heating from hot water and defrost."
-            }
-          },
-          "external_heat_sources": {
-            "name": "Optional features · complementary heat sources & solar",
-            "data": {
-              "aux_temp_entity_1": "Heat source room sensor 1",
-              "aux_temp_entity_2": "Heat source room sensor 2",
-              "aux_heat_power_entity": "Auxiliary heater power sensor",
-              "aux_heat_climate_entity": "Auxiliary heat pump climate entity",
-              "aux_heat_status_entity": "Auxiliary heater active status",
-              "solar_radiation_entity": "Solar irradiance sensor",
-              "heatpump_power_entity": "Primary heat pump electrical power"
-            },
-            "data_description": {
-              "aux_temp_entity_1": "Optional sensor near a stove, fireplace, kitchen or sunny room. Strictly observed, never controlled.",
-              "aux_temp_entity_2": "Second optional room sensor near an additional stove or heat source.",
-              "aux_heat_power_entity": "Power sensor (W or kW) for a complementary air-to-air heat pump or heater (filtered when off).",
-              "aux_heat_climate_entity": "Climate entity for an observed complementary heat pump (mode/hvac_action).",
-              "aux_heat_status_entity": "Optional binary or switch status for an auxiliary heater.",
-              "solar_radiation_entity": "Horizontal irradiance sensor (W/m²) for solar gating and passive planning.",
-              "heatpump_power_entity": "Optional electrical power sensor for the main heat pump to refine residual heat compensation."
             }
           },
           "calibration": {
@@ -228,6 +208,84 @@
             }
           }
         }
+      },
+      "advanced_optimization": {
+        "title": "Advanced optimization (HEPS & Thermal Intelligence)",
+        "description": "Basic control (Base) is the safe default. You can switch back to Base at any time without losing settings, complementary sources, or learned thermal data.",
+        "data": {
+          "control_strategy": "Control strategy",
+          "heps_thermal_coupling_enabled": "Use learned thermal inertia actively in HEPS",
+          "solar_radiation_entity": "Solar irradiance sensor (optional)",
+          "heatpump_power_entity": "Primary heat pump electrical power (optional)",
+          "adaptive_control_enabled": "Adaptive price control (legacy Base only)"
+        },
+        "data_description": {
+          "control_strategy": "Base uses proven percentile thresholds. HEPS optimizes horizon cost, solar/external heat, and self-learned inertia.",
+          "heps_thermal_coupling_enabled": "When off, Thermal Intelligence continues logging passively while HEPS uses your configured inertia.",
+          "solar_radiation_entity": "Optional horizontal irradiance sensor (W/m²) to refine solar gating and planning.",
+          "heatpump_power_entity": "Optional electrical power sensor for the main heat pump to improve residual heat compensation.",
+          "adaptive_control_enabled": "Only applies when Base strategy is selected."
+        }
+      },
+      "external_heat_menu": {
+        "title": "Complementary heat sources",
+        "description": "Configured sources ({sources_count}):\n{configured_sources}\n\nComplementary sources are strictly observed — PumpSteer never controls them.",
+        "menu_options": {
+          "add_external_heat": "Add heat source",
+          "edit_external_heat": "Edit heat source",
+          "remove_external_heat": "Remove heat source",
+          "back_to_init": "Back"
+        }
+      },
+      "add_external_heat": {
+        "title": "Add complementary heat source",
+        "description": "Select at least one sensor to observe a stove, fireplace, air-to-air heat pump, or heated room. Room sensors do not affect the weighted comfort temperature unless also added as an indoor sensor.",
+        "data": {
+          "name": "Source name",
+          "kind": "Source type",
+          "temp_entity": "Room temperature sensor",
+          "power_entity": "Electrical power sensor",
+          "climate_entity": "Climate entity",
+          "status_entity": "Active status / switch"
+        },
+        "data_description": {
+          "temp_entity": "Optional temperature sensor near this heat source. May reuse a comfort sensor if desired.",
+          "power_entity": "Optional W or kW sensor (idle/crankcase power when off is filtered automatically).",
+          "climate_entity": "Optional climate entity to observe mode and heating state.",
+          "status_entity": "Optional binary sensor or switch indicating operation."
+        }
+      },
+      "edit_external_heat": {
+        "title": "Select heat source to edit",
+        "description": "Choose which complementary heat source you want to update.",
+        "data": {
+          "source_id": "Heat source"
+        }
+      },
+      "edit_external_heat_details": {
+        "title": "Edit complementary heat source",
+        "description": "Update sensors or display name. Learned thermal characteristics for this source are preserved.",
+        "data": {
+          "name": "Source name",
+          "kind": "Source type",
+          "temp_entity": "Room temperature sensor",
+          "power_entity": "Electrical power sensor",
+          "climate_entity": "Climate entity",
+          "status_entity": "Active status / switch"
+        },
+        "data_description": {
+          "temp_entity": "Optional temperature sensor near this heat source. May reuse a comfort sensor if desired.",
+          "power_entity": "Optional W or kW sensor (idle/crankcase power when off is filtered automatically).",
+          "climate_entity": "Optional climate entity to observe mode and heating state.",
+          "status_entity": "Optional binary sensor or switch indicating operation."
+        }
+      },
+      "remove_external_heat": {
+        "title": "Remove complementary heat source",
+        "description": "Choose a complementary heat source to stop observing.",
+        "data": {
+          "source_id": "Heat source"
+        }
       }
     },
     "error": {
@@ -239,7 +297,8 @@
       "invalid_calibration": "Choose a sensor with a unit and two limits of the same sign and increasing magnitude, or clear both limits.",
       "check_control_sources": "Check the configured temperature and price sensors before enabling adaptation.",
       "positive_number": "Enter a number greater than zero.",
-      "settings_changed": "These settings changed while this form was open. Review the updated values before saving."
+      "settings_changed": "These settings changed while this form was open. Review the updated values before saving.",
+      "at_least_one_entity": "Select at least one sensor or status entity for the heat source."
     }
   },
   "entity": {
@@ -308,8 +367,15 @@
   "selector": {
     "control_strategy": {
       "options": {
-        "heps": "HEPS-v4 (economic horizon & recovery)",
-        "base": "Base (v3.0 percentile threshold)"
+        "base": "Basic control (Base — simple & proven)",
+        "heps": "Advanced optimization (HEPS + Thermal Intelligence)"
+      }
+    },
+    "external_heat_kind": {
+      "options": {
+        "fireplace": "Stove / fireplace / oven",
+        "aux_heatpump": "Air-to-air heat pump (observation only)",
+        "other": "Other complementary heat source"
       }
     },
     "notification_level": {

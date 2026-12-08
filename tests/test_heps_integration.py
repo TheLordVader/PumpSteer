@@ -407,3 +407,175 @@ def test_heps_savings_counterfactual_integration(request, monkeypatch):
     assert sensor._heps_savings_reference_price is not None
     assert sensor._heps_savings_reference_price < 1.0
     assert sensor._price_reference > 1.8
+
+    # Preheat ramp-out retention: during active preheat before an expensive 4.0 block,
+    # then switching to flat 1.2 prices while ramping out (< 0.0), savings must retain 4.0 counterfactual.
+    sensor2, states2, clock2 = _setup_heps(request, monkeypatch, preheat_on=True)
+    preheat_prices = [0.40] * 8 + [4.00] * 8 + [1.20] * 16
+    _set_intervals(sensor2, preheat_prices, clock2[0])
+    states2["sensor.indoor"].state = "21.0"
+    for _ in range(4):
+        clock2[0] += timedelta(minutes=5)
+        for name in ("sensor.indoor", "sensor.outdoor"):
+            states2[name].last_reported = clock2[0]
+            states2[name].last_changed = clock2[0]
+        asyncio.run(sensor2.async_update())
+    assert sensor2._attributes["mode"] == "preheating"
+    assert abs(sensor2._heps_savings_reference_price - 4.0) < 0.05
+
+    _set_intervals(sensor2, [1.20] * 32, clock2[0])
+    clock2[0] += timedelta(minutes=1)
+    for name in ("sensor.indoor", "sensor.outdoor"):
+        states2[name].last_reported = clock2[0]
+        states2[name].last_changed = clock2[0]
+    asyncio.run(sensor2.async_update())
+    assert sensor2._attributes["mode"] == "preheating"
+    assert abs(sensor2._heps_savings_reference_price - 4.0) < 0.05
+
+
+def test_base_default_and_zero_loss_roundtrip_across_strategy_switch(request, monkeypatch):
+    # New entries without explicit control_strategy default safely to Base
+    base, states, clock = request.getfixturevalue("setup_sensor")
+    clock[0] = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
+    states["sensor.indoor"].state = "20.5"
+    states["sensor.outdoor"].state = "2.0"
+    states["sensor.indoor"].last_reported = clock[0]
+    states["sensor.outdoor"].last_reported = clock[0]
+    base._config_entry.options.update(
+        {
+            "aggressiveness": 3,
+            "target_temperature": 21.0,
+            "external_heat_sources": [
+                {"id": "src_1", "name": "Braskamin", "kind": "fireplace", "temp_entity": "sensor.indoor"}
+            ],
+        }
+    )
+    s_default = PumpSteerSensor(base.hass, base._config_entry)
+    monkeypatch.setattr(s_default, "_forecast_temps", AsyncMock(return_value=[2.0] * 24))
+    _set_intervals(s_default, [1.0] * 24, clock[0])
+    assert s_default._control_strategy == "base"
+    asyncio.run(s_default.async_update())
+    assert s_default._attributes["control_strategy"] == "base"
+    assert "heps_reason" not in s_default._attributes
+    assert "external_heat_active" not in s_default._attributes
+
+    # Switching HEPS -> Base -> HA restart -> HEPS preserves sources, profiles & clean_sessions
+    s_default._external_heat.restore_profiles(
+        {
+            "src_1": {
+                "source_id": "src_1",
+                "source_kind": "fireplace",
+                "episodes": 2,
+                "typical_peak_c": 3.5,
+                "typical_duration_min": 65.0,
+                "spread_ratio": 0.4,
+                "afterheat_half_life_min": 55.0,
+            }
+        }
+    )
+    t_s = datetime(2026, 12, 5, 22, 0, tzinfo=timezone.utc)
+    s_default._thermal_model.start_validation_session(t_s, 20.0, 0.0)
+    for m in range(1, 51):
+        s_default._thermal_model.update_validation_session(
+            t_s + timedelta(minutes=m), 20.0 - 0.5 * (m / 50.0), 0.0
+        )
+    assert s_default._thermal_model.end_validation_session(t_s + timedelta(minutes=50), 19.5) is True
+
+    from homeassistant.helpers import restore_state
+
+    monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
+    dumped = s_default.extra_restore_state_data.as_dict()
+    assert "src_1" in json.loads(dumped["thermal_model"]["external_heat_profiles_json"])
+
+    reloaded = PumpSteerSensor(base.hass, base._config_entry)
+    reloaded._config_entry.add_update_listener = lambda f: lambda: None
+
+    async def _no_state():
+        return None
+
+    async def _extra():
+        return SimpleNamespace(as_dict=lambda: dumped)
+
+    reloaded.async_get_last_state = _no_state
+    reloaded.async_get_last_extra_data = _extra
+    reloaded.hass.is_running = False
+    reloaded.hass.bus = SimpleNamespace(async_listen_once=lambda ev, cb: (lambda: None))
+    asyncio.run(reloaded.async_added_to_hass())
+    reloaded.hass.is_running = True
+    assert reloaded._thermal_model.clean_session_count == 1
+    assert reloaded._external_heat.profiles["src_1"].afterheat_half_life_min == 55.0
+
+    # Switch back to HEPS cleanly picks up persisted profiles & external_heat_sources
+    monkeypatch.setattr(reloaded, "_forecast_temps", AsyncMock(return_value=[2.0] * 24))
+    reloaded._config_entry.options["control_strategy"] = "heps"
+    clock[0] += timedelta(minutes=5)
+    for name in ("sensor.indoor", "sensor.outdoor"):
+        states[name].last_reported = clock[0]
+        states[name].last_changed = clock[0]
+    reloaded._handle_strategy_transition("heps", clock[0])
+    _set_intervals(reloaded, [1.5] * 24, clock[0])
+    asyncio.run(reloaded.async_update())
+    assert reloaded._attributes["control_strategy"] == "heps"
+    assert reloaded._attributes["external_heat_sources_count"] == 1
+    assert "src_1" in reloaded._attributes["external_heat_sensor_health"]
+
+
+def test_restore_hygiene_keeps_profiles_and_sessions_out_of_attributes(request):
+    """Restore blobs live in ExtraStoredData and never leak into state attributes."""
+    base, states, clock = request.getfixturevalue("setup_sensor")
+    clock[0] = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
+    sensor = PumpSteerSensor(base.hass, base._config_entry)
+    sensor._external_heat.restore_profiles(
+        {
+            "stove_a": {
+                "source_id": "stove_a",
+                "source_kind": "fireplace",
+                "episodes": 3,
+                "typical_peak_c": 4.2,
+                "typical_duration_min": 75.0,
+                "spread_ratio": 0.45,
+                "afterheat_half_life_min": 62.0,
+            }
+        }
+    )
+    t_s = datetime(2026, 12, 5, 22, 0, tzinfo=timezone.utc)
+    sensor._thermal_model.start_validation_session(t_s, 20.0, 0.0)
+    for m in range(1, 51):
+        sensor._thermal_model.update_validation_session(
+            t_s + timedelta(minutes=m), 20.0 - 0.6 * (m / 50.0), 0.0
+        )
+    assert sensor._thermal_model.end_validation_session(t_s + timedelta(minutes=50), 19.4) is True
+
+    dumped = sensor.extra_restore_state_data.as_dict()
+    thermal_dump = dumped["thermal_model"]
+    assert "external_heat_profiles_json" in thermal_dump
+    assert "thermal_clean_sessions_json" in thermal_dump
+
+    reloaded = PumpSteerSensor(base.hass, base._config_entry)
+    reloaded._config_entry.add_update_listener = lambda f: lambda: None
+
+    async def _last_state():
+        return SimpleNamespace(
+            state="20.1",
+            attributes={
+                "external_heat_profiles_json": thermal_dump["external_heat_profiles_json"],
+                "thermal_clean_sessions_json": thermal_dump["thermal_clean_sessions_json"],
+                "thermal_k_valid": True,
+            },
+        )
+
+    async def _extra():
+        return SimpleNamespace(as_dict=lambda: dumped)
+
+    reloaded.async_get_last_state = _last_state
+    reloaded.async_get_last_extra_data = _extra
+    reloaded.hass.is_running = False
+    reloaded.hass.bus = SimpleNamespace(async_listen_once=lambda ev, cb: (lambda: None))
+    asyncio.run(reloaded.async_added_to_hass())
+
+    assert "stove_a" in reloaded._external_heat.profiles
+    assert reloaded._external_heat.profiles["stove_a"].afterheat_half_life_min == 62.0
+    assert reloaded._thermal_model.clean_session_count == 1
+    attrs = reloaded.extra_state_attributes
+    assert "external_heat_profiles_json" not in attrs
+    assert "thermal_clean_sessions_json" not in attrs

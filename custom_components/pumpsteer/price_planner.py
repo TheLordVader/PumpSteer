@@ -96,6 +96,8 @@ def effective_window_solar_wm2(
     dt_utc: datetime,
     latitude: float,
     longitude: float,
+    *,
+    cloud_coverage: Optional[float] = None,
 ) -> float:
     """Convert horizontal GHI to effective south-window solar irradiance (W/m2)."""
     if ghi_wm2 is None or not math.isfinite(ghi_wm2) or ghi_wm2 <= 0.0:
@@ -106,8 +108,11 @@ def effective_window_solar_wm2(
     clear_ghi = max(10.0, 950.0 * (sin_el**1.15))
     kt = max(0.0, min(1.0, float(ghi_wm2) / clear_ghi))
     direct_frac = min(0.85, max(0.0, (kt - 0.15) / 0.70))
+    if cloud_coverage is not None and math.isfinite(cloud_coverage):
+        cloud_frac = max(0.0, min(1.0, float(cloud_coverage) / 100.0))
+        direct_frac = min(direct_frac, max(0.0, 1.0 - cloud_frac))
     cos_el = math.sqrt(max(0.0, 1.0 - sin_el * sin_el))
-    beam_proj = min(2.5, (cos_el / max(0.18, sin_el)) * south_cos)
+    beam_proj = min(4.0, (cos_el / max(0.18, sin_el)) * south_cos)
     direct_win = float(ghi_wm2) * direct_frac * beam_proj
     diffuse_win = float(ghi_wm2) * (1.0 - direct_frac) * 0.6
     return round(min(900.0, max(float(ghi_wm2) * 0.6, direct_win + diffuse_win)), 1)
@@ -188,6 +193,9 @@ def clip_intervals_from_now(
     for iv in intervals:
         if iv.end <= now or iv.start >= horizon_end:
             continue
+        if iv.start >= now and iv.end <= horizon_end and iv.end > iv.start:
+            clipped.append(iv)
+            continue
         start = max(iv.start, now)
         end = min(iv.end, horizon_end)
         if end > start:
@@ -215,48 +223,53 @@ def _find_recovery_window(
     if not future_intervals:
         return None
     horizon_end = now + timedelta(minutes=horizon_minutes)
-    # Candidate intervals strictly after current interval and inside [now, horizon_end]
-    candidates: list[PriceInterval] = []
+    now_ts = now.timestamp()
+    # Extract candidate primitives once; zero datetime/timedelta allocs inside inner O(N^2) loop
+    cand_starts: list[datetime] = []
+    cand_starts_ts: list[float] = []
+    cand_durs: list[float] = []
+    cand_prices: list[float] = []
     for iv in future_intervals:
         if iv.start >= horizon_end:
             break
-        end = min(iv.end, horizon_end)
+        end = iv.end if iv.end <= horizon_end else horizon_end
         if end > iv.start:
-            candidates.append(
-                PriceInterval(
-                    start=iv.start,
-                    end=end,
-                    price=iv.price,
-                    outdoor_temp=iv.outdoor_temp,
-                    solar_wm2=iv.solar_wm2,
-                )
-            )
-    if not candidates:
+            cand_starts.append(iv.start)
+            cand_starts_ts.append(iv.start.timestamp())
+            cand_durs.append((end - iv.start).total_seconds() / 60.0)
+            cand_prices.append(iv.price)
+    n = len(cand_starts)
+    if n == 0:
         return None
 
-    best: Optional[RecoveryWindow] = None
-    n = len(candidates)
+    win_delta = timedelta(minutes=window_minutes)
+    best_eff: Optional[float] = None
+    best_meta: Optional[tuple[int, int, float, float, float, float]] = None
     for start_idx in range(n):
-        win_start = candidates[start_idx].start
-        target_end = win_start + timedelta(minutes=window_minutes)
-        if target_end > horizon_end:
+        win_start = cand_starts[start_idx]
+        if win_start + win_delta > horizon_end:
             break
 
         acc_min = 0.0
         weighted_price = 0.0
-        prev_end = win_start
+        prev_end_ts = cand_starts_ts[start_idx]
         valid = True
+        last_j = start_idx
+        last_take = 0.0
         for j in range(start_idx, n):
-            iv = candidates[j]
+            s_ts = cand_starts_ts[j]
             # Require contiguous intervals (allow <= 1s rounding)
-            if (iv.start - prev_end).total_seconds() > 1.0:
+            if s_ts - prev_end_ts > 1.0:
                 valid = False
                 break
             need = window_minutes - acc_min
-            take = min(iv.duration_minutes, need)
-            weighted_price += iv.price * take
+            d_j = cand_durs[j]
+            take = d_j if d_j < need else need
+            weighted_price += cand_prices[j] * take
             acc_min += take
-            prev_end = iv.start + timedelta(minutes=take)
+            prev_end_ts = s_ts + take * 60.0
+            last_j = j
+            last_take = take
             if acc_min >= window_minutes - 1e-6:
                 break
         if not valid or acc_min < window_minutes - 1e-6:
@@ -264,24 +277,27 @@ def _find_recovery_window(
 
         mean_price = weighted_price / acc_min
         mid_dt_hours = max(
-            0.0, ((win_start - now).total_seconds() / 3600.0) + (acc_min / 120.0)
+            0.0, ((cand_starts_ts[start_idx] - now_ts) / 3600.0) + (acc_min / 120.0)
         )
         eff_price = (
             mean_price * math.exp(mid_dt_hours / tau_hours)
             if mean_price > 0.0
             else mean_price
         )
-        cand_win = RecoveryWindow(
-            start=win_start,
-            end=prev_end,
-            mean_price=mean_price,
-            effective_price=eff_price,
-            duration_minutes=acc_min,
-        )
-        if best is None or cand_win.effective_price < best.effective_price:
-            best = cand_win
+        if best_eff is None or eff_price < best_eff:
+            best_eff = eff_price
+            best_meta = (start_idx, last_j, last_take, mean_price, eff_price, acc_min)
 
-    return best
+    if best_meta is None:
+        return None
+    s_i, l_j, l_take, m_p, e_p, a_m = best_meta
+    return RecoveryWindow(
+        start=cand_starts[s_i],
+        end=cand_starts[l_j] + timedelta(minutes=l_take),
+        mean_price=m_p,
+        effective_price=e_p,
+        duration_minutes=a_m,
+    )
 
 
 def _effective_outdoor(
@@ -331,25 +347,39 @@ def _compute_reference_price(
     if not intervals:
         return 0.0
     ref_now = now if now is not None else intervals[0].start
+    has_ext = external_heat_gain_c > 0.0 and external_heat_remaining_hours > 0.0
     total_w = 0.0
     total_wp = 0.0
     for iv in intervals:
         dur = iv.duration_minutes
         if dur <= 0.0:
             continue
-        ext_g = _decaying_external_gain(iv, ref_now, external_heat_gain_c, external_heat_remaining_hours)
-        eff_out = _effective_outdoor(
-            iv.outdoor_temp if use_weather else None,
-            iv.solar_wm2,
-            fallback_outdoor if (iv.solar_wm2 is not None or ext_g > 0.0) else None,
-            solar_gain_c_per_100wm2,
-            external_heat_gain_c=ext_g,
+        ext_g = (
+            _decaying_external_gain(
+                iv, ref_now, external_heat_gain_c, external_heat_remaining_hours
+            )
+            if has_ext
+            else 0.0
         )
-        demand_w = (
-            max(0.5, target_temp - eff_out)
-            if eff_out is not None
-            else 1.0
-        )
+        if not has_ext and iv.solar_wm2 is None:
+            demand_w = (
+                max(0.5, target_temp - iv.outdoor_temp)
+                if (use_weather and iv.outdoor_temp is not None)
+                else 1.0
+            )
+        else:
+            eff_out = _effective_outdoor(
+                iv.outdoor_temp if use_weather else None,
+                iv.solar_wm2,
+                fallback_outdoor if (iv.solar_wm2 is not None or ext_g > 0.0) else None,
+                solar_gain_c_per_100wm2,
+                external_heat_gain_c=ext_g,
+            )
+            demand_w = (
+                max(0.5, target_temp - eff_out)
+                if eff_out is not None
+                else 1.0
+            )
         w = dur * demand_w
         total_w += w
         total_wp += w * iv.price

@@ -17,7 +17,18 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 
-from .const import DOMAIN, SHOW_ESTIMATED_SAVINGS_OPTION, SHOW_PANEL_OPTION
+from .const import (
+    CONTROL_STRATEGY_OPTION,
+    DEFAULT_CONTROL_STRATEGY,
+    DOMAIN,
+    HEPS_THERMAL_COUPLING_OPTION,
+    SHOW_ESTIMATED_SAVINGS_OPTION,
+    SHOW_PANEL_OPTION,
+    SOLAR_RADIATION_ENTITY,
+    STRATEGY_BASE,
+    STRATEGY_HEPS,
+)
+from .external_heat import normalize_external_heat_sources
 from .heatpump_advice import ROLES
 from .settings import PUMPSTEER_VERSION
 from .source_names import source_labels
@@ -71,7 +82,29 @@ def _panel_sources(hass, entry, can_read):
 
     outdoor = {"primary": "real_outdoor_entity", "backup": "outdoor_temp_entity_2"}
     telemetry = cfg.get("heatpump_observations")
-    return {
+    control_strategy = (
+        STRATEGY_HEPS
+        if cfg.get(CONTROL_STRATEGY_OPTION, DEFAULT_CONTROL_STRATEGY) == STRATEGY_HEPS
+        else STRATEGY_BASE
+    )
+    ext_sources = []
+    for src in normalize_external_heat_sources(cfg):
+        entities = []
+        for key in ("temp_entity", "power_entity", "climate_entity", "status_entity"):
+            eid = src.get(key)
+            if eid and can_read(eid):
+                entities.append({"role": key, "entity_id": eid})
+        if entities:
+            ext_sources.append(
+                {
+                    "id": src["id"],
+                    "name": src["name"],
+                    "kind": src["kind"],
+                    "entities": entities,
+                }
+            )
+    solar_entity = visible(cfg.get(SOLAR_RADIATION_ENTITY))
+    result = {
         "indoor": indoor,
         "outdoor": {
             role: cfg[key] if key in names else None for role, key in outdoor.items()
@@ -90,10 +123,17 @@ def _panel_sources(hass, entry, can_read):
             if isinstance(telemetry, dict) and (entity := visible(telemetry.get(role)))
         },
         "adaptive_enabled": cfg.get("adaptive_control_enabled") is True,
-        "control_strategy": (
-            "base" if cfg.get("control_strategy") == "base" else "heps"
-        ),
+        "control_strategy": control_strategy,
     }
+    if ext_sources:
+        result["external_heat_sources"] = ext_sources
+    if solar_entity:
+        result["solar_radiation_entity"] = solar_entity
+    if control_strategy == STRATEGY_HEPS:
+        result["heps_thermal_coupling_enabled"] = (
+            cfg.get(HEPS_THERMAL_COUPLING_OPTION, True) is not False
+        )
+    return result
 
 
 @websocket_api.websocket_command({vol.Required("type"): "pumpsteer/entities"})

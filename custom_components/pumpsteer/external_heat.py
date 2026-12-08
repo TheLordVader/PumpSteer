@@ -12,7 +12,20 @@ import math
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Deque, Optional, Sequence
+from typing import Any, Deque, Mapping, Optional, Sequence
+
+from .const import (
+    AUX_HEAT_CLIMATE_ENTITY,
+    AUX_HEAT_POWER_ENTITY,
+    AUX_HEAT_STATUS_ENTITY,
+    AUX_TEMP_ENTITY_1,
+    AUX_TEMP_ENTITY_2,
+    CONF_EXTERNAL_HEAT_SOURCES,
+    EXTERNAL_HEAT_KIND_AUX_HEATPUMP,
+    EXTERNAL_HEAT_KIND_FIREPLACE,
+    EXTERNAL_HEAT_KIND_OTHER,
+    EXTERNAL_HEAT_KINDS,
+)
 
 # Freshness and fault-detection thresholds
 _ROOM_STALE_SECONDS = 86400.0  # 24 hours without updates (tolerates sparse TRVs)
@@ -20,6 +33,7 @@ _ROOM_FROZEN_SECONDS = 43200.0  # 12 hours unchanged well above house mean
 _ROOM_FROZEN_MIN_DELTA_C = 1.2
 _APPLIANCE_POWER_STALE_SECONDS = 10800.0  # 3 hours for active power telemetry
 _APPLIANCE_STATE_STALE_SECONDS = 43200.0  # 12 hours for active held climate/binary states
+_MAX_PROFILES = 32
 
 # Firing detection and afterheat thresholds
 _BASELINE_CLAMP_C = 2.0
@@ -30,7 +44,8 @@ _ACTIVE_EXCESS_STRONG_C = 1.70
 _ACTIVE_MODERATE_EXCESS_C = 1.00
 _ACTIVE_MODERATE_SLOPE_C_PER_H = 0.20
 _AFTERHEAT_MIN_EXCESS_C = 0.55
-_MAX_AFTERHEAT_HOURS = 10.0
+_MAX_AFTERHEAT_HOURS = 6.0
+_MIN_LEARNING_INHIBIT_GAIN_C = 0.35
 
 # LLVP / auxiliary heater thresholds (filters 60-150W crankcase heaters when off)
 _LLVP_ACTIVE_POWER_W_HEAT = 150.0
@@ -45,6 +60,110 @@ def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
+def _clean_entity_str(value: Any) -> Optional[str]:
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if cleaned:
+            return cleaned
+    return None
+
+
+def normalize_external_heat_sources(cfg: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Normalize configured complementary heat sources (list or legacy flat keys)."""
+    raw_list = cfg.get(CONF_EXTERNAL_HEAT_SOURCES)
+    normalized: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    def _unique_id(candidate: str) -> str:
+        if candidate not in seen_ids:
+            seen_ids.add(candidate)
+            return candidate
+        idx = 2
+        while f"{candidate}_{idx}" in seen_ids:
+            idx += 1
+        uid = f"{candidate}_{idx}"
+        seen_ids.add(uid)
+        return uid
+
+    if isinstance(raw_list, list):
+        for idx, raw in enumerate(raw_list, 1):
+            if not isinstance(raw, Mapping):
+                continue
+            entry: dict[str, Any] = {}
+            first_eid: Optional[str] = None
+            for field_name in ("temp_entity", "power_entity", "climate_entity", "status_entity"):
+                eid = _clean_entity_str(raw.get(field_name))
+                if eid:
+                    entry[field_name] = eid
+                    if first_eid is None:
+                        first_eid = eid
+            if first_eid is None:
+                continue
+            raw_id = _clean_entity_str(raw.get("id")) or f"source_{idx}"
+            raw_kind = _clean_entity_str(raw.get("kind"))
+            if raw_kind in EXTERNAL_HEAT_KINDS:
+                kind = raw_kind
+            elif "climate_entity" in entry or "power_entity" in entry:
+                kind = EXTERNAL_HEAT_KIND_AUX_HEATPUMP
+            elif "temp_entity" in entry:
+                kind = EXTERNAL_HEAT_KIND_FIREPLACE
+            else:
+                kind = EXTERNAL_HEAT_KIND_OTHER
+            name = _clean_entity_str(raw.get("name")) or first_eid
+            normalized.append(
+                {
+                    "id": _unique_id(raw_id),
+                    "name": name,
+                    "kind": kind,
+                    **entry,
+                }
+            )
+        return normalized
+
+    # Backwards compatibility for flat v3.1/b49960a keys
+    for key in (AUX_TEMP_ENTITY_1, AUX_TEMP_ENTITY_2):
+        eid = _clean_entity_str(cfg.get(key))
+        if eid and eid not in seen_ids:
+            normalized.append(
+                {
+                    "id": _unique_id(eid),
+                    "name": eid,
+                    "kind": EXTERNAL_HEAT_KIND_FIREPLACE,
+                    "temp_entity": eid,
+                }
+            )
+
+    aux_entry: dict[str, Any] = {}
+    for flat_key, target_key in (
+        (AUX_HEAT_POWER_ENTITY, "power_entity"),
+        (AUX_HEAT_CLIMATE_ENTITY, "climate_entity"),
+        (AUX_HEAT_STATUS_ENTITY, "status_entity"),
+    ):
+        eid = _clean_entity_str(cfg.get(flat_key))
+        if eid:
+            aux_entry[target_key] = eid
+    if aux_entry:
+        aux_eid = (
+            aux_entry.get("power_entity")
+            or aux_entry.get("climate_entity")
+            or aux_entry.get("status_entity")
+        )
+        assert aux_eid is not None
+        normalized.append(
+            {
+                "id": _unique_id(aux_eid),
+                "name": aux_eid,
+                "kind": (
+                    EXTERNAL_HEAT_KIND_AUX_HEATPUMP
+                    if "climate_entity" in aux_entry or "power_entity" in aux_entry
+                    else EXTERNAL_HEAT_KIND_OTHER
+                ),
+                **aux_entry,
+            }
+        )
+    return normalized
+
+
 @dataclass(frozen=True)
 class RoomSourceReading:
     """One optional complementary room temperature observation."""
@@ -55,6 +174,7 @@ class RoomSourceReading:
     unchanged_seconds: float
     valid: bool = True
     source_kind: str = "room_heat_source"
+    source_name: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -69,6 +189,7 @@ class AuxApplianceReading:
     age_seconds: float = 0.0
     valid: bool = True
     source_kind: str = "aux_heatpump"
+    source_name: Optional[str] = None
 
 
 @dataclass
@@ -136,6 +257,22 @@ class ExternalHeatState:
     primary_source: Optional[str]
     source_kind: str
     sensor_health: dict[str, str]
+    primary_source_name: Optional[str] = None
+
+
+NEUTRAL_EXTERNAL_HEAT_STATE = ExternalHeatState(
+    active=False,
+    afterheat=False,
+    learning_inhibited=False,
+    reason="none",
+    estimated_gain_c=0.0,
+    estimated_remaining_hours=0.0,
+    afterheat_half_life_hours=0.0,
+    primary_source=None,
+    source_kind="none",
+    sensor_health={},
+    primary_source_name=None,
+)
 
 
 @dataclass
@@ -178,9 +315,18 @@ class ExternalHeatTracker:
     def profiles(self) -> dict[str, ExternalSourceProfile]:
         return dict(self._profiles)
 
+    def _evict_if_full(self) -> None:
+        while len(self._profiles) >= _MAX_PROFILES:
+            victim = min(
+                self._profiles.items(),
+                key=lambda item: (0 if item[1].episodes == 0 else 1, item[1].episodes),
+            )[0]
+            self._profiles.pop(victim, None)
+
     def _get_profile(self, source_id: str, source_kind: str) -> ExternalSourceProfile:
         prof = self._profiles.get(source_id)
         if prof is None:
+            self._evict_if_full()
             default_hl = _LLVP_DEFAULT_TAIL_MINUTES if source_kind == "aux_heatpump" else _ROOM_DEFAULT_HALF_LIFE_MINUTES
             prof = ExternalSourceProfile(
                 source_id=source_id,
@@ -200,6 +346,8 @@ class ExternalHeatTracker:
             if isinstance(pdata, dict):
                 prof = ExternalSourceProfile.from_dict(pdata)
                 if prof is not None:
+                    if sid not in self._profiles and len(self._profiles) >= _MAX_PROFILES:
+                        self._evict_if_full()
                     self._profiles[sid] = prof
 
     @staticmethod
@@ -327,11 +475,23 @@ class ExternalHeatTracker:
             if (not ep.firing) and ep.half_decayed_min is None and excess <= 0.5 * ep.peak_excess:
                 ep.half_decayed_min = max(10.0, (now_ts - ep.peak_ts) / 60.0)
 
+            hl_h = prof.afterheat_half_life_min / 60.0
+            gain_c = min(6.0, max(0.0, excess * prof.spread_ratio * 1.4))
             afterheat_elapsed_h = (now_ts - ep.peak_ts) / 3600.0
-            if (not ep.firing) and (excess < _AFTERHEAT_MIN_EXCESS_C or afterheat_elapsed_h >= _MAX_AFTERHEAT_HOURS):
+            max_ah_h = (
+                min(_MAX_AFTERHEAT_HOURS, max(2.0, 2.5 * hl_h))
+                if prof.episodes > 0
+                else _MAX_AFTERHEAT_HOURS
+            )
+            weak_tail = excess < 0.25 * ep.peak_excess and gain_c < 0.25
+            if (not ep.firing) and (
+                excess < _AFTERHEAT_MIN_EXCESS_C
+                or afterheat_elapsed_h >= max_ah_h
+                or weak_tail
+            ):
                 self._finalize_room_episode(prof, ep, now_ts)
                 st.episode = None
-                return "ok", False, False, 0.0, 0.0, prof.afterheat_half_life_min / 60.0
+                return "ok", False, False, 0.0, 0.0, hl_h
 
         hl_h = prof.afterheat_half_life_min / 60.0
         gain_c = min(6.0, max(0.0, excess * prof.spread_ratio * 1.4))
@@ -438,21 +598,28 @@ class ExternalHeatTracker:
         aux_sources: Sequence[AuxApplianceReading] = (),
     ) -> ExternalHeatState:
         """Observe all configured complementary sources and return aggregate external heat state."""
+        if not room_sources and not aux_sources:
+            return NEUTRAL_EXTERNAL_HEAT_STATE
+
         now_ts = now.timestamp()
         health: dict[str, str] = {}
-        candidates: list[tuple[bool, bool, float, float, float, str, str]] = []
+        candidates: list[tuple[bool, bool, float, float, float, str, str, str]] = []
 
         for r in room_sources:
             st_h, act, ah, gain, rem, hl = self._update_room(r, now_ts, indoor_temp)
             health[r.source_id] = st_h
             if act or ah:
-                candidates.append((act, ah, gain, rem, hl, r.source_id, r.source_kind))
+                candidates.append(
+                    (act, ah, gain, rem, hl, r.source_id, r.source_kind, r.source_name or r.source_id)
+                )
 
         for a in aux_sources:
             st_h, act, ah, gain, rem, hl = self._update_aux(a, now_ts)
             health[a.source_id] = st_h
             if act or ah:
-                candidates.append((act, ah, gain, rem, hl, a.source_id, a.source_kind))
+                candidates.append(
+                    (act, ah, gain, rem, hl, a.source_id, a.source_kind, a.source_name or a.source_id)
+                )
 
         if not candidates:
             return ExternalHeatState(
@@ -466,21 +633,25 @@ class ExternalHeatTracker:
                 primary_source=None,
                 source_kind="none",
                 sensor_health=health,
+                primary_source_name=None,
             )
 
         # Prioritize active firing over afterheat, then highest thermal gain
         candidates.sort(key=lambda c: (1 if c[0] else 0, c[2]), reverse=True)
-        act_best, ah_best, _, _, hl_best, sid_best, kind_best = candidates[0]
+        act_best, ah_best, _, _, hl_best, sid_best, kind_best, sname_best = candidates[0]
         any_active = any(c[0] for c in candidates)
         any_afterheat = (not any_active) and any(c[1] for c in candidates)
         total_gain = min(6.0, sum(c[2] for c in candidates))
         max_rem = max(c[3] for c in candidates)
+        learning_inhibited = any_active or (
+            any_afterheat and total_gain >= _MIN_LEARNING_INHIBIT_GAIN_C
+        )
         reason = "external_heat_active" if any_active else "external_afterheat"
 
         return ExternalHeatState(
             active=any_active,
             afterheat=any_afterheat,
-            learning_inhibited=any_active or any_afterheat,
+            learning_inhibited=learning_inhibited,
             reason=reason,
             estimated_gain_c=round(total_gain, 2),
             estimated_remaining_hours=round(max_rem, 2),
@@ -488,4 +659,5 @@ class ExternalHeatTracker:
             primary_source=sid_best,
             source_kind=kind_best,
             sensor_health=health,
+            primary_source_name=sname_best,
         )

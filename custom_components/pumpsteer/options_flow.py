@@ -13,10 +13,13 @@ from .const import (
     AUX_HEAT_STATUS_ENTITY,
     AUX_TEMP_ENTITY_1,
     AUX_TEMP_ENTITY_2,
+    CONF_EXTERNAL_HEAT_SOURCES,
     CONTROL_STRATEGY_OPTION,
     DEFAULT_CONTROL_STRATEGY,
-    EXTERNAL_HEAT_KEYS,
+    EXTERNAL_HEAT_KIND_FIREPLACE,
+    EXTERNAL_HEAT_KINDS,
     HEATPUMP_POWER_ENTITY,
+    HEPS_THERMAL_COUPLING_OPTION,
     NAME_KEYS,
     NAME_OPTIONS,
     NOTIFICATION_COOLDOWN_CHOICES,
@@ -30,6 +33,7 @@ from .const import (
     STRATEGY_BASE,
     STRATEGY_HEPS,
 )
+from .external_heat import normalize_external_heat_sources
 from .heatpump_advice import ROLES, valid_limits
 from .savings import MAX_KWH_PER_C_HOUR, MIN_KWH_PER_C_HOUR
 from .source_names import source_labels
@@ -41,6 +45,15 @@ from .notify import (
 from .extra_zones import zone_minimum_temperature
 from .temperature_inputs import INDOOR_AGE, INDOOR_KEYS, OUTDOOR_AGE
 from .utils import safe_float
+
+_LEGACY_AUX_KEYS = (
+    AUX_TEMP_ENTITY_1,
+    AUX_TEMP_ENTITY_2,
+    AUX_HEAT_POWER_ENTITY,
+    AUX_HEAT_CLIMATE_ENTITY,
+    AUX_HEAT_STATUS_ENTITY,
+)
+_EXT_ENTITY_FIELDS = ("temp_entity", "power_entity", "climate_entity", "status_entity")
 
 
 def entity(domain, **filters):
@@ -84,11 +97,24 @@ def entity_errors(hass, values, *, required=(), optional=(), previous=None):
 
 
 class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
-    """Edit the existing entry in one native dialog."""
+    """Edit Base settings, optional optimization, and complementary heat sources."""
 
     @property
     def _current(self):
         return {**self.config_entry.data, **self.config_entry.options}
+
+    def _save_cfg(self, old, cfg):
+        data = dict(self.config_entry.data)
+        options = dict(self.config_entry.options)
+        for key in old.keys() - cfg.keys():
+            options.pop(key, None)
+            data.pop(key, None)
+        options.update({key: v for key, v in cfg.items() if old.get(key) != v})
+        if data != self.config_entry.data:
+            self.hass.config_entries.async_update_entry(
+                self.config_entry, data=data, options=options
+            )
+        return self.async_create_entry(title="", data=options)
 
     def _sections(self, cfg):
         def temperature(key, weight=None):
@@ -131,22 +157,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                 "modbus_payload_template": selector({"text": {"multiline": True}}),
                 "modbus_interval_minutes": INTERVAL,
             },
-            "adaptation": {
-                CONTROL_STRATEGY_OPTION: choice(
-                    [STRATEGY_HEPS, STRATEGY_BASE], "control_strategy"
-                ),
-                "adaptive_control_enabled": BOOLEAN,
-            },
             "observations": roles,
-            "external_heat_sources": {
-                AUX_TEMP_ENTITY_1: TEMPERATURE,
-                AUX_TEMP_ENTITY_2: TEMPERATURE,
-                AUX_HEAT_POWER_ENTITY: SENSOR,
-                AUX_HEAT_CLIMATE_ENTITY: entity("climate"),
-                AUX_HEAT_STATUS_ENTITY: entity(["sensor", "binary_sensor", "switch"]),
-                SOLAR_RADIATION_ENTITY: SENSOR,
-                HEATPUMP_POWER_ENTITY: SENSOR,
-            },
             "calibration": {
                 "deficit_start": number(step="any"),
                 "deficit_full": number(step="any"),
@@ -201,7 +212,6 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             "weather_entity",
             "ohmigo_entity",
             OHMIGO_RELAY_ENTITY,
-            *EXTERNAL_HEAT_KEYS,
         )
         errors = entity_errors(
             self.hass, cfg, required=required, optional=optional, previous=old
@@ -227,15 +237,6 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                 and (safe_float(cfg[key]) or 0) <= 0
             ):
                 errors[key] = "positive_number"
-        if cfg.get("adaptive_control_enabled") and not old.get(
-            "adaptive_control_enabled"
-        ):
-            if entity_errors(
-                self.hass,
-                cfg,
-                required=required,
-            ):
-                errors["adaptive_control_enabled"] = "check_control_sources"
         used = set()
         for role in ROLES:
             if value := obs.get(role):
@@ -264,12 +265,36 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         return errors
 
     async def async_step_init(self, user_input=None):
+        """Show the top-level menu separating Base from optional optimization."""
+        cfg = self._current
+        strategy = cfg.get(CONTROL_STRATEGY_OPTION, DEFAULT_CONTROL_STRATEGY)
+        strategy_label = (
+            "HEPS + Thermal Intelligence" if strategy == STRATEGY_HEPS else "Base"
+        )
+        sources_count = len(normalize_external_heat_sources(cfg))
+        return self.async_show_menu(
+            step_id="init",
+            menu_options=[
+                "basic_settings",
+                "advanced_optimization",
+                "external_heat_menu",
+            ],
+            description_placeholders={
+                "strategy": strategy_label,
+                "sources_count": str(sources_count),
+            },
+        )
+
+    async def async_step_back_to_init(self, user_input=None):
+        """Return from submenus back to the top-level options menu."""
+        return await self.async_step_init()
+
+    async def async_step_basic_settings(self, user_input=None):
+        """Edit Base control sources, outputs, notifications, display, and zones."""
         old = self._current
         previous = old.get(OBSERVATIONS) or {}
         sections = self._sections(old)
         defaults = {
-            CONTROL_STRATEGY_OPTION: DEFAULT_CONTROL_STRATEGY,
-            "adaptive_control_enabled": False,
             SHOW_PANEL_OPTION: False,
             SHOW_ESTIMATED_SAVINGS_OPTION: True,
             NOTIFICATION_LEVEL_OPTION: "all",
@@ -384,17 +409,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             if not errors:
                 if obs or OBSERVATIONS in old:
                     cfg[OBSERVATIONS] = obs
-                data = dict(self.config_entry.data)
-                options = dict(self.config_entry.options)
-                for key in old.keys() - cfg.keys():
-                    options.pop(key, None)
-                    data.pop(key, None)
-                options.update({key: v for key, v in cfg.items() if old.get(key) != v})
-                if data != self.config_entry.data:
-                    self.hass.config_entries.async_update_entry(
-                        self.config_entry, data=data, options=options
-                    )
-                return self.async_create_entry(title="", data=options)
+                return self._save_cfg(old, cfg)
         self._opened = deepcopy(old)
         names = source_labels(self.hass, old)
         balance = (
@@ -447,9 +462,260 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                 {"collapsed": not bool(fields.keys() & errors.keys())},
             )
         return self.async_show_form(
-            step_id="init",
+            step_id="basic_settings",
             data_schema=vol.Schema(schema),
             errors={"base": next(iter(errors.values()))} if errors else {},
             description_placeholders=placeholders,
+            last_step=True,
+        )
+
+    async def async_step_advanced_optimization(self, user_input=None):
+        """Configure optional HEPS, Thermal Intelligence, solar, and pump power."""
+        old = self._current
+        defaults = {
+            CONTROL_STRATEGY_OPTION: DEFAULT_CONTROL_STRATEGY,
+            HEPS_THERMAL_COUPLING_OPTION: True,
+            "adaptive_control_enabled": False,
+        }
+        fields = {
+            CONTROL_STRATEGY_OPTION: choice(
+                [STRATEGY_BASE, STRATEGY_HEPS], "control_strategy"
+            ),
+            HEPS_THERMAL_COUPLING_OPTION: BOOLEAN,
+            SOLAR_RADIATION_ENTITY: SENSOR,
+            HEATPUMP_POWER_ENTITY: SENSOR,
+            "adaptive_control_enabled": BOOLEAN,
+        }
+        errors = {}
+        if user_input is not None and getattr(self, "_opened_advanced", old) != old:
+            errors["base"] = "settings_changed"
+            user_input = None
+        if user_input is not None:
+            cfg = dict(old)
+            for key in fields:
+                value = user_input.get(key)
+                if value is None or value == "":
+                    cfg.pop(key, None)
+                elif key not in cfg and key in defaults and defaults[key] == value:
+                    continue
+                else:
+                    cfg[key] = value
+            errors.update(
+                entity_errors(
+                    self.hass,
+                    cfg,
+                    optional=(SOLAR_RADIATION_ENTITY, HEATPUMP_POWER_ENTITY),
+                    previous=old,
+                )
+            )
+            if cfg.get("adaptive_control_enabled") and not old.get(
+                "adaptive_control_enabled"
+            ):
+                if entity_errors(
+                    self.hass,
+                    cfg,
+                    required=(INDOOR_KEYS[0], OUTDOOR_KEYS[0], "electricity_price_entity"),
+                ):
+                    errors["adaptive_control_enabled"] = "check_control_sources"
+            if not errors:
+                return self._save_cfg(old, cfg)
+        self._opened_advanced = deepcopy(old)
+        items = {}
+        for key, field in fields.items():
+            value = (
+                user_input.get(key)
+                if user_input is not None
+                else old.get(key, defaults.get(key))
+            )
+            desc = {"suggested_value": value} if value not in (None, "") else {}
+            items[vol.Optional(key, description=desc)] = field
+        return self.async_show_form(
+            step_id="advanced_optimization",
+            data_schema=vol.Schema(items),
+            errors={"base": next(iter(errors.values()))} if errors else {},
+            last_step=True,
+        )
+
+    async def async_step_external_heat_menu(self, user_input=None):
+        """Show configured complementary heat sources and manage them."""
+        sources = normalize_external_heat_sources(self._current)
+        if sources:
+            lines = []
+            for src in sources:
+                ents = [src[k] for k in _EXT_ENTITY_FIELDS if src.get(k)]
+                lines.append(f"• {src['name']} [{src['kind']}]: {', '.join(ents)}")
+            summary = "\n".join(lines)
+        else:
+            summary = "—"
+        menu_options = ["add_external_heat"]
+        if sources:
+            menu_options.extend(["edit_external_heat", "remove_external_heat"])
+        menu_options.append("back_to_init")
+        return self.async_show_menu(
+            step_id="external_heat_menu",
+            menu_options=menu_options,
+            description_placeholders={
+                "sources_count": str(len(sources)),
+                "configured_sources": summary,
+            },
+        )
+
+    @staticmethod
+    def _external_heat_schema(defaults_map=None):
+        d = defaults_map or {}
+
+        def _desc(key, fallback=None):
+            val = d.get(key, fallback)
+            return {"suggested_value": val} if val not in (None, "") else {}
+
+        return vol.Schema(
+            {
+                vol.Required("name", description=_desc("name")): TEXT,
+                vol.Required(
+                    "kind",
+                    description=_desc("kind", EXTERNAL_HEAT_KIND_FIREPLACE),
+                ): choice(list(EXTERNAL_HEAT_KINDS), "external_heat_kind"),
+                vol.Optional("temp_entity", description=_desc("temp_entity")): TEMPERATURE,
+                vol.Optional("power_entity", description=_desc("power_entity")): SENSOR,
+                vol.Optional(
+                    "climate_entity", description=_desc("climate_entity")
+                ): entity("climate"),
+                vol.Optional(
+                    "status_entity", description=_desc("status_entity")
+                ): entity(["sensor", "binary_sensor", "switch"]),
+            }
+        )
+
+    def _validate_external_heat_form(self, raw_input, *, previous=None):
+        errors = {}
+        cleaned = {}
+        name = (raw_input.get("name") or "").strip() if isinstance(raw_input.get("name"), str) else ""
+        if not name:
+            errors["name"] = "required"
+        kind = raw_input.get("kind")
+        if kind not in EXTERNAL_HEAT_KINDS:
+            kind = EXTERNAL_HEAT_KIND_FIREPLACE
+        for key in _EXT_ENTITY_FIELDS:
+            val = raw_input.get(key)
+            if isinstance(val, str) and val.strip():
+                cleaned[key] = val.strip()
+        if not cleaned:
+            errors["base"] = "at_least_one_entity"
+        else:
+            errors.update(
+                entity_errors(
+                    self.hass,
+                    cleaned,
+                    optional=_EXT_ENTITY_FIELDS,
+                    previous=previous,
+                )
+            )
+        return name, kind, cleaned, errors
+
+    @staticmethod
+    def _store_external_heat_sources(cfg, sources):
+        if sources:
+            cfg[CONF_EXTERNAL_HEAT_SOURCES] = sources
+        else:
+            cfg.pop(CONF_EXTERNAL_HEAT_SOURCES, None)
+        for key in _LEGACY_AUX_KEYS:
+            cfg.pop(key, None)
+
+    async def async_step_add_external_heat(self, user_input=None):
+        """Add an observed complementary heat source."""
+        errors = {}
+        if user_input is not None:
+            name, kind, cleaned, errors = self._validate_external_heat_form(user_input)
+            if not errors:
+                old = self._current
+                sources = normalize_external_heat_sources(old)
+                existing_ids = {s["id"] for s in sources}
+                idx = 1
+                while f"src_{idx}" in existing_ids:
+                    idx += 1
+                new_source = {
+                    "id": f"src_{idx}",
+                    "name": name,
+                    "kind": kind,
+                    **cleaned,
+                }
+                sources.append(new_source)
+                cfg = dict(old)
+                self._store_external_heat_sources(cfg, sources)
+                return self._save_cfg(old, cfg)
+        return self.async_show_form(
+            step_id="add_external_heat",
+            data_schema=self._external_heat_schema(user_input),
+            errors={"base": next(iter(errors.values()))} if errors else {},
+            last_step=True,
+        )
+
+    async def async_step_edit_external_heat(self, user_input=None):
+        """Select a configured complementary heat source to edit."""
+        sources = normalize_external_heat_sources(self._current)
+        if not sources:
+            return await self.async_step_external_heat_menu()
+        if user_input is not None and (sid := user_input.get("source_id")):
+            if any(s["id"] == sid for s in sources):
+                self._edit_source_id = sid
+                return await self.async_step_edit_external_heat_details()
+        options = [{"value": s["id"], "label": s["name"]} for s in sources]
+        return self.async_show_form(
+            step_id="edit_external_heat",
+            data_schema=vol.Schema(
+                {vol.Required("source_id"): selector({"select": {"options": options}})}
+            ),
+            last_step=False,
+        )
+
+    async def async_step_edit_external_heat_details(self, user_input=None):
+        """Edit one existing complementary heat source while preserving its profile id."""
+        old = self._current
+        sources = normalize_external_heat_sources(old)
+        target_id = getattr(self, "_edit_source_id", None)
+        current_src = next((s for s in sources if s["id"] == target_id), None)
+        if current_src is None:
+            return await self.async_step_edit_external_heat()
+        errors = {}
+        if user_input is not None:
+            name, kind, cleaned, errors = self._validate_external_heat_form(
+                user_input, previous=current_src
+            )
+            if not errors:
+                updated = [
+                    (
+                        {"id": current_src["id"], "name": name, "kind": kind, **cleaned}
+                        if s["id"] == target_id
+                        else s
+                    )
+                    for s in sources
+                ]
+                cfg = dict(old)
+                self._store_external_heat_sources(cfg, updated)
+                return self._save_cfg(old, cfg)
+        return self.async_show_form(
+            step_id="edit_external_heat_details",
+            data_schema=self._external_heat_schema(user_input or current_src),
+            errors={"base": next(iter(errors.values()))} if errors else {},
+            last_step=True,
+        )
+
+    async def async_step_remove_external_heat(self, user_input=None):
+        """Remove a configured complementary heat source."""
+        old = self._current
+        sources = normalize_external_heat_sources(old)
+        if not sources:
+            return await self.async_step_external_heat_menu()
+        if user_input is not None and (sid := user_input.get("source_id")):
+            remaining = [s for s in sources if s["id"] != sid]
+            cfg = dict(old)
+            self._store_external_heat_sources(cfg, remaining)
+            return self._save_cfg(old, cfg)
+        options = [{"value": s["id"], "label": s["name"]} for s in sources]
+        return self.async_show_form(
+            step_id="remove_external_heat",
+            data_schema=vol.Schema(
+                {vol.Required("source_id"): selector({"select": {"options": options}})}
+            ),
             last_step=True,
         )

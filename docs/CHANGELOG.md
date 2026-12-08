@@ -15,6 +15,25 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.2.0-beta.1] — Self-learning HEPS, generalized external heat sources, and Base/HEPS separation
+
+- Separate PumpSteer options and UI clearly into proven Basic control (`Base`, default strategy for new entries) and optional Advanced optimization (`HEPS` + `Thermal Intelligence`), preserving all settings and learned history across strategy transitions.
+- Generalize optional observation-only complementary heat sources in `external_heat.py` and `options_flow.py` to support unlimited user-named room sensors, fireplaces/stoves, air-to-air heat pumps, and solar/primary power sensors, including backwards-compatible migration from legacy flat keys and explicit sharing of physical comfort/detection sensors.
+- Improve `ThermalModel` disturbance rejection, decoupled `tau_valid` convergence (including fast `15h` houses and `0.1 °C`-quantized sensors), residual HP heat compensation, and solar-aware physics (`cloud_coverage`-bounded direct beam projection and full forecast interval enrichment).
+- Extend PI negative-integral clamping (`neg_integral_clamp`) into significant external afterheat (`learning_inhibited`) and trim lingering kitchen afterheat tails.
+- Add deterministic 24h `build_heps_price_plan` caching, skip HEPS math in `Base` mode, and keep `external_heat_profiles_json` and `external_heat_sensor_health` out of Home Assistant's Recorder database.
+- Port `3.1.0-beta.2` (`short_spike` hysteresis and preheat ramp-out savings retention) into the `3.2.0-beta.1` line.
+
+---
+
+## [3.1.0-beta.2] — HEPS short_spike fix and counterfactual savings accounting
+
+- Fix `short_spike` duration evaluation in `price_planner.py` to compute `_profitable_brake_minutes()` on unclipped active intervals and preserve exit hysteresis when `currently_braking=True` (mirrored in `build_heps_price_plan()` and `sensor.py`).
+- Fix HEPS savings accounting in `sensor.py`, `savings.py`, and `savings_sensor.py` to compare shifted energy against HEPS's actual counterfactual (`recovery.effective_price` when braking, `preheat_block_price` with `preheat_shift_efficiency` when preheating including ramp-out).
+- Preserve restored savings totals on upgrade and expose transparent method-transition attributes (`method`, `previous_method`, `method_changed_at`, `total_at_method_change`, `total_since_method_change`) with `estimate_only: true` and `verified_economic_benefit: false`.
+
+---
+
 ## [3.1.0-beta.1] — HEPS-v4 economic horizon control
 
 - Add `price_planner.py` implementing HEPS-v4: future-only weather-weighted reference cost, conservative 2-hour reachable contiguous recovery window strictly within 8 hours, sign-safe `shifted_cost`, proportional economic braking, price-aware recovery hold, and time-budgeted economic preheating gated by the existing `Preheat boost` switch.

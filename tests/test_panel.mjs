@@ -392,8 +392,8 @@ test("weighted overview uses the controller result and marks excluded sensors", 
 
 test("HEPS explanation, planned_action chart, and learning disclosure render cleanly in sv and en", () => {
   for (const [lang, brakeTxt, recTxt, passiveTxt, activeTxt] of [
-    ["sv", "Ekonomisk avsikt: broms 80 %, applicerad styrka: broms 65 %", "Återhämtningsfönster", "Adaptiv reglering är passiv i HEPS 3.1.0-beta.1", "HEPS-förvärmning aktiverad och aktiv just nu"],
-    ["en", "Economic intent: brake 80%, applied strength: brake 65%", "Recovery window", "Adaptive control is passive in HEPS 3.1.0-beta.1", "HEPS preheating enabled and active now"],
+    ["sv", "Ekonomisk avsikt: broms 80 %, applicerad styrka: broms 65 %", "Återhämtningsfönster", "Adaptiv reglering är passiv i HEPS", "HEPS-förvärmning aktiverad och aktiv just nu"],
+    ["en", "Economic intent: brake 80%, applied strength: brake 65%", "Recovery window", "Adaptive control is passive in HEPS", "HEPS preheating enabled and active now"],
   ]) {
     const {p} = panel(lang);
     const attrs = {
@@ -463,4 +463,50 @@ test("HEPS UI distinguishes opposite-sign intent vs applied strength and preheat
   const techHtml = p._technical(states[ids.control], attrs, "braking");
   assert.ok(techHtml.includes("Enabled · standby"));
   assert.ok(techHtml.includes("brake 45%"));
+});
+
+test("Base view stays free of HEPS noise while complementary heat sources render cleanly when configured", () => {
+  for (const [lang, extHeading, frozenTxt, activeTxt] of [
+    ["sv", "Kompletterande värmekällor (endast observation)", "Frusen givare ignorerad", "Aktiv extern värmekälla"],
+    ["en", "Complementary heat sources (observation only)", "Frozen sensor ignored", "Active external heat source"],
+  ]) {
+    const {p, states} = panel(lang);
+    const baseLearn = p._learning({control_strategy: "base", thermal_confidence_percent: 40}, {control_strategy: "base"});
+    assert.doesNotMatch(baseLearn, /HEPS|Thermal Intelligence|tau/);
+    const baseSources = p._sources({}, {indoor: [{entity_id: "sensor.room", weight: 1}], outdoor: {}, control_strategy: "base"});
+    assert.ok(!baseSources.includes(extHeading));
+
+    states["sensor.kok"] = {state: "23.4", attributes: {unit_of_measurement: "°C"}, last_updated: "t1"};
+    states["sensor.dead"] = {state: "22.5", attributes: {unit_of_measurement: "°C"}, last_updated: "t0"};
+    const cfg = {
+      indoor: [{entity_id: "sensor.room", weight: 1}],
+      outdoor: {},
+      control_strategy: "heps",
+      heps_thermal_coupling_enabled: true,
+      external_heat_sources: [
+        {id: "src_1", name: "Köksspis", kind: "fireplace", entities: [{role: "temp_entity", entity_id: "sensor.kok"}]},
+        {id: "src_2", name: "Salong", kind: "fireplace", entities: [{role: "temp_entity", entity_id: "sensor.dead"}]},
+      ],
+    };
+    const a = {
+      control_strategy: "heps",
+      heps_reason: "external_heat_active",
+      heps_thermal_active: true,
+      thermal_confidence_percent: 78,
+      thermal_tau_learned_hours: 62.5,
+      thermal_tau_valid: true,
+      external_heat_active: true,
+      external_heat_source_name: "Köksspis",
+      external_heat_gain_c: 2.1,
+      external_heat_sensor_health: {src_1: "ok", src_2: "frozen"},
+    };
+    const srcHtml = p._sources(a, cfg);
+    assert.ok(srcHtml.includes(extHeading));
+    assert.ok(srcHtml.includes("Köksspis"));
+    assert.ok(srcHtml.includes(frozenTxt));
+    const learnHtml = p._learning(a, cfg);
+    assert.ok(learnHtml.includes("62"));
+    assert.ok(learnHtml.includes(activeTxt));
+    assert.ok(learnHtml.includes("Köksspis"));
+  }
 });

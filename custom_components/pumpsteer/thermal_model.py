@@ -71,9 +71,9 @@ _UNVALIDATED_CONFIDENCE_CAP = 0.5
 # External-heat-resilient session estimator parameters.
 _MAX_CLEAN_SESSIONS = 24
 _MIN_CLEAN_SESSION_MINUTES = 45.0
-_MIN_FAST_DROP_SESSION_MINUTES = 25.0
-_FAST_DROP_MIN_C = 0.20
-_FLAT_QUANTIZATION_MIN_MINUTES = 90.0
+_MIN_FAST_DROP_SESSION_MINUTES = 15.0
+_FAST_DROP_MIN_C = 0.25
+_FLAT_QUANTIZATION_MIN_MINUTES = 120.0
 _FLAT_QUANTIZATION_MIN_DROP_C = 0.05
 _MIN_NET_DELTA_T_C = 3.0
 _K_ROBUST_MIN = 0.004
@@ -289,7 +289,10 @@ class ThermalModel:
 
     def _clean_weighted_samples(self) -> list[tuple[float, float]]:
         return [
-            (s.k_session, max(0.05, s.weight * min(2.0, s.duration_minutes / 60.0)))
+            (
+                s.k_session,
+                max(0.05, s.weight * min(4.0, (s.duration_minutes / 60.0) ** 1.25)),
+            )
             for s in self._clean_sessions
             if math.isfinite(s.k_session) and s.weight > 0.0
         ]

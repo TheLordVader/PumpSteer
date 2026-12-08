@@ -11,19 +11,23 @@ import voluptuous as vol
 from test_heps_integration import _set_intervals, _setup_heps
 from test_safe_mode_output import setup_sensor  # noqa: F401
 
-from custom_components.pumpsteer.const import STRATEGY_BASE
+from custom_components.pumpsteer.const import STRATEGY_BASE, STRATEGY_HEPS
 from custom_components.pumpsteer.control import PIController
 from custom_components.pumpsteer.external_heat import (
     AuxApplianceReading,
     ExternalHeatTracker,
     RoomSourceReading,
+    normalize_external_heat_sources,
 )
 from custom_components.pumpsteer.options_flow import PumpSteerOptionsFlowHandler
 from custom_components.pumpsteer.price_planner import (
     PriceInterval,
     build_heps_price_plan,
+    effective_window_solar_wm2,
+    estimate_solar_wm2,
     plan_heps_step,
 )
+from custom_components.pumpsteer.sensor import PumpSteerSensor
 from custom_components.pumpsteer.thermal_model import ThermalModel
 
 
@@ -378,6 +382,12 @@ def test_options_flow_accepts_optional_external_heat_entities(monkeypatch):
         def config_entry(self):
             return self.entry
 
+        def async_show_menu(self, **kwargs):
+            return kwargs
+
+        def async_show_form(self, **kwargs):
+            return kwargs
+
     flow = _Flow()
     entry = SimpleNamespace(
         data={
@@ -402,18 +412,29 @@ def test_options_flow_accepts_optional_external_heat_entities(monkeypatch):
         for name in ("Optional", "Required"):
             monkeypatch.setattr(vol, name, lambda key, **kwargs: key)
 
-    res = asyncio.run(
-        flow.async_step_init(
+    res_adv = asyncio.run(
+        flow.async_step_advanced_optimization(
             {
-                "external_heat_sources": {
-                    "aux_temp_entity_1": "sensor.kok",
-                    "heatpump_power_entity": "sensor.hp_kw",
-                }
+                "control_strategy": STRATEGY_HEPS,
+                "heatpump_power_entity": "sensor.hp_kw",
             }
         )
     )
-    assert res["data"]["aux_temp_entity_1"] == "sensor.kok"
-    assert res["data"]["heatpump_power_entity"] == "sensor.hp_kw"
+    assert res_adv["data"]["control_strategy"] == STRATEGY_HEPS
+    assert res_adv["data"]["heatpump_power_entity"] == "sensor.hp_kw"
+
+    res_ext = asyncio.run(
+        flow.async_step_add_external_heat(
+            {
+                "name": "Köksspis",
+                "kind": "fireplace",
+                "temp_entity": "sensor.kok",
+            }
+        )
+    )
+    assert res_ext["data"]["external_heat_sources"] == [
+        {"id": "src_1", "name": "Köksspis", "kind": "fireplace", "temp_entity": "sensor.kok"}
+    ]
 
 
 def test_sparse_trv_quiescent_llvp_restore_and_base_invariance(request, monkeypatch):
@@ -519,3 +540,152 @@ def test_sparse_trv_quiescent_llvp_restore_and_base_invariance(request, monkeypa
     asyncio.run(base_only.async_update())
     assert "external_heat_active" not in base_only._attributes
     assert base_only._attributes["pi_i_term"] < -4.0
+
+
+def test_unlimited_sources_afterheat_pi_clamp_solar_recorder_and_cache(
+    request, monkeypatch
+):
+    # 1. Legacy flat keys migrate seamlessly via normalize_external_heat_sources
+    legacy_norm = normalize_external_heat_sources(
+        {"aux_temp_entity_1": "sensor.kok", "aux_heat_power_entity": "sensor.lvp"}
+    )
+    assert len(legacy_norm) == 2
+    assert legacy_norm[0]["temp_entity"] == "sensor.kok"
+    assert legacy_norm[1]["power_entity"] == "sensor.lvp"
+
+    # 2. Five+ simultaneous complementary sources + 20-source scalability without errors
+    many_sources = [
+        {"id": f"r_{i}", "name": f"Rum {i}", "kind": "fireplace", "temp_entity": f"sensor.t_{i}"}
+        for i in range(1, 16)
+    ] + [
+        {
+            "id": f"a_{i}",
+            "name": f"LLVP {i}",
+            "kind": "aux_heatpump",
+            "power_entity": f"sensor.p_{i}",
+            "climate_entity": f"climate.c_{i}",
+        }
+        for i in range(1, 6)
+    ]
+    assert len(normalize_external_heat_sources({"external_heat_sources": many_sources})) == 20
+
+    # 3. Afterheat maintains learning_inhibited when significant (>0.35 C) and clamps HEPS PI integral
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+    sensor._config_entry.options.update(
+        {
+            "external_heat_sources": [
+                {
+                    "id": "kamin",
+                    "name": "Kamin",
+                    "kind": "fireplace",
+                    "temp_entity": "sensor.kamin_temp",
+                },
+                {
+                    "id": "llvp",
+                    "name": "Hall LLVP",
+                    "kind": "aux_heatpump",
+                    "power_entity": "sensor.llvp_pwr",
+                    "climate_entity": "climate.llvp",
+                },
+            ]
+        }
+    )
+    states["sensor.indoor"].state = "19.0"
+    states["sensor.kamin_temp"] = SimpleNamespace(
+        state="19.5", attributes={}, last_reported=clock[0], last_updated=clock[0], last_changed=clock[0]
+    )
+    states["sensor.llvp_pwr"] = SimpleNamespace(
+        state="15", attributes={"unit_of_measurement": "W"}, last_reported=clock[0], last_updated=clock[0], last_changed=clock[0]
+    )
+    states["climate.llvp"] = SimpleNamespace(
+        state="off", attributes={"hvac_action": "off"}, last_reported=clock[0], last_updated=clock[0], last_changed=clock[0]
+    )
+    _set_intervals(sensor, [1.5] * 32, clock[0])
+
+    # Recorder hygiene: external_heat_profiles_json NEVER in HA state attributes; health IS unrecorded
+    assert "external_heat_sensor_health" in PumpSteerSensor._unrecorded_attributes
+    asyncio.run(sensor.async_update())
+    assert "external_heat_profiles_json" not in sensor._attributes
+    assert sensor._attributes["external_heat_sources_count"] == 2
+
+    # Ignite wood stove (+4.5 C peak excess), then enter cooling afterheat while indoor stays +1.5 C hot
+    for m in range(15, 75, 15):
+        clock[0] += timedelta(minutes=15)
+        states["sensor.kamin_temp"].state = f"{19.5 + 4.5 * (m / 60.0):.2f}"
+        for eid in ("sensor.indoor", "sensor.outdoor", "sensor.kamin_temp", "sensor.llvp_pwr", "climate.llvp"):
+            states[eid].last_reported = clock[0]
+            states[eid].last_updated = clock[0]
+            states[eid].last_changed = clock[0]
+        asyncio.run(sensor.async_update())
+    assert sensor._attributes["external_heat_active"] is True
+    assert sensor._attributes["external_heat_source_name"] == "Kamin"
+
+    # Drop stove temp partially -> enters afterheat phase, indoor stays 20.5 (target 21? lower target to 19.0 -> overheated)
+    sensor._config_entry.options["target_temperature"] = 18.0
+    states["sensor.indoor"].state = "19.5"
+    for m in range(15, 75, 15):
+        clock[0] += timedelta(minutes=15)
+        states["sensor.kamin_temp"].state = f"{23.5 - 0.5 * (m / 60.0):.2f}"
+        for eid in ("sensor.indoor", "sensor.outdoor", "sensor.kamin_temp", "sensor.llvp_pwr", "climate.llvp"):
+            states[eid].last_reported = clock[0]
+            states[eid].last_updated = clock[0]
+            states[eid].last_changed = clock[0]
+        asyncio.run(sensor.async_update())
+    assert sensor._attributes["external_heat_afterheat"] is True
+    # PI integral stayed clamped at >= -1.5 through active fire + afterheat (never wound to -6.0)
+    assert sensor._attributes["pi_i_term"] >= -1.5 - 1e-6
+
+    # 4. Solar physics check: Nov pyranometer (80 W/m2) catches clear low sun (>=150 W/m2),
+    # while 80% overcast estimate stays below 150 W/m2
+    dt_nov = datetime(2026, 11, 17, 10, 45, tzinfo=timezone.utc)
+    assert effective_window_solar_wm2(80.0, dt_nov, 59.3, 18.0) >= 150.0
+    ghi_overcast = estimate_solar_wm2(dt_nov, 59.3, 18.0, 80.0)
+    assert effective_window_solar_wm2(ghi_overcast, dt_nov, 59.3, 18.0, cloud_coverage=80.0) < 150.0
+    dt_spring = datetime(2026, 4, 15, 11, 0, tzinfo=timezone.utc)
+    ghi_spring = estimate_solar_wm2(dt_spring, 59.3, 18.0, 10.0)
+    assert effective_window_solar_wm2(ghi_spring, dt_spring, 59.3, 18.0, cloud_coverage=10.0) >= 300.0
+
+    # 5. Hourly 24h plan cache avoids rebuilding across 15m slots while pruning expired slots
+    from custom_components.pumpsteer import sensor as sensor_mod
+
+    calls = 0
+    orig_builder = sensor_mod.build_heps_price_plan
+
+    def _counting_builder(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig_builder(*args, **kwargs)
+
+    monkeypatch.setattr(sensor_mod, "build_heps_price_plan", _counting_builder)
+    sensor._heps_plan_cache_key = None
+    for _ in range(3):
+        clock[0] += timedelta(minutes=1)
+        for eid in ("sensor.indoor", "sensor.outdoor", "sensor.kamin_temp"):
+            states[eid].last_reported = clock[0]
+            states[eid].last_updated = clock[0]
+        asyncio.run(sensor.async_update())
+    assert calls == 1  # computed once, cached on next 2 1-min ticks
+    initial_plan_len = len(sensor._price_plan)
+
+    # Cross 15-minute slot boundary within same hour -> no rebuild, expired slot pruned
+    clock[0] += timedelta(minutes=15)
+    for eid in ("sensor.indoor", "sensor.outdoor", "sensor.kamin_temp"):
+        states[eid].last_reported = clock[0]
+        states[eid].last_updated = clock[0]
+    asyncio.run(sensor.async_update())
+    assert calls == 1
+    assert len(sensor._price_plan) == initial_plan_len - 1
+
+    # Advance to next hour -> invalidates hourly cache bucket
+    clock[0] += timedelta(minutes=45)
+    for eid in ("sensor.indoor", "sensor.outdoor", "sensor.kamin_temp"):
+        states[eid].last_reported = clock[0]
+        states[eid].last_updated = clock[0]
+    asyncio.run(sensor.async_update())
+    assert calls == 2
+
+    sensor._config_entry.options["target_temperature"] = 19.0
+    clock[0] += timedelta(minutes=1)
+    states["sensor.indoor"].last_reported = clock[0]
+    asyncio.run(sensor.async_update())
+    assert calls == 3  # invalidated immediately on target change
