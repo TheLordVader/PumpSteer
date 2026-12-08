@@ -407,3 +407,28 @@ def test_heps_savings_counterfactual_integration(request, monkeypatch):
     assert sensor._heps_savings_reference_price is not None
     assert sensor._heps_savings_reference_price < 1.0
     assert sensor._price_reference > 1.8
+
+    # Preheat ramp-out retention: during active preheat before an expensive 4.0 block,
+    # then switching to flat 1.5 prices while ramping out (< 0.0), savings must retain 4.0 counterfactual.
+    sensor2, states2, clock2 = _setup_heps(request, monkeypatch, preheat_on=True)
+    preheat_prices = [0.40] * 8 + [4.00] * 8 + [1.20] * 16
+    _set_intervals(sensor2, preheat_prices, clock2[0])
+    states2["sensor.indoor"].state = "21.0"
+    for _ in range(4):
+        clock2[0] += timedelta(minutes=5)
+        for name in ("sensor.indoor", "sensor.outdoor"):
+            states2[name].last_reported = clock2[0]
+            states2[name].last_changed = clock2[0]
+        asyncio.run(sensor2.async_update())
+    assert sensor2._attributes["mode"] == "preheating"
+    assert abs(sensor2._heps_savings_reference_price - 4.0) < 0.05
+
+    # Now switch future prices to flat 1.2 -> desired=0, but applied is still < 0 ramping out
+    _set_intervals(sensor2, [1.20] * 32, clock2[0])
+    clock2[0] += timedelta(minutes=1)
+    for name in ("sensor.indoor", "sensor.outdoor"):
+        states2[name].last_reported = clock2[0]
+        states2[name].last_changed = clock2[0]
+    asyncio.run(sensor2.async_update())
+    assert sensor2._attributes["mode"] == "preheating"
+    assert abs(sensor2._heps_savings_reference_price - 4.0) < 0.05

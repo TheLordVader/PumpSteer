@@ -15,6 +15,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.1.0-beta.2] — HEPS short_spike fix and counterfactual savings accounting
+
+- Fix `short_spike` duration evaluation in `price_planner.py` to compute `_profitable_brake_minutes()` on unclipped active intervals and preserve exit hysteresis when `currently_braking=True` (mirrored in `build_heps_price_plan()` and `sensor.py`).
+- Fix HEPS savings accounting in `sensor.py`, `savings.py`, and `savings_sensor.py` to compare shifted energy against HEPS's actual counterfactual (`recovery.effective_price` when braking, `preheat_block_price` with `preheat_shift_efficiency` when preheating including ramp-out).
+- Preserve restored savings totals on upgrade and expose transparent method-transition attributes (`method`, `previous_method`, `method_changed_at`, `total_at_method_change`, `total_since_method_change`) with `estimate_only: true` and `verified_economic_benefit: false`.
+
+---
+
 ## [3.1.0-beta.1] — HEPS-v4 economic horizon control
 
 - Add `price_planner.py` implementing HEPS-v4: future-only weather-weighted reference cost, conservative 2-hour reachable contiguous recovery window strictly within 8 hours, sign-safe `shifted_cost`, proportional economic braking, price-aware recovery hold, and time-budgeted economic preheating gated by the existing `Preheat boost` switch.

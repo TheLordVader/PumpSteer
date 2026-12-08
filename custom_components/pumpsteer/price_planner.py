@@ -494,6 +494,7 @@ def build_heps_price_plan(
     preheat_on_missing_forecast: bool = False,
     preheat_used: Optional[tuple[datetime, datetime, float]] = None,
     hours: int = 24,
+    currently_braking: bool = False,
 ) -> list[dict[str, Any]]:
     """Build the 24h planned price/heat schedule directly from ``plan_heps_step``."""
     future_all = [iv for iv in intervals if iv.end > now]
@@ -503,7 +504,7 @@ def build_heps_price_plan(
 
     plan: list[dict[str, Any]] = []
     tracked = preheat_used
-    prev_braking = False
+    prev_braking = currently_braking
     for idx, iv in enumerate(clipped):
         step_now = iv.start
         if tracked is not None and step_now >= tracked[1]:

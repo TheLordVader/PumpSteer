@@ -227,6 +227,8 @@ class PumpSteerSensor(RestoreEntity):
         self._heps_had_preheat: bool = False
         self._heps_savings_reference_price: Optional[float] = None
         self._heps_savings_shift_efficiency: float = HEPS_ETA_COP
+        self._heps_last_preheat_block_price: Optional[float] = None
+        self._heps_last_preheat_shift_efficiency: float = HEPS_ETA_COP
         self._control_strategy: str = self._control_strategy_mode(self._cfg())
 
         # Track whether the previous control cycle had active braking.
@@ -811,6 +813,8 @@ class PumpSteerSensor(RestoreEntity):
         self._heps_preheat_budget_last_t = None
         self._heps_savings_reference_price = None
         self._heps_savings_shift_efficiency = HEPS_ETA_COP
+        self._heps_last_preheat_block_price = None
+        self._heps_last_preheat_shift_efficiency = HEPS_ETA_COP
         if clear_budget:
             self._heps_preheat_block_start = None
             self._heps_preheat_block_end = None
@@ -2818,6 +2822,7 @@ class PumpSteerSensor(RestoreEntity):
             weather_available=weather_available,
             preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
             preheat_used=preheat_used,
+            currently_braking=(self._heps_applied > 0.0),
         )
 
         band = max(0.1, target - comfort_floor)
@@ -2994,16 +2999,31 @@ class PumpSteerSensor(RestoreEntity):
             self._was_braking_last_cycle = False
 
         rec = decision.recovery_window
+        if self._heps_applied >= 0.0:
+            self._heps_last_preheat_block_price = None
+            self._heps_last_preheat_shift_efficiency = HEPS_ETA_COP
         if mode == MODE_BRAKING and rec is not None:
             self._heps_savings_reference_price = rec.effective_price
             self._heps_savings_shift_efficiency = HEPS_ETA_COP
-        elif mode == MODE_PREHEAT and decision.preheat_block_price is not None:
-            self._heps_savings_reference_price = decision.preheat_block_price
-            self._heps_savings_shift_efficiency = (
-                decision.preheat_shift_efficiency
-                if decision.preheat_shift_efficiency is not None
-                else HEPS_ETA_COP
-            )
+        elif mode == MODE_PREHEAT:
+            if decision.preheat_block_price is not None:
+                shift_eff = (
+                    decision.preheat_shift_efficiency
+                    if decision.preheat_shift_efficiency is not None
+                    else HEPS_ETA_COP
+                )
+                self._heps_last_preheat_block_price = decision.preheat_block_price
+                self._heps_last_preheat_shift_efficiency = shift_eff
+                self._heps_savings_reference_price = decision.preheat_block_price
+                self._heps_savings_shift_efficiency = shift_eff
+            elif self._heps_last_preheat_block_price is not None:
+                self._heps_savings_reference_price = self._heps_last_preheat_block_price
+                self._heps_savings_shift_efficiency = (
+                    self._heps_last_preheat_shift_efficiency
+                )
+            else:
+                self._heps_savings_reference_price = self._price_reference
+                self._heps_savings_shift_efficiency = HEPS_ETA_COP
         else:
             self._heps_savings_reference_price = self._price_reference
             self._heps_savings_shift_efficiency = HEPS_ETA_COP

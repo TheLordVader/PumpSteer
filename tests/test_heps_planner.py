@@ -352,6 +352,12 @@ def test_slew_rate_step_cadence_cap_and_zero_crossing():
     assert cur_back == 0.4
     assert last_back == T0
 
+    # Zero-crossing uses ramp_out to reach 0 and ramp_in beyond 0:
+    # From +0.1 with ramp_out=15m (rate=1/900) and ramp_in=30m (rate=1/1800) over 300s:
+    # 90s to reach 0.0, then 210s * (1/1800) = -0.116666...
+    crossed, _ = slew_rate_step(0.1, -1.0, T0, T0 + timedelta(seconds=300), 30.0, 15.0)
+    assert abs(crossed - (-210.0 / 1800.0)) < 1e-9
+
 
 def test_short_spike_t_plus_9s_and_active_brake_hysteresis():
     # Reproduce overnight dip/spike edge case at T0 + 9s:
@@ -419,8 +425,16 @@ def test_short_spike_t_plus_9s_and_active_brake_hysteresis():
     assert plan[1]["planned_action"] in ("braking", "recovery_hold")
     assert plan[2]["planned_action"] == "normal"
 
-    # Zero-crossing uses ramp_out to reach 0 and ramp_in beyond 0:
-    # From +0.1 with ramp_out=15m (rate=1/900) and ramp_in=30m (rate=1/1800) over 300s:
-    # 90s to reach 0.0, then 210s * (1/1800) = -0.116666...
-    crossed, _ = slew_rate_step(0.1, -1.0, T0, T0 + timedelta(seconds=300), 30.0, 15.0)
-    assert abs(crossed - (-210.0 / 1800.0)) < 1e-9
+    # Slot-0 UI parity: when currently_braking=True on the last 15-min slot before dip,
+    # build_heps_price_plan matches live controller and shows braking/recovery_hold at slot 0.
+    plan_cont = build_heps_price_plan(
+        ivs[1:],
+        T0 + timedelta(minutes=15, seconds=9),
+        target_temp=18.0,
+        outdoor_now=0.0,
+        summer_threshold=15.0,
+        house_inertia=4.0,
+        aggressiveness=3,
+        currently_braking=True,
+    )
+    assert plan_cont[0]["planned_action"] in ("braking", "recovery_hold")
