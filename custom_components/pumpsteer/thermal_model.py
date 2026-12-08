@@ -68,6 +68,21 @@ _REFIT_MAE_THRESHOLD_C = 0.3
 # Without real prediction validation the confidence score is capped.
 _UNVALIDATED_CONFIDENCE_CAP = 0.5
 
+# External-heat-resilient session estimator parameters.
+_MAX_CLEAN_SESSIONS = 24
+_MIN_CLEAN_SESSION_MINUTES = 20.0
+_K_ROBUST_MIN = 0.004
+_K_ROBUST_MAX = 0.15
+_TAU_MIN_HOURS = 15.0
+_TAU_MAX_HOURS = 100.0
+_ROBUST_QUANTILE = 0.75
+_WARMING_NET_DRIFT_C = 0.05
+_WARMING_SLOPE_C_PER_HOUR = 0.08
+_SPATIAL_SENSOR_RISE_C = 0.4
+_SPATIAL_SENSOR_SPREAD_C = 0.6
+_ANOMALOUS_DROP_RATIO = 0.45
+_ANOMALOUS_MIN_PREDICTED_DROP_C = 0.35
+
 
 @dataclass
 class ThermalSample:
@@ -76,6 +91,15 @@ class ThermalSample:
     indoor_temp: float
     outdoor_temp: float
     rate: float  # °C/h, negative when indoor temperature is falling
+
+
+@dataclass(frozen=True)
+class CleanThermalSession:
+    """Compact summary of one validated, external-heat-free braking session."""
+
+    k_session: float
+    duration_minutes: float
+    weight: float
 
 
 @dataclass
@@ -89,6 +113,14 @@ class _ValidationSession:
     start_outdoor: float
     last_time: datetime
     last_indoor: float
+    outdoor_sum: float = 0.0
+    sample_count: int = 1
+    peak_warming_slope: float = 0.0
+    localized_heat_detected: bool = False
+    solar_high_seen: bool = False
+    sensor_starts: Optional[dict[str, float]] = None
+    sensor_lasts: Optional[dict[str, float]] = None
+    temp_points: Optional[Deque[tuple[datetime, float]]] = None
 
 
 class ThermalModel:
@@ -117,6 +149,11 @@ class ThermalModel:
         self._last_session_duration_minutes: Optional[float] = None
         self._last_session_actual_drop: Optional[float] = None
         self._last_session_predicted_drop: Optional[float] = None
+        self._clean_sessions: Deque[CleanThermalSession] = deque(
+            maxlen=_MAX_CLEAN_SESSIONS
+        )
+        self._external_heat_rejections: int = 0
+        self._last_session_status: str = "none"
 
     # ── Public properties ──────────────────────────────────────────────────────
 
@@ -180,6 +217,63 @@ class ThermalModel:
     @property
     def validation_session_active(self) -> bool:
         return self._session is not None
+
+    @property
+    def clean_session_count(self) -> int:
+        return len(self._clean_sessions)
+
+    @property
+    def external_heat_rejections(self) -> int:
+        return self._external_heat_rejections
+
+    @property
+    def last_session_status(self) -> str:
+        return self._last_session_status
+
+    @property
+    def k_robust(self) -> Optional[float]:
+        """Asymmetric weighted quantile estimate of cooling rate from clean sessions."""
+        if len(self._clean_sessions) < 3:
+            return None
+        weighted = [
+            (s.k_session, max(0.05, s.weight * min(2.0, s.duration_minutes / 60.0)))
+            for s in self._clean_sessions
+            if math.isfinite(s.k_session) and s.weight > 0.0
+        ]
+        if len(weighted) < 3:
+            return None
+        weighted.sort(key=lambda item: item[0])
+        total_w = sum(w for _, w in weighted)
+        if total_w <= 0.0:
+            return None
+        target_w = _ROBUST_QUANTILE * total_w
+        acc = 0.0
+        est = weighted[-1][0]
+        for k_val, w in weighted:
+            acc += w
+            if acc >= target_w:
+                est = k_val
+                break
+        return max(_K_ROBUST_MIN, min(_K_ROBUST_MAX, est))
+
+    @property
+    def tau_learned_hours(self) -> Optional[float]:
+        """Learned effective thermal time constant in hours from clean sessions."""
+        kr = self.k_robust
+        if kr is None or kr <= 0.0:
+            return None
+        return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / kr))
+
+    def export_clean_sessions(self) -> list[list[float]]:
+        """Return compact JSON-serializable summary of clean braking sessions."""
+        return [
+            [round(s.k_session, 6), round(s.duration_minutes, 1), round(s.weight, 2)]
+            for s in self._clean_sessions
+        ]
+
+    def discard_pending_samples(self) -> None:
+        """Clear pending sample buffer (e.g. after an external-heat session)."""
+        self._samples.clear()
 
     @property
     def confidence(self) -> float:
@@ -263,6 +357,9 @@ class ThermalModel:
         last_session_duration_minutes: Optional[float] = None,
         last_session_actual_drop: Optional[float] = None,
         last_session_predicted_drop: Optional[float] = None,
+        clean_sessions: Optional[Sequence[Sequence[float]]] = None,
+        external_heat_rejections: int = 0,
+        last_session_status: Optional[str] = None,
     ) -> None:
         """Restore compact model-quality summaries without restoring raw samples."""
         self._sample_count = max(0, int(sample_count))
@@ -288,6 +385,28 @@ class ThermalModel:
         self._last_session_predicted_drop = self._finite_or_none(
             last_session_predicted_drop
         )
+        self._external_heat_rejections = max(0, int(external_heat_rejections or 0))
+        if isinstance(last_session_status, str) and last_session_status:
+            self._last_session_status = last_session_status
+        if clean_sessions:
+            restored: list[CleanThermalSession] = []
+            for row in clean_sessions:
+                if not isinstance(row, (list, tuple)) or len(row) < 3:
+                    continue
+                kv = self._finite_or_none(row[0])
+                dur = self._finite_or_none(row[1])
+                wt = self._finite_or_none(row[2])
+                if kv is not None and dur is not None and wt is not None and dur > 0.0:
+                    restored.append(
+                        CleanThermalSession(
+                            k_session=max(_K_MIN, min(_K_MAX, kv)),
+                            duration_minutes=dur,
+                            weight=min(1.0, wt),
+                        )
+                    )
+            self._clean_sessions = deque(
+                restored[-_MAX_CLEAN_SESSIONS:], maxlen=_MAX_CLEAN_SESSIONS
+            )
 
     @staticmethod
     def _signed_finite_or_none(value: Optional[float]) -> Optional[float]:
@@ -344,6 +463,12 @@ class ThermalModel:
 
         Returns True when a sample was accepted.
         """
+        if self._session is not None and (
+            self._session.localized_heat_detected
+            or self._session.peak_warming_slope > _WARMING_SLOPE_C_PER_HOUR
+        ):
+            return False
+
         rate = self._compute_rate()
         if rate is None:
             return False
@@ -466,11 +591,25 @@ class ThermalModel:
         now: datetime,
         indoor_temp: float,
         outdoor_temp: float,
+        *,
+        sensor_temps: Optional[dict[str, float]] = None,
+        solar_high: bool = False,
     ) -> None:
         """Start one relevant stable-braking validation session."""
         if self._session is not None:
             return
 
+        clean_sensors = (
+            {
+                k: float(v)
+                for k, v in sensor_temps.items()
+                if v is not None and math.isfinite(float(v))
+            }
+            if sensor_temps
+            else None
+        )
+        pts: Deque[tuple[datetime, float]] = deque(maxlen=60)
+        pts.append((now, indoor_temp))
         self._session = _ValidationSession(
             start_time=now,
             start_indoor=indoor_temp,
@@ -479,10 +618,23 @@ class ThermalModel:
             start_outdoor=outdoor_temp,
             last_time=now,
             last_indoor=indoor_temp,
+            outdoor_sum=outdoor_temp,
+            sample_count=1,
+            localized_heat_detected=False,
+            solar_high_seen=bool(solar_high),
+            sensor_starts=dict(clean_sensors) if clean_sensors else None,
+            sensor_lasts=dict(clean_sensors) if clean_sensors else None,
+            temp_points=pts,
         )
 
     def update_validation_session(
-        self, now: datetime, indoor_temp: float, outdoor_temp: float
+        self,
+        now: datetime,
+        indoor_temp: float,
+        outdoor_temp: float,
+        *,
+        sensor_temps: Optional[dict[str, float]] = None,
+        solar_high: bool = False,
     ) -> bool:
         """Update only contiguous observations during stable price braking."""
         session = self._session
@@ -498,14 +650,43 @@ class ThermalModel:
             return False
         session.last_time = now
         session.last_indoor = indoor_temp
+        session.outdoor_sum += outdoor_temp
+        session.sample_count += 1
+        if solar_high:
+            session.solar_high_seen = True
+
+        if session.temp_points is not None:
+            session.temp_points.append((now, indoor_temp))
+            # Check rolling 30..60 min warming slope when enough window exists.
+            for t_old, temp_old in session.temp_points:
+                dt_h = (now.timestamp() - t_old.timestamp()) / 3600.0
+                if dt_h >= 0.45:
+                    slope = (indoor_temp - temp_old) / dt_h
+                    if slope > session.peak_warming_slope:
+                        session.peak_warming_slope = slope
+                    break
+
+        if sensor_temps and session.sensor_starts:
+            deltas: list[float] = []
+            for eid, val in sensor_temps.items():
+                if val is None or not math.isfinite(float(val)):
+                    continue
+                v = float(val)
+                if session.sensor_lasts is not None:
+                    session.sensor_lasts[eid] = v
+                if eid in session.sensor_starts:
+                    delta = v - session.sensor_starts[eid]
+                    deltas.append(delta)
+                    if delta >= _SPATIAL_SENSOR_RISE_C:
+                        session.localized_heat_detected = True
+            if len(deltas) >= 2 and (max(deltas) - min(deltas)) >= _SPATIAL_SENSOR_SPREAD_C:
+                session.localized_heat_detected = True
         return True
 
     def end_validation_session(self, now: datetime, indoor_temp: float) -> bool:
-        """Finish a session and compare predicted with actual temperature drop.
+        """Finish a session, guard against external heat, and update clean k_robust.
 
         Returns True when the session was long enough to count as a learning session.
-        Validation error statistics are updated only if the model was already fitted
-        when the session started.
         """
         session = self._session
         self._session = None
@@ -519,7 +700,12 @@ class ThermalModel:
         if duration_minutes < _MIN_VALIDATION_SESSION_MINUTES:
             return False
 
+        net_rise = session.last_indoor - session.start_indoor
         actual_drop = max(0.0, session.start_indoor - session.last_indoor)
+        mean_outdoor = session.outdoor_sum / max(1, session.sample_count)
+        mean_indoor = 0.5 * (session.start_indoor + session.last_indoor)
+        delta_t_mean = max(0.0, mean_indoor - mean_outdoor)
+
         predicted_drop = self._predict_drop_with_k(
             session.prediction_k,
             session.start_indoor,
@@ -527,10 +713,60 @@ class ThermalModel:
             duration_minutes,
         )
 
+        # Evaluate external-heat guards
+        existing_kr = self.k_robust
+        anomalous_flat = False
+        if existing_kr is not None and delta_t_mean >= 2.0:
+            pred_robust = self._predict_drop_with_k(
+                existing_kr, mean_indoor, mean_outdoor, duration_minutes
+            )
+            if (
+                pred_robust >= _ANOMALOUS_MIN_PREDICTED_DROP_C
+                and actual_drop < _ANOMALOUS_DROP_RATIO * pred_robust
+            ):
+                anomalous_flat = True
+
+        single_sensor_warming = (
+            (net_rise > _WARMING_NET_DRIFT_C and delta_t_mean >= 4.0)
+            or session.peak_warming_slope > _WARMING_SLOPE_C_PER_HOUR
+        )
+
+        if session.localized_heat_detected:
+            self._external_heat_rejections += 1
+            self._last_session_status = "localized_external_heat"
+            self.discard_pending_samples()
+            return False
+        if single_sensor_warming or anomalous_flat:
+            self._external_heat_rejections += 1
+            self._last_session_status = "external_heat_suspected"
+            self.discard_pending_samples()
+            return False
+
+        self._last_session_status = "clean"
         self._learning_sessions += 1
         self._last_session_duration_minutes = duration_minutes
         self._last_session_actual_drop = actual_drop
         self._last_session_predicted_drop = predicted_drop
+
+        if duration_minutes >= _MIN_CLEAN_SESSION_MINUTES and delta_t_mean >= 2.0:
+            dur_h = duration_minutes / 60.0
+            k_sess = max(_K_MIN, min(_K_MAX, actual_drop / (delta_t_mean * dur_h)))
+            local_dt = (
+                session.start_time.astimezone()
+                if session.start_time.tzinfo is not None
+                else session.start_time
+            )
+            hour = local_dt.hour
+            is_night = hour >= 20 or hour < 7
+            weight = 0.0 if session.solar_high_seen else (1.0 if is_night else 0.5)
+            if weight > 0.0:
+                self._clean_sessions.append(
+                    CleanThermalSession(
+                        k_session=k_sess,
+                        duration_minutes=duration_minutes,
+                        weight=weight,
+                    )
+                )
 
         # Flat readings alone do not prove the model accurate, but a flat session
         # where the model predicted a clear drop is real evidence against it.
@@ -583,6 +819,21 @@ class ThermalModel:
         """Estimate indoor temperature drop for a constant outdoor temperature."""
         return self._predict_drop_with_k(
             self._k,
+            indoor,
+            outdoor,
+            duration_minutes,
+        )
+
+    def predict_drop_robust(
+        self,
+        indoor: float,
+        outdoor: float,
+        duration_minutes: float,
+    ) -> float:
+        """Estimate indoor temperature drop using k_robust when available."""
+        k_use = self.k_robust if self.k_robust is not None else self._k
+        return self._predict_drop_with_k(
+            k_use,
             indoor,
             outdoor,
             duration_minutes,

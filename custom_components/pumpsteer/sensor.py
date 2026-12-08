@@ -360,6 +360,9 @@ class PumpSteerSensor(RestoreEntity):
             "thermal_validated_sessions": model.validated_sessions,
             "thermal_validation_basis": VALIDATION_BASIS,
             "thermal_prediction_mae_c": model.prediction_mae,
+            "thermal_clean_sessions_json": json.dumps(model.export_clean_sessions()),
+            "thermal_external_heat_rejections": model.external_heat_rejections,
+            "thermal_last_session_status": model.last_session_status,
         }
 
     @property
@@ -526,6 +529,15 @@ class PumpSteerSensor(RestoreEntity):
         )
         if saved_k is not None and self._attributes.get("thermal_k_valid") is True:
             try:
+                raw_clean = self._attributes.get("thermal_clean_sessions_json")
+                clean_sessions = (
+                    json.loads(raw_clean)
+                    if isinstance(raw_clean, str) and raw_clean
+                    else None
+                )
+            except Exception:
+                clean_sessions = None
+            try:
                 self._thermal_model.restore_k(saved_k)
                 self._thermal_model.restore_diagnostics(
                     sample_count=self._attributes.get("thermal_k_samples", 0),
@@ -549,6 +561,13 @@ class PumpSteerSensor(RestoreEntity):
                     ),
                     last_session_predicted_drop=self._attributes.get(
                         "thermal_last_session_predicted_drop_c"
+                    ),
+                    clean_sessions=clean_sessions,
+                    external_heat_rejections=self._attributes.get(
+                        "thermal_external_heat_rejections", 0
+                    ),
+                    last_session_status=self._attributes.get(
+                        "thermal_last_session_status"
                     ),
                 )
             except Exception:
@@ -1210,6 +1229,19 @@ class PumpSteerSensor(RestoreEntity):
                 if self._thermal_model.last_session_predicted_drop is not None
                 else None
             ),
+            "thermal_k_robust": (
+                round(self._thermal_model.k_robust, 4)
+                if self._thermal_model.k_robust is not None
+                else None
+            ),
+            "thermal_tau_learned_hours": (
+                round(self._thermal_model.tau_learned_hours, 2)
+                if self._thermal_model.tau_learned_hours is not None
+                else None
+            ),
+            "thermal_clean_sessions": self._thermal_model.clean_session_count,
+            "thermal_external_heat_rejections": self._thermal_model.external_heat_rejections,
+            "thermal_last_session_status": self._thermal_model.last_session_status,
         }
 
     def _update_thermal_learning(
@@ -1220,8 +1252,9 @@ class PumpSteerSensor(RestoreEntity):
         now: datetime,
         indoor: float,
         outdoor: float,
+        sensor_temps: Optional[Dict[str, float]] = None,
     ) -> None:
-        """Observe stable braking without changing the heat pump control path."""
+        """Observe stable braking and feed external-heat-resilient ThermalModel."""
         was_active = self._thermal_learning_active
         self._thermal_learning_active = active
         self._thermal_learning_reason = reason
@@ -1236,8 +1269,12 @@ class PumpSteerSensor(RestoreEntity):
             self._thermal_model.reset_temp_history(now, indoor)
 
         if not self._thermal_model.validation_session_active:
-            self._thermal_model.start_validation_session(now, indoor, outdoor)
-        elif not self._thermal_model.update_validation_session(now, indoor, outdoor):
+            self._thermal_model.start_validation_session(
+                now, indoor, outdoor, sensor_temps=sensor_temps
+            )
+        elif not self._thermal_model.update_validation_session(
+            now, indoor, outdoor, sensor_temps=sensor_temps
+        ):
             # An interrupted session is discarded, then restarted next cycle.
             self._thermal_learning_reason = "observation_gap"
 
@@ -2789,6 +2826,23 @@ class PumpSteerSensor(RestoreEntity):
             else None
         )
 
+        tau_prior = max(15.0, min(100.0, 20.0 * float(house_inertia)))
+        model = self._thermal_model
+        coupling_enabled = cfg.get("heps_thermal_coupling_enabled", True) is not False
+        tau_learned = model.tau_learned_hours
+        heps_thermal_active = bool(
+            coupling_enabled
+            and model.is_valid
+            and model.clean_session_count >= 3
+            and model.confidence >= 0.5
+            and tau_learned is not None
+        )
+        if heps_thermal_active and tau_learned is not None:
+            w = min(0.85, model.confidence)
+            tau_active = (1.0 - w) * tau_prior + w * tau_learned
+        else:
+            tau_active = tau_prior
+
         decision = plan_heps_step(
             self._heps_intervals,
             now,
@@ -2803,6 +2857,7 @@ class PumpSteerSensor(RestoreEntity):
             preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
             preheat_used=preheat_used,
             currently_braking=(self._heps_applied > 0.0),
+            tau_hours_override=(tau_active if heps_thermal_active else None),
         )
         self._price_reference = decision.reference_price
         self._price_plan = build_heps_price_plan(
@@ -2818,6 +2873,7 @@ class PumpSteerSensor(RestoreEntity):
             weather_available=weather_available,
             preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
             preheat_used=preheat_used,
+            tau_hours_override=(tau_active if heps_thermal_active else None),
         )
 
         band = max(0.1, target - comfort_floor)
@@ -2967,10 +3023,10 @@ class PumpSteerSensor(RestoreEntity):
             ):
                 self._heps_had_preheat = False
 
-        # Passive ThermalModel observation continues cleanly when stable braking applies.
+        # ThermalModel observation continues cleanly when stable braking applies.
         learning_active = (
             mode == MODE_BRAKING
-            and self._heps_applied >= 0.75
+            and self._heps_applied >= 0.55
             and outdoor <= summer_threshold - 2.0
             and indoor - outdoor >= 2.0
         )
@@ -2979,12 +3035,22 @@ class PumpSteerSensor(RestoreEntity):
             if learning_active
             else ("comfort_floor" if indoor <= comfort_floor else "heps_inactive")
         )
+        sensor_temps = (
+            {
+                eid: float(temp)
+                for eid, _, temp in self._temperature_cycle.rows
+                if temp is not None
+            }
+            if self._temperature_cycle is not None
+            else None
+        )
         self._update_thermal_learning(
             active=learning_active,
             reason=learning_reason,
             now=now,
             indoor=indoor,
             outdoor=outdoor,
+            sensor_temps=sensor_temps,
         )
         if mode == MODE_BRAKING:
             self._was_braking_last_cycle = True
@@ -3039,7 +3105,10 @@ class PumpSteerSensor(RestoreEntity):
             "heps_recovery_end": rec.end.isoformat() if rec is not None else None,
             "heps_preheat_enabled": preheat_enabled,
             "heps_preheat_active": mode == MODE_PREHEAT,
-            "heps_adaptive_active": False,
+            "heps_adaptive_active": heps_thermal_active,
+            "heps_thermal_active": heps_thermal_active,
+            "heps_tau_active_hours": round(tau_active, 2),
+            "heps_tau_prior_hours": round(tau_prior, 2),
         }
         await self._set_state(fake_temp, mode, extra, now)
 

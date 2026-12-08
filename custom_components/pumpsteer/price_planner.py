@@ -379,6 +379,7 @@ def plan_heps_step(
     preheat_on_missing_forecast: bool = False,
     preheat_used: Optional[tuple[datetime, datetime, float]] = None,
     currently_braking: bool = False,
+    tau_hours_override: Optional[float] = None,
 ) -> HEPSDecision:
     """Compute one HEPS-v4 economic intent from qualified future intervals."""
     clipped = clip_intervals_from_now(intervals, now)
@@ -390,14 +391,24 @@ def plan_heps_step(
     if agg <= 0 or outdoor_now >= summer_threshold:
         return HEPSDecision("normal", 0.0, "disabled", c_ref_future, None, 0.0)
 
-    tau_hours = tau_from_inertia(house_inertia)
+    tau_prior = tau_from_inertia(house_inertia)
+    if (
+        tau_hours_override is not None
+        and math.isfinite(tau_hours_override)
+        and tau_hours_override > 0.0
+    ):
+        tau_preheat = max(15.0, min(100.0, float(tau_hours_override)))
+        tau_brake = max(tau_prior, tau_preheat)
+    else:
+        tau_preheat = tau_prior
+        tau_brake = tau_prior
     agg_gain = HEPS_GAIN_BY_AGGRESSIVENESS[agg]
     currency_floor = HEPS_BASE_CURRENCY_FLOOR / max(price_scale, 1e-6)
     c0 = clipped[0].price
     scale = max(abs(c_ref_future), abs(c0), currency_floor)
 
     future_after_now = clipped[1:]
-    recovery = _find_recovery_window(future_after_now, now, tau_hours)
+    recovery = _find_recovery_window(future_after_now, now, tau_brake)
 
     if c0 <= 0.0:
         reason_if_normal = "non_positive_price"
@@ -444,7 +455,7 @@ def plan_heps_step(
             c_ref_future,
             scale,
             agg_gain,
-            tau_hours,
+            tau_preheat,
             target_temp=target_temp,
             outdoor_now=outdoor_now,
             use_weather=weather_available,
@@ -494,6 +505,7 @@ def build_heps_price_plan(
     preheat_on_missing_forecast: bool = False,
     preheat_used: Optional[tuple[datetime, datetime, float]] = None,
     hours: int = 24,
+    tau_hours_override: Optional[float] = None,
 ) -> list[dict[str, Any]]:
     """Build the 24h planned price/heat schedule directly from ``plan_heps_step``."""
     future_all = [iv for iv in intervals if iv.end > now]
@@ -523,6 +535,7 @@ def build_heps_price_plan(
             preheat_on_missing_forecast=preheat_on_missing_forecast,
             preheat_used=tracked,
             currently_braking=prev_braking,
+            tau_hours_override=tau_hours_override,
         )
         prev_braking = decision.action == "braking"
         if (
