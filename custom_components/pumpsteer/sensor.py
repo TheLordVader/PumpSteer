@@ -225,6 +225,8 @@ class PumpSteerSensor(RestoreEntity):
         self._heps_preheat_used_minutes: float = 0.0
         self._heps_preheat_budget_last_t: Optional[datetime] = None
         self._heps_had_preheat: bool = False
+        self._heps_savings_reference_price: Optional[float] = None
+        self._heps_savings_shift_efficiency: float = HEPS_ETA_COP
         self._control_strategy: str = self._control_strategy_mode(self._cfg())
 
         # Track whether the previous control cycle had active braking.
@@ -807,6 +809,8 @@ class PumpSteerSensor(RestoreEntity):
         self._heps_applied = 0.0
         self._heps_last_t = None
         self._heps_preheat_budget_last_t = None
+        self._heps_savings_reference_price = None
+        self._heps_savings_shift_efficiency = HEPS_ETA_COP
         if clear_budget:
             self._heps_preheat_block_start = None
             self._heps_preheat_block_end = None
@@ -2798,6 +2802,7 @@ class PumpSteerSensor(RestoreEntity):
             weather_available=weather_available,
             preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
             preheat_used=preheat_used,
+            currently_braking=(self._heps_applied > 0.0),
         )
         self._price_reference = decision.reference_price
         self._price_plan = build_heps_price_plan(
@@ -2989,6 +2994,20 @@ class PumpSteerSensor(RestoreEntity):
             self._was_braking_last_cycle = False
 
         rec = decision.recovery_window
+        if mode == MODE_BRAKING and rec is not None:
+            self._heps_savings_reference_price = rec.effective_price
+            self._heps_savings_shift_efficiency = HEPS_ETA_COP
+        elif mode == MODE_PREHEAT and decision.preheat_block_price is not None:
+            self._heps_savings_reference_price = decision.preheat_block_price
+            self._heps_savings_shift_efficiency = (
+                decision.preheat_shift_efficiency
+                if decision.preheat_shift_efficiency is not None
+                else HEPS_ETA_COP
+            )
+        else:
+            self._heps_savings_reference_price = self._price_reference
+            self._heps_savings_shift_efficiency = HEPS_ETA_COP
+
         extra: Dict[str, Any] = {
             **self._base_attrs(
                 indoor,
@@ -3036,7 +3055,18 @@ class PumpSteerSensor(RestoreEntity):
         try:
             scale = price_scale_to_currency(self._current_price_unit)
             price = self._current_price
-            reference = self._price_reference
+            is_heps = self._control_strategy == STRATEGY_HEPS
+            reference = (
+                self._heps_savings_reference_price
+                if is_heps and self._heps_savings_reference_price is not None
+                else self._price_reference
+            )
+            shift_eff = self._heps_savings_shift_efficiency if is_heps else 1.0
+            method = (
+                "heps_shifted_kwh_x_counterfactual"
+                if is_heps
+                else "shifted_kwh_x_price_minus_daily_mean"
+            )
             k = safe_float(self._entry_options().get(SAVINGS_KWH_OPTION))
             async_dispatcher_send(
                 self.hass,
@@ -3051,9 +3081,8 @@ class PumpSteerSensor(RestoreEntity):
                     kwh_per_c_hour=k if k is not None else DEFAULT_KWH_PER_C_HOUR,
                     action_confirmed=action_confirmed,
                     accounting_basis=accounting_basis,
-                    shift_efficiency=(
-                        HEPS_ETA_COP if self._control_strategy == STRATEGY_HEPS else 1.0
-                    ),
+                    shift_efficiency=shift_eff,
+                    method=method,
                 ),
             )
         except Exception as err:

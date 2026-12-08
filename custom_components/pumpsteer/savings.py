@@ -54,6 +54,7 @@ class SavingsSample:
     action_confirmed: bool = True
     accounting_basis: str = "confirmed_output_estimate"
     shift_efficiency: float = 1.0
+    method: str = "shifted_kwh_x_price_minus_daily_mean"
 
 
 @dataclass
@@ -67,11 +68,13 @@ class SavingsEstimator:
     last_action_confirmed: bool | None = None
     last_accounting_basis: str = "none"
     unconfirmed_seconds: float = 0.0
+    last_method: str | None = None
 
     def update(self, sample: SavingsSample) -> float:
         """Integrate one sample and return the value added by it."""
         self.last_action_confirmed = sample.action_confirmed
         self.last_accounting_basis = sample.accounting_basis
+        self.last_method = sample.method
         previous = self.last_t
         self.last_t = sample.now
         if previous is None:

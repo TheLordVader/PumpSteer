@@ -352,6 +352,73 @@ def test_slew_rate_step_cadence_cap_and_zero_crossing():
     assert cur_back == 0.4
     assert last_back == T0
 
+
+def test_short_spike_t_plus_9s_and_active_brake_hysteresis():
+    # Reproduce overnight dip/spike edge case at T0 + 9s:
+    # Two 15-min slots [00:30-00:45]=0.97, [00:45-01:00]=0.886 before a 15-min dip 0.511,
+    # followed by [01:15-03:15] ~0.85, and recovery [03:30-05:30]=0.45.
+    prices = [
+        0.970, 0.886, 0.511, 0.912, 0.834, 0.840, 0.651, 0.806,
+        0.825, 0.591, 0.988, 0.958, 0.745, 0.467, 0.401, 0.401,
+        0.497, 0.494, 0.374, 0.447,
+    ] + [2.2] * 24
+    ivs = _intervals(prices)
+
+    # At T0 + 9 seconds (00:30:09), unclipped profitable block is 30 min -> must brake, NOT short_spike
+    d_9s = plan_heps_step(
+        ivs,
+        T0 + timedelta(seconds=9),
+        target_temp=18.0,
+        outdoor_now=0.0,
+        summer_threshold=15.0,
+        house_inertia=4.0,
+        aggressiveness=3,
+        currently_braking=False,
+    )
+    assert d_9s.action == "braking"
+    assert d_9s.profitable_minutes >= 30.0
+
+    # At 00:45:09 (second 15-min slot of the 30-min block), currently_braking=True keeps braking
+    d_cont = plan_heps_step(
+        ivs,
+        T0 + timedelta(minutes=15, seconds=9),
+        target_temp=18.0,
+        outdoor_now=0.0,
+        summer_threshold=15.0,
+        house_inertia=4.0,
+        aggressiveness=3,
+        currently_braking=True,
+    )
+    assert d_cont.action == "braking"
+
+    # When NOT already braking and only 15 min remains before dip, short_spike still gates entry
+    d_fresh_15m = plan_heps_step(
+        ivs[1:],
+        T0 + timedelta(minutes=15, seconds=9),
+        target_temp=18.0,
+        outdoor_now=0.0,
+        summer_threshold=15.0,
+        house_inertia=4.0,
+        aggressiveness=3,
+        currently_braking=False,
+    )
+    assert d_fresh_15m.action == "normal"
+    assert d_fresh_15m.reason == "short_spike"
+
+    # build_heps_price_plan mirrors active-brake hysteresis on slot 1 (00:45-01:00)
+    plan = build_heps_price_plan(
+        ivs,
+        T0,
+        target_temp=18.0,
+        outdoor_now=0.0,
+        summer_threshold=15.0,
+        house_inertia=4.0,
+        aggressiveness=3,
+    )
+    assert plan[0]["planned_action"] in ("braking", "recovery_hold")
+    assert plan[1]["planned_action"] in ("braking", "recovery_hold")
+    assert plan[2]["planned_action"] == "normal"
+
     # Zero-crossing uses ramp_out to reach 0 and ramp_in beyond 0:
     # From +0.1 with ramp_out=15m (rate=1/900) and ramp_in=30m (rate=1/1800) over 300s:
     # 90s to reach 0.0, then 210s * (1/1800) = -0.116666...

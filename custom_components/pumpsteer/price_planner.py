@@ -72,6 +72,7 @@ class HEPSDecision:
     preheat_block_minutes: float = 0.0
     preheat_block_start: Optional[datetime] = None
     preheat_block_end: Optional[datetime] = None
+    preheat_shift_efficiency: Optional[float] = None
 
 
 def blocks_overlap(
@@ -256,8 +257,8 @@ def _evaluate_preheat(
     outdoor_now: float,
     use_weather: bool,
     preheat_used: Optional[tuple[datetime, datetime, float]] = None,
-) -> Optional[tuple[float, float, float, datetime, datetime]]:
-    """Return (desired_strength_magnitude, block_mean, block_min, start, end) or None.
+) -> Optional[tuple[float, float, float, datetime, datetime, float]]:
+    """Return (desired_strength_magnitude, block_mean, block_min, start, end, shift_eff) or None.
 
     When an overlapping block has already consumed its accumulated preheat budget,
     returns ``(0.0, block_mean, block_min, block_start, block_end)`` so the caller
@@ -328,7 +329,7 @@ def _evaluate_preheat(
     )
     remaining_budget = budget_minutes - spent_minutes
     if remaining_budget <= 1e-6:
-        return 0.0, block_mean, block_minutes, block_start, block_end
+        return 0.0, block_mean, block_minutes, block_start, block_end, eff
 
     pre_intervals = [iv for iv in intervals if iv.end <= block_start]
     if not pre_intervals:
@@ -360,7 +361,7 @@ def _evaluate_preheat(
     strength = min(
         1.0, (arb_ratio / HEPS_PREHEAT_SPAN) * agg_gain * (0.5 + 0.5 * demand_factor)
     )
-    return strength, block_mean, block_minutes, block_start, block_end
+    return strength, block_mean, block_minutes, block_start, block_end, eff
 
 
 def plan_heps_step(
@@ -377,6 +378,7 @@ def plan_heps_step(
     weather_available: bool = True,
     preheat_on_missing_forecast: bool = False,
     preheat_used: Optional[tuple[datetime, datetime, float]] = None,
+    currently_braking: bool = False,
 ) -> HEPSDecision:
     """Compute one HEPS-v4 economic intent from qualified future intervals."""
     clipped = clip_intervals_from_now(intervals, now)
@@ -405,10 +407,15 @@ def plan_heps_step(
         rec_cost = shifted_cost(recovery.effective_price, HEPS_ETA_COP)
         brake_save = c0 - rec_cost
         if brake_save > 0.0:
-            prof_min = _profitable_brake_minutes(clipped, rec_cost)
+            horizon_end = now + timedelta(minutes=HEPS_REFERENCE_HORIZON_MINUTES)
+            unclipped_from_now = [
+                iv for iv in intervals if iv.end > now and iv.start < horizon_end
+            ]
+            prof_min = _profitable_brake_minutes(unclipped_from_now, rec_cost)
             gain_ratio = brake_save / scale
             if (
-                prof_min >= HEPS_MIN_BLOCK_MINUTES
+                currently_braking
+                or prof_min >= HEPS_MIN_BLOCK_MINUTES
                 or gain_ratio >= HEPS_SPIKE_OVERRIDE_RATIO
             ):
                 strength = min(1.0, (gain_ratio / HEPS_BRAKE_SPAN) * agg_gain)
@@ -444,7 +451,7 @@ def plan_heps_step(
             preheat_used=preheat_used,
         )
         if pre is not None:
-            strength, block_mean, block_min, block_start, block_end = pre
+            strength, block_mean, block_min, block_start, block_end, shift_eff = pre
             if strength <= 0.0:
                 reason_if_normal = "preheat_budget_reached"
             else:
@@ -459,6 +466,7 @@ def plan_heps_step(
                     preheat_block_minutes=block_min,
                     preheat_block_start=block_start,
                     preheat_block_end=block_end,
+                    preheat_shift_efficiency=shift_eff,
                 )
 
     return HEPSDecision(
@@ -495,6 +503,7 @@ def build_heps_price_plan(
 
     plan: list[dict[str, Any]] = []
     tracked = preheat_used
+    prev_braking = False
     for idx, iv in enumerate(clipped):
         step_now = iv.start
         if tracked is not None and step_now >= tracked[1]:
@@ -513,7 +522,9 @@ def build_heps_price_plan(
             weather_available=weather_available,
             preheat_on_missing_forecast=preheat_on_missing_forecast,
             preheat_used=tracked,
+            currently_braking=prev_braking,
         )
+        prev_braking = decision.action == "braking"
         if (
             decision.action == "preheating"
             and decision.preheat_block_start is not None

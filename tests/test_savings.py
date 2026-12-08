@@ -203,3 +203,101 @@ def test_controller_credits_savings_only_after_confirmed_output(request, monkeyp
     sensor.hass.data = {"pumpsteer": {entry.entry_id: {}}}
     asyncio.run(integration_init.async_unload_entry(sensor.hass, entry))
     assert entry.entry_id not in ohmigo._modbus_last_push_by_entry
+
+
+def test_heps_counterfactual_savings_and_transparent_method_transition(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from custom_components.pumpsteer.savings_sensor import PumpSteerSavingsSensor
+
+    # 1. HEPS recovery_hold: current price (1.50) < daily mean (2.00), but > recovery (0.48 / 0.88 = 0.545)
+    est = SavingsEstimator()
+    t0 = datetime(2026, 12, 8, 1, 0, tzinfo=UTC)
+    est.update(
+        SavingsSample(
+            now=t0,
+            offset_c=10.0,
+            price=1.50,
+            reference_price=0.48,
+            kwh_per_c_hour=0.1,
+            shift_efficiency=0.88,
+            method="heps_shifted_kwh_x_counterfactual",
+        )
+    )
+    val_brake = est.update(
+        SavingsSample(
+            now=t0 + timedelta(minutes=5),
+            offset_c=10.0,
+            price=1.50,
+            reference_price=0.48,
+            kwh_per_c_hour=0.1,
+            shift_efficiency=0.88,
+            method="heps_shifted_kwh_x_counterfactual",
+        )
+    )
+    assert val_brake > 0.0
+
+    # 2. HEPS preheat: current price (0.50) vs expensive block (3.00) with shift_efficiency=0.80
+    val_preheat = est.update(
+        SavingsSample(
+            now=t0 + timedelta(minutes=10),
+            offset_c=-4.0,
+            price=0.50,
+            reference_price=3.00,
+            kwh_per_c_hour=0.1,
+            shift_efficiency=0.80,
+            method="heps_shifted_kwh_x_counterfactual",
+        )
+    )
+    assert val_preheat > 0.0
+
+    # 3. Sensor restores beta.1 total & transparently records transition to HEPS counterfactual method
+    hass = SimpleNamespace(config=SimpleNamespace(currency="SEK"))
+    sensor = PumpSteerSavingsSensor(hass, "entry_1", {})
+    sensor.async_write_ha_state = lambda: None
+    restored_state = SimpleNamespace(
+        state="13.959",
+        attributes={
+            "reduced_kwh": 30.659,
+            "added_kwh": 2.837,
+            "method": "shifted_kwh_x_price_minus_daily_mean",
+        },
+    )
+    monkeypatch.setattr(sensor, "async_get_last_state", AsyncMock(return_value=restored_state))
+    asyncio.run(sensor.async_added_to_hass())
+
+    assert sensor.native_value == 13.959
+    assert sensor.extra_state_attributes["method"] == "shifted_kwh_x_price_minus_daily_mean"
+    assert sensor.extra_state_attributes["previous_method"] is None
+
+    sensor._handle_sample(
+        SavingsSample(
+            now=t0,
+            offset_c=0.0,
+            price=1.50,
+            reference_price=0.48,
+            kwh_per_c_hour=0.07,
+            shift_efficiency=0.88,
+            method="heps_shifted_kwh_x_counterfactual",
+        )
+    )
+    sensor._handle_sample(
+        SavingsSample(
+            now=t0 + timedelta(minutes=5),
+            offset_c=10.0,
+            price=1.50,
+            reference_price=0.48,
+            kwh_per_c_hour=0.07,
+            shift_efficiency=0.88,
+            method="heps_shifted_kwh_x_counterfactual",
+        )
+    )
+    attrs = sensor.extra_state_attributes
+    assert attrs["method"] == "heps_shifted_kwh_x_counterfactual"
+    assert attrs["previous_method"] == "shifted_kwh_x_price_minus_daily_mean"
+    assert attrs["method_changed_at"] == t0.isoformat()
+    assert attrs["total_at_method_change"] == 13.959
+    assert attrs["total_since_method_change"] > 0.0
+    assert attrs["estimate_only"] is True
+    assert attrs["verified_economic_benefit"] is False

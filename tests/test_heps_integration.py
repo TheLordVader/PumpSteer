@@ -385,3 +385,25 @@ def test_heps_resets_state_on_error_and_strategy_switch_preserving_base_restore(
     sensor_b._brake_ramp = 0.5
     sensor_b._handle_strategy_transition("base", clock_b[0])
     assert sensor_b._brake_ramp == 0.5
+
+
+def test_heps_savings_counterfactual_integration(request, monkeypatch):
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+    # recovery_hold scenario: current price 1.50 < c_ref_future (~2.1) but > recovery (0.40)
+    prices = [1.50] * 4 + [0.40] * 8 + [2.80] * 24 + [2.20] * 12
+    _set_intervals(sensor, prices, clock[0])
+    states["sensor.indoor"].state = "21.3"
+
+    for step in range(4):
+        clock[0] += timedelta(minutes=5)
+        for name in ("sensor.indoor", "sensor.outdoor"):
+            states[name].last_reported = clock[0]
+            states[name].last_changed = clock[0]
+        asyncio.run(sensor.async_update())
+
+    assert sensor._attributes["mode"] == "braking"
+    assert sensor._attributes["heps_reason"] == "recovery_hold"
+    # Counterfactual reference stored by HEPS must be recovery effective_price (< 1.0), NOT c_ref_future (> 1.8)
+    assert sensor._heps_savings_reference_price is not None
+    assert sensor._heps_savings_reference_price < 1.0
+    assert sensor._price_reference > 1.8
