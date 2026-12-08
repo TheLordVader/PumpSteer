@@ -76,12 +76,18 @@ _FAST_DROP_MIN_C = 0.25
 _FLAT_QUANTIZATION_MIN_MINUTES = 120.0
 _FLAT_QUANTIZATION_MIN_DROP_C = 0.05
 _MIN_NET_DELTA_T_C = 3.0
-_K_ROBUST_MIN = 0.004
-_K_ROBUST_MAX = 0.15
-_TAU_MIN_HOURS = 15.0
-_TAU_MAX_HOURS = 100.0
+_TAU_MIN_HOURS = 12.0
+_TAU_MAX_HOURS = 150.0
+_K_ROBUST_MIN = 1.0 / _TAU_MAX_HOURS
+_K_ROBUST_MAX = 1.0 / _TAU_MIN_HOURS
 _ROBUST_QUANTILE = 0.60
-_MAX_UNCERTAINTY_PCT = 80.0
+_MAX_UNCERTAINTY_PCT = 45.0
+_HP_ACTIVE_KW_THRESHOLD = 0.25
+_HP_ACTIVE_MAX_FRACTION = 0.25
+_OOS_MAX_ERRORS = 20
+_OOS_MIN_VALIDATED_SESSIONS = 2
+_OOS_MAX_MAE_C = 0.35
+_OOS_PRIOR_MARGIN_C = 0.03
 _SOLAR_REJECT_WM2 = 150.0
 _SOLAR_DOWNWEIGHT_WM2 = 50.0
 _WARMING_NET_DRIFT_C = 0.05
@@ -124,15 +130,9 @@ def _compute_delta_t_net(
     sh_power_kw: Optional[float] = None,
     compressor_on: Optional[bool] = None,
 ) -> float:
-    """Net passive-cooling driving temperature after subtracting residual HP heat."""
-    gross = max(0.0, indoor_temp - outdoor_temp)
-    if compressor_on is False or (sh_power_kw is not None and sh_power_kw < 0.25):
-        residual_heat_c = 0.0
-    elif target_temp is not None and fake_temp is not None:
-        residual_heat_c = max(0.0, target_temp - fake_temp)
-    else:
-        residual_heat_c = 0.0
-    return max(0.0, gross - residual_heat_c)
+    """Gross passive-cooling driving temperature (never subtracts fake_temp proxy)."""
+    del target_temp, fake_temp, sh_power_kw, compressor_on
+    return max(0.0, indoor_temp - outdoor_temp)
 
 
 @dataclass
@@ -151,6 +151,9 @@ class CleanThermalSession:
     k_session: float
     duration_minutes: float
     weight: float
+    drop_c: float = 0.20
+    telemetry_verified: bool = False
+    at_bound: bool = False
 
 
 @dataclass
@@ -178,6 +181,8 @@ class _ValidationSession:
     temp_points: Optional[Deque[tuple[datetime, float]]] = None
     external_heat_observed: bool = False
     external_afterheat_observed: bool = False
+    hp_telemetry_samples: int = 0
+    hp_active_samples: int = 0
 
 
 class ThermalModel:
@@ -209,6 +214,8 @@ class ThermalModel:
         self._clean_sessions: Deque[CleanThermalSession] = deque(
             maxlen=_MAX_CLEAN_SESSIONS
         )
+        self._clean_oos_errors: Deque[tuple[float, float]] = deque(maxlen=_OOS_MAX_ERRORS)
+        self._prior_tau_hours: float = 40.0
         self._external_heat_rejections: int = 0
         self._last_session_status: str = "none"
 
@@ -287,15 +294,33 @@ class ThermalModel:
     def last_session_status(self) -> str:
         return self._last_session_status
 
+    def set_prior_tau_hours(self, tau_hours: float) -> None:
+        """Record configured static house-inertia prior (hours) for OOS comparison."""
+        if math.isfinite(tau_hours) and tau_hours > 0.0:
+            self._prior_tau_hours = max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, float(tau_hours)))
+
     def _clean_weighted_samples(self) -> list[tuple[float, float]]:
         return [
             (
                 s.k_session,
-                max(0.05, s.weight * min(4.0, (s.duration_minutes / 60.0) ** 1.25)),
+                max(
+                    0.05,
+                    s.weight
+                    * min(4.0, (s.duration_minutes / 60.0) ** 1.25)
+                    * min(2.0, max(0.25, s.drop_c / 0.20)),
+                ),
             )
             for s in self._clean_sessions
             if math.isfinite(s.k_session) and s.weight > 0.0
         ]
+
+    def _interim_tau_hours(self) -> Optional[float]:
+        """Causal tau estimate usable for OOS evaluation starting after 1 clean session."""
+        weighted = self._clean_weighted_samples()
+        if not weighted:
+            return None
+        kr = max(_K_ROBUST_MIN, min(_K_ROBUST_MAX, _weighted_quantile(weighted, _ROBUST_QUANTILE)))
+        return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / kr))
 
     @property
     def k_robust(self) -> Optional[float]:
@@ -315,8 +340,8 @@ class ThermalModel:
         return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / kr))
 
     @property
-    def tau_ci_low_hours(self) -> Optional[float]:
-        """Lower confidence bound for tau (faster cooling / 75th percentile k)."""
+    def tau_iqr_low_hours(self) -> Optional[float]:
+        """Empirical lower quartile for tau (faster cooling / 75th percentile k)."""
         weighted = self._clean_weighted_samples()
         if len(weighted) < 3:
             return None
@@ -324,13 +349,23 @@ class ThermalModel:
         return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / k75))
 
     @property
-    def tau_ci_high_hours(self) -> Optional[float]:
-        """Upper confidence bound for tau (slower cooling / 25th percentile k)."""
+    def tau_iqr_high_hours(self) -> Optional[float]:
+        """Empirical upper quartile for tau (slower cooling / 25th percentile k)."""
         weighted = self._clean_weighted_samples()
         if len(weighted) < 3:
             return None
         k25 = max(_K_ROBUST_MIN, min(_K_ROBUST_MAX, _weighted_quantile(weighted, 0.25)))
         return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / k25))
+
+    @property
+    def tau_ci_low_hours(self) -> Optional[float]:
+        """Backwards-compatible alias for empirical lower quartile (`tau_iqr_low_hours`)."""
+        return self.tau_iqr_low_hours
+
+    @property
+    def tau_ci_high_hours(self) -> Optional[float]:
+        """Backwards-compatible alias for empirical upper quartile (`tau_iqr_high_hours`)."""
+        return self.tau_iqr_high_hours
 
     @property
     def tau_uncertainty_pct(self) -> Optional[float]:
@@ -344,21 +379,95 @@ class ThermalModel:
         return round(100.0 * max(0.0, k75 - k25) / max(k50, 1e-4), 1)
 
     @property
+    def tau_at_bound(self) -> bool:
+        """True when learned tau or majority of clean sessions are saturated at [12, 150] h."""
+        tau = self.tau_learned_hours
+        if tau is None:
+            return False
+        if tau <= _TAU_MIN_HOURS * 1.02 or tau >= _TAU_MAX_HOURS * 0.98:
+            return True
+        total_w = 0.0
+        bound_w = 0.0
+        for s in self._clean_sessions:
+            w = max(0.05, s.weight * min(4.0, (s.duration_minutes / 60.0) ** 1.25))
+            total_w += w
+            if s.at_bound:
+                bound_w += w
+        return total_w > 0.0 and (bound_w / total_w) > 0.50
+
+    @property
+    def tau_basis(self) -> str:
+        """Describe whether clean sessions had heat-pump telemetry verification."""
+        if not self._clean_sessions:
+            return "insufficient_data"
+        total = len(self._clean_sessions)
+        verified = sum(1 for s in self._clean_sessions if s.telemetry_verified)
+        return (
+            "verified_passive_cooling"
+            if (verified / total) >= 0.50
+            else "observed_brake_cooling"
+        )
+
+    @property
+    def clean_oos_validated_sessions(self) -> int:
+        return len(self._clean_oos_errors)
+
+    @property
+    def clean_oos_mae_c(self) -> Optional[float]:
+        if not self._clean_oos_errors:
+            return None
+        return round(
+            sum(e[0] for e in self._clean_oos_errors) / len(self._clean_oos_errors), 4
+        )
+
+    @property
+    def clean_oos_prior_mae_c(self) -> Optional[float]:
+        if not self._clean_oos_errors:
+            return None
+        return round(
+            sum(e[1] for e in self._clean_oos_errors) / len(self._clean_oos_errors), 4
+        )
+
+    @property
+    def tau_oos_improved(self) -> bool:
+        """True when causal OOS drop error is bounded and matches or beats static prior."""
+        if len(self._clean_oos_errors) < _OOS_MIN_VALIDATED_SESSIONS:
+            return False
+        mae = self.clean_oos_mae_c
+        p_mae = self.clean_oos_prior_mae_c
+        if mae is None or p_mae is None:
+            return False
+        return mae <= _OOS_MAX_MAE_C and mae <= (p_mae + _OOS_PRIOR_MARGIN_C)
+
+    @property
     def tau_valid(self) -> bool:
-        """True when clean sessions >= 3 and relative uncertainty is bounded."""
+        """True when clean sessions >= 3, IQR bounded, unsaturated, and OOS validated."""
         unc = self.tau_uncertainty_pct
         return (
             len(self._clean_weighted_samples()) >= 3
             and unc is not None
             and unc <= _MAX_UNCERTAINTY_PCT
+            and not self.tau_at_bound
+            and self.tau_oos_improved
         )
 
-    def export_clean_sessions(self) -> list[list[float]]:
+    def export_clean_sessions(self) -> list[list[Any]]:
         """Return compact JSON-serializable summary of clean braking sessions."""
         return [
-            [round(s.k_session, 6), round(s.duration_minutes, 1), round(s.weight, 2)]
+            [
+                round(s.k_session, 6),
+                round(s.duration_minutes, 1),
+                round(s.weight, 2),
+                round(s.drop_c, 3),
+                1 if s.telemetry_verified else 0,
+                1 if s.at_bound else 0,
+            ]
             for s in self._clean_sessions
         ]
+
+    def export_oos_errors(self) -> list[list[float]]:
+        """Return compact JSON-serializable rolling OOS prediction errors."""
+        return [[round(l_err, 4), round(p_err, 4)] for l_err, p_err in self._clean_oos_errors]
 
     def discard_pending_samples(self) -> None:
         """Clear pending sample buffer (e.g. after an external-heat session)."""
@@ -446,7 +555,8 @@ class ThermalModel:
         last_session_duration_minutes: Optional[float] = None,
         last_session_actual_drop: Optional[float] = None,
         last_session_predicted_drop: Optional[float] = None,
-        clean_sessions: Optional[Sequence[Sequence[float]]] = None,
+        clean_sessions: Optional[Sequence[Sequence[Any]]] = None,
+        oos_errors: Optional[Sequence[Sequence[float]]] = None,
         external_heat_rejections: int = 0,
         last_session_status: Optional[str] = None,
     ) -> None:
@@ -486,15 +596,37 @@ class ThermalModel:
                 dur = self._finite_or_none(row[1])
                 wt = self._finite_or_none(row[2])
                 if kv is not None and dur is not None and wt is not None and dur > 0.0:
+                    drop_c = (
+                        self._finite_or_none(row[3])
+                        if len(row) >= 4
+                        else None
+                    )
+                    tel_ver = bool(row[4]) if len(row) >= 5 else False
+                    at_bnd = bool(row[5]) if len(row) >= 6 else False
                     restored.append(
                         CleanThermalSession(
                             k_session=max(_K_MIN, min(_K_MAX, kv)),
                             duration_minutes=dur,
                             weight=min(1.0, wt),
+                            drop_c=(drop_c if drop_c is not None else 0.20),
+                            telemetry_verified=tel_ver,
+                            at_bound=at_bnd,
                         )
                     )
             self._clean_sessions = deque(
                 restored[-_MAX_CLEAN_SESSIONS:], maxlen=_MAX_CLEAN_SESSIONS
+            )
+        if oos_errors:
+            restored_oos: list[tuple[float, float]] = []
+            for pair in oos_errors:
+                if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+                    continue
+                le = self._finite_or_none(pair[0])
+                pe = self._finite_or_none(pair[1])
+                if le is not None and pe is not None:
+                    restored_oos.append((le, pe))
+            self._clean_oos_errors = deque(
+                restored_oos[-_OOS_MAX_ERRORS:], maxlen=_OOS_MAX_ERRORS
             )
 
     @staticmethod
@@ -695,6 +827,21 @@ class ThermalModel:
 
     # ── Session validation ─────────────────────────────────────────────────────
 
+    @staticmethod
+    def _record_hp_telemetry(
+        session: _ValidationSession,
+        sh_power_kw: Optional[float],
+        compressor_on: Optional[bool],
+    ) -> None:
+        if sh_power_kw is not None and math.isfinite(float(sh_power_kw)):
+            session.hp_telemetry_samples += 1
+            if float(sh_power_kw) >= _HP_ACTIVE_KW_THRESHOLD:
+                session.hp_active_samples += 1
+        elif compressor_on is not None:
+            session.hp_telemetry_samples += 1
+            if compressor_on is True:
+                session.hp_active_samples += 1
+
     def start_validation_session(
         self,
         now: datetime,
@@ -761,6 +908,7 @@ class ThermalModel:
             external_heat_observed=bool(external_heat_observed),
             external_afterheat_observed=bool(external_afterheat_observed),
         )
+        self._record_hp_telemetry(self._session, sh_power_kw, compressor_on)
 
     def update_validation_session(
         self,
@@ -802,6 +950,7 @@ class ThermalModel:
             compressor_on=compressor_on,
         )
         session.sample_count += 1
+        self._record_hp_telemetry(session, sh_power_kw, compressor_on)
         if external_heat_observed:
             session.external_heat_observed = True
         if external_afterheat_observed:
@@ -902,6 +1051,15 @@ class ThermalModel:
             or session.peak_warming_slope > _WARMING_SLOPE_C_PER_HOUR
         )
 
+        hp_active_during_brake = (
+            session.hp_telemetry_samples > 0
+            and (session.hp_active_samples / session.hp_telemetry_samples)
+            > _HP_ACTIVE_MAX_FRACTION
+        )
+        if hp_active_during_brake:
+            self._last_session_status = "heatpump_active_during_brake"
+            self.discard_pending_samples()
+            return False
         if session.localized_heat_detected:
             self._external_heat_rejections += 1
             self._last_session_status = "localized_external_heat"
@@ -944,7 +1102,25 @@ class ThermalModel:
         )
         if long_enough_clean and not_quantized_flat and delta_t_net_mean >= _MIN_NET_DELTA_T_C:
             dur_h = duration_minutes / 60.0
-            k_sess = max(_K_MIN, min(_K_MAX, actual_drop / (delta_t_net_mean * dur_h)))
+            k_raw = actual_drop / (delta_t_net_mean * dur_h)
+            tau_raw = (1.0 / k_raw) if k_raw > 1e-9 else (_TAU_MAX_HOURS * 2.0)
+            at_bound = (
+                tau_raw <= _TAU_MIN_HOURS * 1.02
+                or tau_raw >= _TAU_MAX_HOURS * 0.98
+            )
+            pre_tau = self._interim_tau_hours()
+            if pre_tau is not None:
+                pred_learned = max(
+                    0.0, delta_t_net_mean * (1.0 - math.exp(-dur_h / pre_tau))
+                )
+                pred_prior = max(
+                    0.0,
+                    delta_t_net_mean * (1.0 - math.exp(-dur_h / self._prior_tau_hours)),
+                )
+                self._clean_oos_errors.append(
+                    (abs(actual_drop - pred_learned), abs(actual_drop - pred_prior))
+                )
+            k_sess = max(_K_ROBUST_MIN, min(_K_ROBUST_MAX, k_raw))
             if solar_mean is not None:
                 weight = 0.4 if solar_mean >= _SOLAR_DOWNWEIGHT_WM2 else 1.0
             else:
@@ -956,11 +1132,19 @@ class ThermalModel:
                 hour = local_dt.hour
                 is_night = hour >= 20 or hour < 7
                 weight = 1.0 if is_night else 0.5
+            telemetry_verified = (
+                session.hp_telemetry_samples > 0
+                and (session.hp_active_samples / session.hp_telemetry_samples)
+                <= _HP_ACTIVE_MAX_FRACTION
+            )
             self._clean_sessions.append(
                 CleanThermalSession(
                     k_session=k_sess,
                     duration_minutes=duration_minutes,
                     weight=weight,
+                    drop_c=actual_drop,
+                    telemetry_verified=telemetry_verified,
+                    at_bound=at_bound,
                 )
             )
 

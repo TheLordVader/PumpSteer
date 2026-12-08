@@ -24,6 +24,7 @@ HEPS_RECOVERY_WINDOW_MINUTES: float = 120.0
 HEPS_RECOVERY_HORIZON_MINUTES: float = 480.0
 HEPS_REFERENCE_HORIZON_MINUTES: float = 1440.0
 HEPS_MIN_BLOCK_MINUTES: float = 30.0
+HEPS_MIN_START_REMAINING_MINUTES: float = 25.0
 HEPS_PREHEAT_MAX_MINUTES: float = 180.0
 HEPS_PREHEAT_HORIZON_MIN_MINUTES: float = 240.0
 HEPS_PREHEAT_HORIZON_MAX_MINUTES: float = 600.0
@@ -154,6 +155,7 @@ class HEPSDecision:
     reference_price: float
     recovery_window: Optional[RecoveryWindow]
     profitable_minutes: float
+    scheduled_block_minutes: float = 0.0
     preheat_block_price: Optional[float] = None
     preheat_block_minutes: float = 0.0
     preheat_block_start: Optional[datetime] = None
@@ -361,17 +363,21 @@ def _compute_reference_price(
             if has_ext
             else 0.0
         )
-        if not has_ext and iv.solar_wm2 is None:
+        eff_solar = (
+            solar_gain_c_per_100wm2 > 0.0
+            and iv.solar_wm2 is not None
+        )
+        if not has_ext and not eff_solar:
             demand_w = (
-                max(0.5, target_temp - iv.outdoor_temp)
+                max(1.0, target_temp - iv.outdoor_temp)
                 if (use_weather and iv.outdoor_temp is not None)
                 else 1.0
             )
         else:
             eff_out = _effective_outdoor(
                 iv.outdoor_temp if use_weather else None,
-                iv.solar_wm2,
-                fallback_outdoor if (iv.solar_wm2 is not None or ext_g > 0.0) else None,
+                iv.solar_wm2 if eff_solar else None,
+                fallback_outdoor if (eff_solar or ext_g > 0.0) else None,
                 solar_gain_c_per_100wm2,
                 external_heat_gain_c=ext_g,
             )
@@ -453,10 +459,13 @@ def _evaluate_preheat(
         ext_g = _decaying_external_gain(
             iv, now, external_heat_gain_c, external_heat_remaining_hours
         )
-        if (iv.solar_wm2 is not None and iv.solar_wm2 > 0.0) or ext_g > 0.0:
+        if (
+            (iv.solar_wm2 is not None and iv.solar_wm2 > 0.0 and solar_gain_factor > 0.0)
+            or ext_g > 0.0
+        ):
             iv_eff_out = _effective_outdoor(
                 iv.outdoor_temp if use_weather else None,
-                iv.solar_wm2,
+                iv.solar_wm2 if solar_gain_factor > 0.0 else None,
                 outdoor_now,
                 solar_gain_factor,
                 external_heat_gain_c=ext_g,
@@ -497,13 +506,17 @@ def _evaluate_preheat(
 
     # Suppress or scale down preheating when forecast solar gain or external heat
     # covers heating demand during the upcoming expensive block.
-    block_sol_vals = [iv.solar_wm2 for iv in block if iv.solar_wm2 is not None and iv.solar_wm2 > 0.0]
+    block_sol_vals = (
+        [iv.solar_wm2 for iv in block if iv.solar_wm2 is not None and iv.solar_wm2 > 0.0]
+        if solar_gain_factor > 0.0
+        else []
+    )
     block_need_ratio = 1.0
     if block_sol_vals or (external_heat_gain_c > 0.0 and external_heat_remaining_hours > 0.0):
         eff_outs = [
             _effective_outdoor(
                 iv.outdoor_temp if use_weather else None,
-                iv.solar_wm2,
+                iv.solar_wm2 if solar_gain_factor > 0.0 else None,
                 outdoor_now,
                 solar_gain_factor,
                 external_heat_gain_c=_decaying_external_gain(
@@ -620,7 +633,7 @@ def plan_heps_step(
         and math.isfinite(tau_hours_override)
         and tau_hours_override > 0.0
     ):
-        tau_preheat = max(15.0, min(100.0, float(tau_hours_override)))
+        tau_preheat = max(12.0, min(150.0, float(tau_hours_override)))
         tau_brake = max(35.0, tau_preheat)
     else:
         tau_preheat = tau_prior
@@ -633,6 +646,8 @@ def plan_heps_step(
     future_after_now = clipped[1:]
     recovery = _find_recovery_window(future_after_now, now, tau_brake)
 
+    prof_min_if_normal = 0.0
+    sched_min_if_normal = 0.0
     if c0 <= 0.0:
         reason_if_normal = "non_positive_price"
     elif recovery is None:
@@ -645,13 +660,21 @@ def plan_heps_step(
             unclipped_from_now = [
                 iv for iv in intervals if iv.end > now and iv.start < horizon_end
             ]
-            prof_min = _profitable_brake_minutes(unclipped_from_now, rec_cost)
+            remaining_prof_min = _profitable_brake_minutes(clipped, rec_cost)
+            scheduled_prof_min = _profitable_brake_minutes(
+                unclipped_from_now, rec_cost
+            )
             gain_ratio = brake_save / scale
-            if (
-                currently_braking
-                or prof_min >= HEPS_MIN_BLOCK_MINUTES
+            can_start = (
+                remaining_prof_min >= HEPS_MIN_BLOCK_MINUTES
+                or (
+                    scheduled_prof_min >= HEPS_MIN_BLOCK_MINUTES
+                    and remaining_prof_min >= HEPS_MIN_START_REMAINING_MINUTES
+                )
                 or gain_ratio >= HEPS_SPIKE_OVERRIDE_RATIO
-            ):
+            )
+            can_continue = currently_braking and remaining_prof_min > 0.0
+            if can_start or can_continue:
                 strength = min(1.0, (gain_ratio / HEPS_BRAKE_SPAN) * agg_gain)
                 reason = "recovery_hold" if c0 <= c_ref_future else "economic_brake"
                 return HEPSDecision(
@@ -660,9 +683,12 @@ def plan_heps_step(
                     reason=reason,
                     reference_price=c_ref_future,
                     recovery_window=recovery,
-                    profitable_minutes=prof_min,
+                    profitable_minutes=round(remaining_prof_min, 2),
+                    scheduled_block_minutes=round(scheduled_prof_min, 2),
                 )
             reason_if_normal = "short_spike"
+            prof_min_if_normal = round(remaining_prof_min, 2)
+            sched_min_if_normal = round(scheduled_prof_min, 2)
         else:
             reason_if_normal = "below_margin"
 
@@ -719,7 +745,8 @@ def plan_heps_step(
         reason=reason_if_normal,
         reference_price=c_ref_future,
         recovery_window=recovery,
-        profitable_minutes=0.0,
+        profitable_minutes=prof_min_if_normal,
+        scheduled_block_minutes=sched_min_if_normal,
     )
 
 

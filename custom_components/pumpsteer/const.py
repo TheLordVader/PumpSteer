@@ -9,6 +9,8 @@ STRATEGY_HEPS = "heps"
 STRATEGY_BASE = "base"
 DEFAULT_CONTROL_STRATEGY = STRATEGY_BASE
 HEPS_THERMAL_COUPLING_OPTION = "heps_thermal_coupling_enabled"
+HEPS_SOLAR_PLANNING_OPTION = "heps_solar_planning_enabled"
+HEPS_EXTERNAL_HEAT_CONTROL_OPTION = "heps_external_heat_control_enabled"
 
 # Dashboard panel and savings estimate (optional, observational only).
 SHOW_PANEL_OPTION = "show_panel"

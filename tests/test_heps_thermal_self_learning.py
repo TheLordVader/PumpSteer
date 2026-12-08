@@ -214,12 +214,25 @@ def test_active_heps_thermal_coupling_and_fallback(request, monkeypatch):
     )
     assert sensor._thermal_model.confidence >= 0.5
 
+    # Default upgrade parity: with heps_thermal_coupling_enabled absent (False), HEPS keeps prior
+    clock[0] += timedelta(minutes=5)
+    for name in ("sensor.indoor", "sensor.outdoor"):
+        states[name].last_reported = clock[0]
+        states[name].last_changed = clock[0]
+    asyncio.run(sensor.async_update())
+    assert sensor._attributes["heps_thermal_active"] is False
+    assert sensor._attributes["heps_thermal_stage"] == "learning"
+    assert sensor._attributes["heps_tau_active_hours"] == pytest.approx(20.0)
+
+    # Explicit opt-in couples learned 80h time constant cleanly
+    sensor._config_entry.options["heps_thermal_coupling_enabled"] = True
     clock[0] += timedelta(minutes=5)
     for name in ("sensor.indoor", "sensor.outdoor"):
         states[name].last_reported = clock[0]
         states[name].last_changed = clock[0]
     asyncio.run(sensor.async_update())
     assert sensor._attributes["heps_thermal_active"] is True
+    assert sensor._attributes["heps_thermal_stage"] == "influencing"
     assert sensor._attributes["heps_tau_prior_hours"] == pytest.approx(20.0)
     assert sensor._attributes["heps_tau_active_hours"] > 50.0
     assert sensor._attributes["thermal_clean_sessions"] >= 4
@@ -279,47 +292,68 @@ def test_restore_backwards_compatibility_and_clean_session_persistence():
     assert restored.k_robust == pytest.approx(model.k_robust)
 
 
-def test_residual_hp_elimination_and_uncertainty_ci():
-    # Cold outdoor (-8 C), target 18 C, partial brake fake_temp=+1 C (residual heat = 17 C).
-    # Gross dT = 26 C, net passive cooling dT = 26 - 17 = 9 C.
-    # True house tau = 40h (k_true = 0.025) cools 9 * 0.025 * 2h = 0.45 C over 2h.
-    model = ThermalModel()
+def test_thermal_model_active_hp_rejection_bounds_quartiles_and_oos_validation():
     t0 = datetime(2026, 12, 3, 22, 0, tzinfo=timezone.utc)
-    for day in range(4):
+
+    # 1. Active HP (>25% samples with sh_power_kw >= 0.25) is rejected;
+    # low power (<0.25 kW) overrides a stuck compressor_on=True sensor and labels verified_passive_cooling.
+    model = ThermalModel()
+    model.set_prior_tau_hours(20.0)
+    model.start_validation_session(t0, 20.0, 0.0, sh_power_kw=0.90, compressor_on=True)
+    for m in range(1, 61):
+        model.update_validation_session(
+            t0 + timedelta(minutes=m), 20.0 - 0.1 * (m / 60.0), 0.0, sh_power_kw=0.90, compressor_on=True
+        )
+    assert model.end_validation_session(t0 + timedelta(minutes=60), 19.9) is False
+    assert model.last_session_status == "heatpump_active_during_brake"
+    assert model.clean_session_count == 0
+
+    # Feed 4 genuine passive cooling sessions (tau=60h, k=1/60=0.01667, stuck compressor=True but power=0.08kW)
+    for day in range(1, 5):
         s_t = t0 + timedelta(days=day)
         model.reset_temp_history(s_t, 18.0)
         model.start_validation_session(
-            s_t, 18.0, -8.0, target_temp=18.0, fake_temp=1.0, solar_wm2=0.0
+            s_t, 18.0, 0.0, target_temp=18.0, fake_temp=5.0, solar_wm2=0.0, sh_power_kw=0.08, compressor_on=True
         )
         for m in range(1, 121):
-            ind = 18.0 - 0.45 * (m / 120.0)
+            ind = 18.0 - (18.0 / 60.0) * (m / 60.0)
             t_cur = s_t + timedelta(minutes=m)
             model.record_temp(t_cur, ind)
-            assert model.update_validation_session(
-                t_cur, ind, -8.0, target_temp=18.0, fake_temp=1.0, solar_wm2=0.0
+            model.update_validation_session(
+                t_cur, ind, 0.0, target_temp=18.0, fake_temp=5.0, solar_wm2=0.0, sh_power_kw=0.08, compressor_on=True
             )
-            model.collect_braking_sample(
-                ind, -8.0, target_temp=18.0, fake_temp=1.0
-            )
-        assert model.end_validation_session(s_t + timedelta(minutes=120), 17.55) is True
+        assert model.end_validation_session(s_t + timedelta(minutes=120), 18.0 - 2.0 * (18.0 / 60.0)) is True
 
-    assert model.k_robust == pytest.approx(0.025, abs=0.003)
-    assert model.tau_learned_hours == pytest.approx(40.0, abs=4.0)
-    assert model.tau_ci_low_hours <= model.tau_learned_hours <= model.tau_ci_high_hours
-    assert model.tau_uncertainty_pct is not None and model.tau_uncertainty_pct < 25.0
+    # Must use gross dT (NOT fake_temp=5.0 proxy!), label verified_passive_cooling, pass OOS vs prior=20h
+    assert model.tau_learned_hours == pytest.approx(60.0, abs=4.0)
+    assert model.tau_basis == "verified_passive_cooling"
+    assert model.tau_iqr_low_hours <= model.tau_learned_hours <= model.tau_iqr_high_hours
+    assert model.tau_at_bound is False
+    assert model.clean_oos_validated_sessions == 3
+    assert model.clean_oos_mae_c < model.clean_oos_prior_mae_c
     assert model.tau_valid is True
 
-    # Wildly inconsistent sessions -> tau_valid becomes False
-    noisy = ThermalModel()
-    for day, k_val in enumerate((0.005, 0.015, 0.080)):
+    # Without HP telemetry, basis must honestly report observed_brake_cooling
+    no_tel = ThermalModel()
+    for day in range(3):
         s_t = t0 + timedelta(days=day)
-        noisy.reset_temp_history(s_t, 18.0)
-        noisy.start_validation_session(s_t, 18.0, 0.0, solar_wm2=0.0)
-        for m in range(1, 61):
-            ind = 18.0 - k_val * 18.0 * (m / 60.0)
-            noisy.update_validation_session(s_t + timedelta(minutes=m), ind, 0.0, solar_wm2=0.0)
-        noisy.end_validation_session(s_t + timedelta(minutes=60), 18.0 - k_val * 18.0)
-    assert noisy.tau_uncertainty_pct > 80.0
+        _run_brake_session(no_tel, s_t, 90, lambda m: 18.0 - (18.0 / 50.0) * (m / 60.0), outdoor=0.0)
+    assert no_tel.tau_basis == "observed_brake_cooling"
+
+    # Boundary-saturated sessions (tau >= 150h) set tau_at_bound=True and keep tau_valid=False
+    bound_model = ThermalModel()
+    for day in range(4):
+        s_t = t0 + timedelta(days=day)
+        _run_brake_session(bound_model, s_t, 120, lambda m: 18.0 - 0.15 * (m / 120.0), outdoor=-2.0)
+    assert bound_model.tau_at_bound is True
+    assert bound_model.tau_valid is False
+
+    # Wildly inconsistent sessions fail both IQR and OOS -> tau_valid becomes False
+    noisy = ThermalModel()
+    for day, k_val in enumerate((0.010, 0.075, 0.010, 0.075)):
+        s_t = t0 + timedelta(days=day)
+        _run_brake_session(noisy, s_t, 60, lambda m, kv=k_val: 18.0 - kv * 18.0 * (m / 60.0), outdoor=0.0)
+    assert noisy.tau_uncertainty_pct > 45.0
     assert noisy.tau_valid is False
 
 

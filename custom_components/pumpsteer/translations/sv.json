@@ -214,16 +214,20 @@
         "description": "Grundstyrning (Base) är standard. Du kan alltid återgå till Base utan att förlora inställningar, värmekällor eller inlärda data.",
         "data": {
           "control_strategy": "Styrstrategi",
-          "heps_thermal_coupling_enabled": "Använd inlärd värmetröghet aktivt i HEPS",
+          "heps_thermal_coupling_enabled": "Tillval: Använd inlärd värmetröghet i HEPS-styrning",
+          "heps_solar_planning_enabled": "Tillval: Använd solprognos och solvärme i HEPS-planering",
+          "heps_external_heat_control_enabled": "Tillval: Låt kompletterande värme pausa förvärmning & anpassa PI",
           "solar_radiation_entity": "Solinstrålningsgivare (valfri)",
           "heatpump_power_entity": "Huvudvärmepumpens el-effekt (valfri)",
           "adaptive_control_enabled": "Adaptiv prisstyrning (endast Base)"
         },
         "data_description": {
-          "control_strategy": "Base använder beprövade percentiltrösklar. HEPS optimerar horisontkostnad, sol/extern värme och inlärd tröghet.",
-          "heps_thermal_coupling_enabled": "När detta är av fortsätter Thermal Intelligence att logga passivt medan HEPS använder inställd tröghet.",
+          "control_strategy": "Base använder beprövade percentiltrösklar. HEPS optimerar horisontkostnad; med tillvalen av bevaras HEPS 3.1.0-beta.2.",
+          "heps_thermal_coupling_enabled": "När detta är av observerar Thermal Intelligence passivt medan HEPS använder inställd tröghet.",
+          "heps_solar_planning_enabled": "När detta är av observeras solinstrålning bara för störningsavvisning utan att ändra HEPS-planeringen.",
+          "heps_external_heat_control_enabled": "När detta är av observeras kompletterande värmekällor passivt utan att pausa förvärmning eller ändra PI.",
           "solar_radiation_entity": "Valfri givare för global solinstrålning (W/m²) som förfinar solspärr och solplanering.",
-          "heatpump_power_entity": "Valfri effektgivare för huvudvärmepumpen för säkrare restvärmekompensation.",
+          "heatpump_power_entity": "Valfri effektgivare för huvudvärmepumpen för att sortera bort aktiva värmepumpspass.",
           "adaptive_control_enabled": "Gäller endast när styrstrategin Base används."
         }
       },

@@ -301,3 +301,93 @@ def test_heps_counterfactual_savings_and_transparent_method_transition(monkeypat
     assert attrs["total_since_method_change"] > 0.0
     assert attrs["estimate_only"] is True
     assert attrs["verified_economic_benefit"] is False
+    assert attrs["metric_role"] == "estimated_price_shift_only"
+    assert attrs["not_for_verified_cost_comparison"] is True
+    assert attrs["double_count_guard"] == "preheat_energy_ledger"
+
+
+def test_heps_savings_energy_ledger_prevents_preheat_brake_double_counting(monkeypatch):
+    import asyncio
+    import math
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from custom_components.pumpsteer.savings_sensor import PumpSteerSavingsSensor
+
+    est = SavingsEstimator()
+    t0 = datetime(2026, 12, 8, 2, 0, tzinfo=UTC)
+    est.update(
+        SavingsSample(
+            now=t0,
+            offset_c=-4.0,
+            price=0.50,
+            reference_price=3.00,
+            kwh_per_c_hour=0.1,
+            shift_efficiency=0.80,
+            method="heps_shifted_kwh_x_counterfactual",
+        )
+    )
+    pre_val = est.update(
+        SavingsSample(
+            now=t0 + timedelta(minutes=5),
+            offset_c=-4.0,
+            price=0.50,
+            reference_price=3.00,
+            kwh_per_c_hour=0.1,
+            shift_efficiency=0.80,
+            method="heps_shifted_kwh_x_counterfactual",
+        )
+    )
+    assert pre_val > 0.0
+    credited_preheat_kwh = est.preheat_credit_kwh
+    assert credited_preheat_kwh == pytest.approx(est.added_kwh)
+
+    total_before_brake = est.total
+    brake_val = est.update(
+        SavingsSample(
+            now=t0 + timedelta(minutes=10),
+            offset_c=4.0,
+            price=3.00,
+            reference_price=0.50,
+            kwh_per_c_hour=0.1,
+            shift_efficiency=0.88,
+            method="heps_shifted_kwh_x_counterfactual",
+        )
+    )
+    expected_decayed_credit = credited_preheat_kwh * math.exp(-(5.0 / 60.0) / 12.0)
+    expected_unpaired = credited_preheat_kwh - expected_decayed_credit
+    assert est.paired_kwh == pytest.approx(expected_decayed_credit, rel=1e-6)
+    assert brake_val == pytest.approx(expected_unpaired * (3.00 - 0.50 / 0.88), rel=1e-6)
+    assert brake_val < 0.002
+    assert est.total == pytest.approx(total_before_brake + brake_val)
+
+    surplus_val = est.update(
+        SavingsSample(
+            now=t0 + timedelta(minutes=15),
+            offset_c=4.0,
+            price=3.00,
+            reference_price=0.50,
+            kwh_per_c_hour=0.1,
+            shift_efficiency=0.88,
+            method="heps_shifted_kwh_x_counterfactual",
+        )
+    )
+    assert surplus_val > 0.0
+
+    hass = SimpleNamespace(config=SimpleNamespace(currency="SEK"))
+    sensor = PumpSteerSavingsSensor(hass, "entry_2", {})
+    sensor.async_write_ha_state = lambda: None
+    restored_state = SimpleNamespace(
+        state="5.0",
+        attributes={
+            "reduced_kwh": 2.0,
+            "added_kwh": 1.0,
+            "paired_preheat_brake_kwh": 0.9,
+            "pending_preheat_credit_kwh": 0.1,
+            "method": "heps_shifted_kwh_x_counterfactual",
+        },
+    )
+    monkeypatch.setattr(sensor, "async_get_last_state", AsyncMock(return_value=restored_state))
+    asyncio.run(sensor.async_added_to_hass())
+    attrs = sensor.extra_state_attributes
+    assert attrs["paired_preheat_brake_kwh"] == pytest.approx(0.9)
+    assert attrs["pending_preheat_credit_kwh"] == pytest.approx(0.1)

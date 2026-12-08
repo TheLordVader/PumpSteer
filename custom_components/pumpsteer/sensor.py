@@ -42,6 +42,8 @@ from .const import (
     DEFAULT_CONTROL_STRATEGY,
     EXTERNAL_HEAT_KEYS,
     HEATPUMP_POWER_ENTITY,
+    HEPS_EXTERNAL_HEAT_CONTROL_OPTION,
+    HEPS_SOLAR_PLANNING_OPTION,
     HEPS_THERMAL_COUPLING_OPTION,
     NAME_OPTIONS,
     NOTIFICATION_COOLDOWN_OPTION,
@@ -163,7 +165,11 @@ _RESTORE_BRAKE_LAST_EXPENSIVE_T = "brake_last_expensive_t"
 _RESTORE_WAS_BRAKING = "was_braking_last_cycle"
 _RESTORE_LAST_CONTROL_T = "last_control_t"
 _RESTORE_ONLY_THERMAL_KEYS = frozenset(
-    {"external_heat_profiles_json", "thermal_clean_sessions_json"}
+    {
+        "external_heat_profiles_json",
+        "thermal_clean_sessions_json",
+        "thermal_oos_errors_json",
+    }
 )
 
 
@@ -240,6 +246,8 @@ class PumpSteerSensor(RestoreEntity):
         self._heps_plan_cache_val: Optional[
             List[Tuple[datetime, Dict[str, Any]]]
         ] = None
+        self._heps_plan_computed_at: Optional[datetime] = None
+        self._heps_plan_cached: bool = False
         # Thermal Learning is observational and cannot change control output.
         self._thermal_learning_active: bool = False
         self._thermal_learning_reason: str = "not_evaluated"
@@ -253,6 +261,7 @@ class PumpSteerSensor(RestoreEntity):
         self._brake_last_t: Optional[datetime] = None
         self._brake_last_expensive_t: Optional[datetime] = None
         self._heps_applied: float = 0.0
+        self._heps_actively_braking: bool = False
         self._heps_last_t: Optional[datetime] = None
         self._heps_intervals: List[PriceInterval] = []
         self._heps_preheat_block_start: Optional[datetime] = None
@@ -398,6 +407,7 @@ class PumpSteerSensor(RestoreEntity):
             "thermal_validation_basis": VALIDATION_BASIS,
             "thermal_prediction_mae_c": model.prediction_mae,
             "thermal_clean_sessions_json": json.dumps(model.export_clean_sessions()),
+            "thermal_oos_errors_json": json.dumps(model.export_oos_errors()),
             "thermal_external_heat_rejections": model.external_heat_rejections,
             "thermal_last_session_status": model.last_session_status,
             "external_heat_profiles_json": json.dumps(
@@ -597,9 +607,20 @@ class PumpSteerSensor(RestoreEntity):
         except Exception:
             clean_sessions = None
 
+        try:
+            raw_oos = thermal_data.get("thermal_oos_errors_json")
+            oos_errors = (
+                json.loads(raw_oos)
+                if isinstance(raw_oos, str) and raw_oos
+                else None
+            )
+        except Exception:
+            oos_errors = None
+
         has_k = saved_k is not None and self._attributes.get("thermal_k_valid") is True
         has_diag = bool(
             clean_sessions
+            or oos_errors
             or self._attributes.get("thermal_external_heat_rejections")
             or self._attributes.get("thermal_last_session_status")
         )
@@ -631,6 +652,7 @@ class PumpSteerSensor(RestoreEntity):
                         "thermal_last_session_predicted_drop_c"
                     ),
                     clean_sessions=clean_sessions,
+                    oos_errors=oos_errors,
                     external_heat_rejections=self._attributes.get(
                         "thermal_external_heat_rejections", 0
                     ),
@@ -897,6 +919,7 @@ class PumpSteerSensor(RestoreEntity):
 
     def _clear_heps_state(self, *, clear_budget: bool = False) -> None:
         self._heps_applied = 0.0
+        self._heps_actively_braking = False
         self._heps_last_t = None
         self._heps_preheat_budget_last_t = None
         self._heps_savings_reference_price = None
@@ -917,6 +940,8 @@ class PumpSteerSensor(RestoreEntity):
         self._clear_heps_state(clear_budget=True)
         self._heps_plan_cache_key = None
         self._heps_plan_cache_val = None
+        self._heps_plan_computed_at = None
+        self._heps_plan_cached = False
         self._brake_ramp = 0.0
         self._preheat_ramp = 0.0
         self._preheat_last_t = None
@@ -1324,7 +1349,22 @@ class PumpSteerSensor(RestoreEntity):
                 if self._thermal_model.tau_ci_high_hours is not None
                 else None
             ),
+            "thermal_tau_iqr_low_hours": (
+                round(self._thermal_model.tau_iqr_low_hours, 2)
+                if self._thermal_model.tau_iqr_low_hours is not None
+                else None
+            ),
+            "thermal_tau_iqr_high_hours": (
+                round(self._thermal_model.tau_iqr_high_hours, 2)
+                if self._thermal_model.tau_iqr_high_hours is not None
+                else None
+            ),
             "thermal_tau_uncertainty_pct": self._thermal_model.tau_uncertainty_pct,
+            "thermal_tau_basis": self._thermal_model.tau_basis,
+            "thermal_tau_at_bound": self._thermal_model.tau_at_bound,
+            "thermal_oos_validated_sessions": self._thermal_model.clean_oos_validated_sessions,
+            "thermal_oos_mae_c": self._thermal_model.clean_oos_mae_c,
+            "thermal_oos_prior_mae_c": self._thermal_model.clean_oos_prior_mae_c,
             "thermal_tau_valid": self._thermal_model.tau_valid,
             "thermal_clean_sessions": self._thermal_model.clean_session_count,
             "thermal_external_heat_rejections": self._thermal_model.external_heat_rejections,
@@ -1706,6 +1746,7 @@ class PumpSteerSensor(RestoreEntity):
         cfg: Dict[str, Any],
         freeze_integral: bool = False,
         neg_integral_clamp: Optional[float] = None,
+        neg_unwind_gain: float = 1.0,
     ) -> float:
         """Compute heating demand from the PI controller."""
         kp = float(cfg.get("pid_kp", PID_KP))
@@ -1731,7 +1772,7 @@ class PumpSteerSensor(RestoreEntity):
             max_fake_temp=MAX_FAKE_TEMP,
             brake_behavior="freeze",
             decay_per_minute_on_brake=0.98,
-            neg_unwind_gain=(2.5 if self._control_strategy == STRATEGY_HEPS else 1.0),
+            neg_unwind_gain=neg_unwind_gain,
             neg_integral_clamp=neg_integral_clamp,
         )
 
@@ -2202,6 +2243,9 @@ class PumpSteerSensor(RestoreEntity):
         house_inertia = self._house_inertia(cfg)
 
         self._thermal_model.record_temp(now, indoor)
+        self._thermal_model.set_prior_tau_hours(
+            max(12.0, min(150.0, 20.0 * float(house_inertia)))
+        )
 
         if indoor is None or outdoor is None:
             missing = []
@@ -2234,13 +2278,14 @@ class PumpSteerSensor(RestoreEntity):
             cfg,
             now,
         )
-        self._price_plan = (
-            self._build_price_plan(
+        if strategy == STRATEGY_BASE:
+            self._price_plan = self._build_price_plan(
                 prices, categories, interval_minutes, current_slot, now
             )
-            if strategy == STRATEGY_BASE
-            else []
-        )
+            self._heps_plan_computed_at = now
+            self._heps_plan_cached = False
+        else:
+            self._price_plan = []
 
         expected = {"indoor_temp_entity": indoor, "real_outdoor_entity": outdoor}
         if not self._temperature_inputs_match(cfg, expected):
@@ -2299,7 +2344,13 @@ class PumpSteerSensor(RestoreEntity):
             except Exception as _err:
                 _LOGGER.debug("ThermalOutlook computation failed: %s", _err)
 
-        if strategy == STRATEGY_HEPS and _outlook_points and self._heps_intervals:
+        solar_planning_enabled = bool(cfg.get(HEPS_SOLAR_PLANNING_OPTION, False))
+        if (
+            strategy == STRATEGY_HEPS
+            and solar_planning_enabled
+            and _outlook_points
+            and self._heps_intervals
+        ):
             ha_cfg = getattr(self.hass, "config", None) if self.hass else None
             lat = safe_float(getattr(ha_cfg, "latitude", None))
             lon = safe_float(getattr(ha_cfg, "longitude", None))
@@ -2371,6 +2422,8 @@ class PumpSteerSensor(RestoreEntity):
                 self._price_plan = self._build_price_plan(
                     prices, categories, interval_minutes, current_slot, now
                 )
+                self._heps_plan_computed_at = now
+                self._heps_plan_cached = False
             self._update_thermal_learning(
                 active=False,
                 reason="summer_mode",
@@ -2995,7 +3048,11 @@ class PumpSteerSensor(RestoreEntity):
 
         tau_prior = max(15.0, min(100.0, 20.0 * float(house_inertia)))
         model = self._thermal_model
-        coupling_enabled = cfg.get(HEPS_THERMAL_COUPLING_OPTION, True) is not False
+        coupling_enabled = bool(cfg.get(HEPS_THERMAL_COUPLING_OPTION, False))
+        solar_planning_enabled = bool(cfg.get(HEPS_SOLAR_PLANNING_OPTION, False))
+        ext_heat_control_enabled = bool(
+            cfg.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION, False)
+        )
         tau_learned = model.tau_learned_hours
         heps_thermal_active = bool(
             coupling_enabled and model.tau_valid and tau_learned is not None
@@ -3013,11 +3070,17 @@ class PumpSteerSensor(RestoreEntity):
         else:
             tau_active = tau_prior
 
-        solar_gain_coeff = safe_float(
-            cfg.get("heps_solar_gain_c_per_100wm2", HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2)
-        )
-        if solar_gain_coeff is None:
-            solar_gain_coeff = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2
+        if solar_planning_enabled:
+            solar_gain_coeff = safe_float(
+                cfg.get(
+                    "heps_solar_gain_c_per_100wm2",
+                    HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2,
+                )
+            )
+            if solar_gain_coeff is None:
+                solar_gain_coeff = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2
+        else:
+            solar_gain_coeff = 0.0
 
         ext_sources = self._get_external_heat_sources(cfg)
         has_ext_sources = bool(ext_sources)
@@ -3027,6 +3090,12 @@ class PumpSteerSensor(RestoreEntity):
             else NEUTRAL_EXTERNAL_HEAT_STATE
         )
         self._last_external_heat_state = ext_state
+
+        eff_ext_active = ext_state.active if ext_heat_control_enabled else False
+        eff_ext_gain = ext_state.estimated_gain_c if ext_heat_control_enabled else 0.0
+        eff_ext_rem = (
+            ext_state.estimated_remaining_hours if ext_heat_control_enabled else 0.0
+        )
 
         decision = plan_heps_step(
             self._heps_intervals,
@@ -3041,12 +3110,12 @@ class PumpSteerSensor(RestoreEntity):
             weather_available=weather_available,
             preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
             preheat_used=preheat_used,
-            currently_braking=(self._heps_applied > 0.0),
+            currently_braking=self._heps_actively_braking,
             tau_hours_override=(tau_active if heps_thermal_active else None),
             solar_gain_c_per_100wm2=solar_gain_coeff,
-            external_heat_active=ext_state.active,
-            external_heat_gain_c=ext_state.estimated_gain_c,
-            external_heat_remaining_hours=ext_state.estimated_remaining_hours,
+            external_heat_active=eff_ext_active,
+            external_heat_gain_c=eff_ext_gain,
+            external_heat_remaining_hours=eff_ext_rem,
         )
         self._price_reference = decision.reference_price
 
@@ -3072,12 +3141,15 @@ class PumpSteerSensor(RestoreEntity):
             preheat_enabled,
             weather_available,
             preheat_used_bucket,
-            self._heps_applied > 0.0,
+            self._heps_actively_braking,
+            coupling_enabled,
+            solar_planning_enabled,
+            ext_heat_control_enabled,
             round(tau_active, 2) if heps_thermal_active else None,
             round(solar_gain_coeff, 2),
-            ext_state.active,
-            round(ext_state.estimated_gain_c, 1),
-            round(ext_state.estimated_remaining_hours, 1),
+            eff_ext_active,
+            round(eff_ext_gain, 1),
+            round(eff_ext_rem, 1),
         )
         if (
             self._heps_plan_cache_key == plan_cache_key
@@ -3086,6 +3158,7 @@ class PumpSteerSensor(RestoreEntity):
             self._price_plan = [
                 row for end_dt, row in self._heps_plan_cache_val if end_dt > now
             ]
+            self._heps_plan_cached = True
         else:
             built_plan = build_heps_price_plan(
                 self._heps_intervals,
@@ -3101,17 +3174,19 @@ class PumpSteerSensor(RestoreEntity):
                 preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
                 preheat_used=preheat_used,
                 tau_hours_override=(tau_active if heps_thermal_active else None),
-                currently_braking=(self._heps_applied > 0.0),
+                currently_braking=self._heps_actively_braking,
                 solar_gain_c_per_100wm2=solar_gain_coeff,
-                external_heat_active=ext_state.active,
-                external_heat_gain_c=ext_state.estimated_gain_c,
-                external_heat_remaining_hours=ext_state.estimated_remaining_hours,
+                external_heat_active=eff_ext_active,
+                external_heat_gain_c=eff_ext_gain,
+                external_heat_remaining_hours=eff_ext_rem,
             )
             self._price_plan = built_plan
             self._heps_plan_cache_key = plan_cache_key
             self._heps_plan_cache_val = [
                 (datetime.fromisoformat(row["end"]), row) for row in built_plan
             ]
+            self._heps_plan_computed_at = now
+            self._heps_plan_cached = False
 
         band = max(0.1, target - comfort_floor)
         comfort_factor = max(0.0, min(1.0, (indoor - comfort_floor) / band))
@@ -3211,7 +3286,12 @@ class PumpSteerSensor(RestoreEntity):
             now,
             cfg,
             freeze_integral=will_offset,
-            neg_integral_clamp=(-1.5 if ext_state.learning_inhibited else None),
+            neg_integral_clamp=(
+                -1.5
+                if (ext_heat_control_enabled and ext_state.learning_inhibited)
+                else None
+            ),
+            neg_unwind_gain=(2.5 if ext_heat_control_enabled else 1.0),
         )
         pi_fake = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - pi_demand))
         fake_temp, preheat_boost_c = self._apply_heps_overlay(
@@ -3227,6 +3307,12 @@ class PumpSteerSensor(RestoreEntity):
             mode = MODE_PREHEAT
         else:
             mode = MODE_PI
+
+        self._heps_actively_braking = (
+            decision.action == "braking"
+            and mode == MODE_BRAKING
+            and self._heps_applied > 0.0
+        )
 
         if mode == MODE_PREHEAT:
             self._heps_had_preheat = True
@@ -3348,6 +3434,15 @@ class PumpSteerSensor(RestoreEntity):
             self._heps_savings_reference_price = self._price_reference
             self._heps_savings_shift_efficiency = HEPS_ETA_COP
 
+        if heps_thermal_active:
+            heps_thermal_stage = "influencing"
+        elif model.tau_valid:
+            heps_thermal_stage = "learning"
+        elif model.clean_session_count >= 1:
+            heps_thermal_stage = "validating"
+        else:
+            heps_thermal_stage = "observing"
+
         extra: Dict[str, Any] = {
             **self._base_attrs(
                 indoor,
@@ -3381,6 +3476,10 @@ class PumpSteerSensor(RestoreEntity):
             "heps_preheat_active": mode == MODE_PREHEAT,
             "heps_adaptive_active": heps_thermal_active,
             "heps_thermal_active": heps_thermal_active,
+            "heps_thermal_stage": heps_thermal_stage,
+            "heps_thermal_coupling_enabled": coupling_enabled,
+            "heps_solar_planning_enabled": solar_planning_enabled,
+            "heps_external_heat_control_enabled": ext_heat_control_enabled,
             "heps_tau_active_hours": round(tau_active, 2),
             "heps_tau_prior_hours": round(tau_prior, 2),
             "heps_solar_wm2_now": solar_now_wm2,
@@ -3397,6 +3496,7 @@ class PumpSteerSensor(RestoreEntity):
                 {
                     "external_heat_source_name": ext_state.primary_source_name,
                     "external_heat_sensor_health": ext_state.sensor_health,
+                    "external_heat_profile_basis": ext_state.primary_profile_basis,
                 }
                 if has_ext_sources
                 else {}
@@ -3582,6 +3682,9 @@ class PumpSteerSensor(RestoreEntity):
                 climate_state: Optional[str] = None
                 hvac_action: Optional[str] = None
                 active_bin: Optional[bool] = None
+                p_age_val: Optional[float] = None
+                c_age_val: Optional[float] = None
+                s_age_val: Optional[float] = None
                 ages: List[float] = []
                 valid_any = False
 
@@ -3600,6 +3703,7 @@ class PumpSteerSensor(RestoreEntity):
                                 .lower()
                             )
                             power_w = pv * 1000.0 if unit == "kw" else pv
+                            p_age_val = p_age
                             ages.append(p_age)
                             valid_any = True
 
@@ -3611,6 +3715,7 @@ class PumpSteerSensor(RestoreEntity):
                             "hvac_action"
                         )
                         hvac_action = str(ha_act) if ha_act is not None else None
+                        c_age_val = c_age
                         ages.append(c_age)
                         valid_any = True
 
@@ -3623,6 +3728,7 @@ class PumpSteerSensor(RestoreEntity):
                         else:
                             sv = safe_float(s_raw)
                             active_bin = (sv > 0.0) if sv is not None else None
+                        s_age_val = s_age
                         ages.append(s_age)
                         valid_any = True
 
@@ -3633,7 +3739,10 @@ class PumpSteerSensor(RestoreEntity):
                         climate_state=climate_state,
                         hvac_action=hvac_action,
                         active_binary=active_bin,
-                        age_seconds=min(ages) if ages else 0.0,
+                        age_seconds=max(ages) if ages else 0.0,
+                        power_age_seconds=p_age_val,
+                        climate_age_seconds=c_age_val,
+                        status_age_seconds=s_age_val,
                         valid=valid_any,
                         source_kind=src_kind,
                         source_name=src_name,
@@ -3694,12 +3803,13 @@ class PumpSteerSensor(RestoreEntity):
         latitude: Optional[float] = None,
         longitude: Optional[float] = None,
         forecast_points: Optional[List[Any]] = None,
+        include_solar: bool = False,
     ) -> List[PriceInterval]:
         """Build qualified UTC PriceInterval objects for today + tomorrow."""
         intervals: List[PriceInterval] = []
         step = timedelta(minutes=max(1, interval_minutes))
         fp_by_hour: Dict[datetime, Any] = {}
-        if forecast_points:
+        if include_solar and forecast_points:
             for fp in forecast_points:
                 ts = getattr(fp, "timestamp", None)
                 if isinstance(ts, datetime):
@@ -3712,7 +3822,7 @@ class PumpSteerSensor(RestoreEntity):
             out_t = getattr(fp, "outdoor_temp", None) if fp is not None else None
             cloud = getattr(fp, "cloud_coverage", None) if fp is not None else None
             sol = None
-            if latitude is not None and longitude is not None:
+            if include_solar and latitude is not None and longitude is not None:
                 mid = s_utc + (e_utc - s_utc) / 2
                 ghi = estimate_solar_wm2(mid, latitude, longitude, cloud)
                 sol = effective_window_solar_wm2(
@@ -3947,6 +4057,7 @@ class PumpSteerSensor(RestoreEntity):
                 tomorrow_prices or [],
                 now,
                 interval_minutes,
+                include_solar=bool(cfg.get(HEPS_SOLAR_PLANNING_OPTION, False)),
             )
 
         # Cache price thresholds once per calendar day per entity.
@@ -4228,6 +4339,12 @@ class PumpSteerSensor(RestoreEntity):
                 else None
             ),
             "price_plan": self._price_plan,
+            "price_plan_computed_at": (
+                self._heps_plan_computed_at.isoformat()
+                if self._heps_plan_computed_at is not None
+                else None
+            ),
+            "price_plan_cached": self._heps_plan_cached,
         }
 
         cfg = self._cfg()

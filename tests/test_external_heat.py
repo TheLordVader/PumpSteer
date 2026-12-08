@@ -75,7 +75,7 @@ def test_llvp_crankcase_heater_filtered_and_heating_learned():
         assert st_on.learning_inhibited is True
         assert st_on.estimated_gain_c > 1.0
 
-    # Turn off -> short afterheat tail, then clear & learn LLVP profile (~15 min half-life)
+    # Turn off -> air-to-air heat pump (LLVP) emits NO synthetic 15-min afterheat tail
     st_tail = tracker.update(
         t0 + timedelta(minutes=45),
         indoor_temp=19.0,
@@ -91,29 +91,16 @@ def test_llvp_crankcase_heater_filtered_and_heating_learned():
         ],
     )
     assert st_tail.active is False
-    assert st_tail.afterheat is True
-    assert st_tail.afterheat_half_life_hours <= 0.5
+    assert st_tail.afterheat is False
+    assert st_tail.afterheat_half_life_hours == 0.0
+    assert st_tail.estimated_gain_c == 0.0
+    assert st_tail.primary_profile_basis == "partial_learned"
 
-    st_done = tracker.update(
-        t0 + timedelta(minutes=65),
-        indoor_temp=18.9,
-        aux_sources=[
-            AuxApplianceReading(
-                source_id="sensor.aux_hp_power",
-                power_w=0.0,
-                climate_state="off",
-                hvac_action="off",
-                age_seconds=10.0,
-                valid=True,
-            )
-        ],
-    )
-    assert st_done.active is False
-    assert st_done.afterheat is False
     prof = tracker.profiles["sensor.aux_hp_power"]
     assert prof.episodes == 1
+    assert prof.profile_basis == "partial_learned"
     assert prof.typical_peak_kw == pytest.approx(1.315, abs=0.01)
-    assert prof.afterheat_half_life_min == pytest.approx(15.0, abs=1.0)
+    assert prof.afterheat_half_life_min == 0.0
 
 
 def test_frozen_sensor_and_mid_firing_dropout_handled_gracefully():
@@ -345,20 +332,32 @@ def test_quantized_short_session_guard_and_decoupled_tau_coupling(request, monke
     # Seed 3 clean sessions with tau_learned ~ 15h WITHOUT calling legacy fit() (is_valid stays False!)
     for d in range(3):
         ts = datetime(2026, 12, 1 + d, 22, 0, tzinfo=timezone.utc)
-        sensor._thermal_model.start_validation_session(ts, 18.0, 0.0)
+        sensor._thermal_model.start_validation_session(ts, 18.0, 0.0, sh_power_kw=0.11, compressor_on=True)
         for m in range(1, 31):
             val = 18.0 - 0.60 * (m / 30.0)
-            sensor._thermal_model.update_validation_session(ts + timedelta(minutes=m), val, 0.0)
+            sensor._thermal_model.update_validation_session(
+                ts + timedelta(minutes=m), val, 0.0, sh_power_kw=0.11, compressor_on=True
+            )
         sensor._thermal_model.end_validation_session(ts + timedelta(minutes=30), 17.40)
 
     assert sensor._thermal_model.is_valid is False
     assert sensor._thermal_model.tau_valid is True
+    assert sensor._thermal_model.tau_basis == "verified_passive_cooling"
 
-    # First quiet baseline update at kok=21.0, then stove lit (+3.2 C -> 24.2) 20 min later
+    # Without opt-in flags, thermal coupling and external heat control stay strictly passive
     _set_intervals(sensor, [0.40] * 8 + [3.50] * 8 + [1.20] * 16, clock[0])
     asyncio.run(sensor.async_update())
     assert sensor._attributes["external_heat_active"] is False
+    assert sensor._attributes["heps_thermal_active"] is False
+    assert sensor._attributes["heps_thermal_stage"] == "learning"
 
+    # Opt-in both thermal coupling and external-heat control, then ignite stove
+    sensor._config_entry.options.update(
+        {
+            "heps_thermal_coupling_enabled": True,
+            "heps_external_heat_control_enabled": True,
+        }
+    )
     clock[0] += timedelta(minutes=20)
     states["sensor.kok"].state = "24.2"
     states["sensor.kok"].last_changed = clock[0]
@@ -370,6 +369,7 @@ def test_quantized_short_session_guard_and_decoupled_tau_coupling(request, monke
 
     asyncio.run(sensor.async_update())
     assert sensor._attributes["heps_thermal_active"] is True
+    assert sensor._attributes["heps_thermal_stage"] == "influencing"
     assert sensor._attributes["heps_tau_active_hours"] < 80.0
     assert sensor._attributes["external_heat_active"] is True
     assert sensor._attributes["heps_reason"] == "external_heat_active"
@@ -569,10 +569,11 @@ def test_unlimited_sources_afterheat_pi_clamp_solar_recorder_and_cache(
     ]
     assert len(normalize_external_heat_sources({"external_heat_sources": many_sources})) == 20
 
-    # 3. Afterheat maintains learning_inhibited when significant (>0.35 C) and clamps HEPS PI integral
+    # 3. Afterheat maintains learning_inhibited when significant (>0.35 C) and clamps HEPS PI integral (when opted in)
     sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
     sensor._config_entry.options.update(
         {
+            "heps_external_heat_control_enabled": True,
             "external_heat_sources": [
                 {
                     "id": "kamin",
@@ -689,3 +690,88 @@ def test_unlimited_sources_afterheat_pi_clamp_solar_recorder_and_cache(
     states["sensor.indoor"].last_reported = clock[0]
     asyncio.run(sensor.async_update())
     assert calls == 3  # invalidated immediately on target change
+
+
+def test_aux_classification_strict_precedence_and_per_signal_freshness():
+    tracker = ExternalHeatTracker()
+    t0 = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+
+    # 1. climate_state="heat" with missing hvac_action must NOT classify as active heat
+    st_setpoint_only = tracker.update(
+        t0,
+        indoor_temp=20.0,
+        aux_sources=[
+            AuxApplianceReading(
+                source_id="llvp_1",
+                climate_state="heat",
+                hvac_action=None,
+                power_w=0.0,
+                age_seconds=30.0,
+                power_age_seconds=30.0,
+                climate_age_seconds=30.0,
+                valid=True,
+            )
+        ],
+    )
+    assert st_setpoint_only.active is False
+    assert st_setpoint_only.learning_inhibited is False
+    assert st_setpoint_only.primary_profile_basis == "heuristic_default"
+
+    # 2. Explicit fresh hvac_action="idle" overrides stale or anomalous high power (900 W)
+    st_idle_override = tracker.update(
+        t0 + timedelta(minutes=5),
+        indoor_temp=20.0,
+        aux_sources=[
+            AuxApplianceReading(
+                source_id="llvp_1",
+                climate_state="heat",
+                hvac_action="idle",
+                power_w=900.0,
+                age_seconds=18000.0,
+                power_age_seconds=30.0,
+                climate_age_seconds=30.0,
+                valid=True,
+            )
+        ],
+    )
+    assert st_idle_override.active is False
+
+    # 3. Fresh non-active climate status (age=60s) must NOT keep a 5h-old power spike (900W) alive
+    st_stale_power = tracker.update(
+        t0 + timedelta(minutes=10),
+        indoor_temp=20.0,
+        aux_sources=[
+            AuxApplianceReading(
+                source_id="llvp_1",
+                climate_state="heat",
+                hvac_action=None,
+                power_w=900.0,
+                age_seconds=18000.0,
+                power_age_seconds=18000.0,
+                climate_age_seconds=60.0,
+                valid=True,
+            )
+        ],
+    )
+    assert st_stale_power.active is False
+    assert st_stale_power.sensor_health["llvp_1"] == "stale"
+
+    # 4. Quiescent 0W / off remains "ok" even after 24h unchanged
+    st_quiescent = tracker.update(
+        t0 + timedelta(minutes=15),
+        indoor_temp=20.0,
+        aux_sources=[
+            AuxApplianceReading(
+                source_id="llvp_1",
+                climate_state="off",
+                hvac_action="off",
+                power_w=0.0,
+                age_seconds=86400.0,
+                power_age_seconds=86400.0,
+                climate_age_seconds=86400.0,
+                valid=True,
+            )
+        ],
+    )
+    assert st_quiescent.active is False
+    assert st_quiescent.sensor_health["llvp_1"] == "ok"

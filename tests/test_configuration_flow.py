@@ -254,7 +254,9 @@ def test_empty_zone_and_implicit_defaults_remain_absent(flow):
     assert step(flow, "basic_settings", values)["data"] == flow.entry.options
     adv_defaults = {
         "control_strategy": "base",
-        "heps_thermal_coupling_enabled": True,
+        "heps_thermal_coupling_enabled": False,
+        "heps_solar_planning_enabled": False,
+        "heps_external_heat_control_enabled": False,
         "adaptive_control_enabled": False,
     }
     assert (

@@ -21,6 +21,8 @@ from .const import (
     CONTROL_STRATEGY_OPTION,
     DEFAULT_CONTROL_STRATEGY,
     DOMAIN,
+    HEPS_EXTERNAL_HEAT_CONTROL_OPTION,
+    HEPS_SOLAR_PLANNING_OPTION,
     HEPS_THERMAL_COUPLING_OPTION,
     SHOW_ESTIMATED_SAVINGS_OPTION,
     SHOW_PANEL_OPTION,
@@ -131,7 +133,13 @@ def _panel_sources(hass, entry, can_read):
         result["solar_radiation_entity"] = solar_entity
     if control_strategy == STRATEGY_HEPS:
         result["heps_thermal_coupling_enabled"] = (
-            cfg.get(HEPS_THERMAL_COUPLING_OPTION, True) is not False
+            cfg.get(HEPS_THERMAL_COUPLING_OPTION) is True
+        )
+        result["heps_solar_planning_enabled"] = (
+            cfg.get(HEPS_SOLAR_PLANNING_OPTION) is True
+        )
+        result["heps_external_heat_control_enabled"] = (
+            cfg.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION) is True
         )
     return result
 

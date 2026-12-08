@@ -376,7 +376,8 @@ def test_short_spike_t_plus_9s_and_active_brake_hysteresis():
         currently_braking=False,
     )
     assert d_9s.action == "braking"
-    assert d_9s.profitable_minutes >= 30.0
+    assert 29.5 <= d_9s.profitable_minutes < 30.0
+    assert d_9s.scheduled_block_minutes >= 30.0
 
     # At 00:45:09 (second 15-min slot of the 30-min block), currently_braking=True keeps braking
     d_cont = plan_heps_step(
@@ -438,3 +439,50 @@ def test_short_spike_t_plus_9s_and_active_brake_hysteresis():
     # 90s to reach 0.0, then 210s * (1/1800) = -0.116666...
     crossed, _ = slew_rate_step(0.1, -1.0, T0, T0 + timedelta(seconds=300), 30.0, 15.0)
     assert abs(crossed - (-210.0 / 1800.0)) < 1e-9
+
+
+def test_late_entry_14min_into_30min_block_rejected_and_continuation_preserved():
+    prices = [0.75, 0.75, 0.45] + [0.75] * 10 + [0.45] * 8 + [1.2] * 20
+    ivs = _intervals(prices)
+
+    d_14m = plan_heps_step(
+        ivs,
+        T0 + timedelta(minutes=14),
+        target_temp=18.0,
+        outdoor_now=0.0,
+        summer_threshold=15.0,
+        house_inertia=4.0,
+        aggressiveness=3,
+        currently_braking=False,
+    )
+    assert d_14m.action == "normal"
+    assert d_14m.reason == "short_spike"
+    assert d_14m.profitable_minutes == 16.0
+    assert d_14m.scheduled_block_minutes == 30.0
+
+    d_4m59 = plan_heps_step(
+        ivs,
+        T0 + timedelta(minutes=4, seconds=59),
+        target_temp=18.0,
+        outdoor_now=0.0,
+        summer_threshold=15.0,
+        house_inertia=4.0,
+        aggressiveness=3,
+        currently_braking=False,
+    )
+    assert d_4m59.action == "braking"
+    assert 25.0 <= d_4m59.profitable_minutes < 26.0
+    assert d_4m59.scheduled_block_minutes == 30.0
+
+    d_cont = plan_heps_step(
+        ivs,
+        T0 + timedelta(minutes=15, seconds=9),
+        target_temp=18.0,
+        outdoor_now=0.0,
+        summer_threshold=15.0,
+        house_inertia=4.0,
+        aggressiveness=3,
+        currently_braking=True,
+    )
+    assert d_cont.action == "braking"
+    assert d_cont.profitable_minutes == 14.85

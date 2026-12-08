@@ -18,19 +18,18 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ## [3.2.0-beta.1] — Self-learning HEPS, generalized external heat sources, and Base/HEPS separation
 
 - Separate PumpSteer options and UI clearly into proven Basic control (`Base`, default strategy for new entries) and optional Advanced optimization (`HEPS` + `Thermal Intelligence`), preserving all settings and learned history across strategy transitions.
-- Generalize optional observation-only complementary heat sources in `external_heat.py` and `options_flow.py` to support unlimited user-named room sensors, fireplaces/stoves, air-to-air heat pumps, and solar/primary power sensors, including backwards-compatible migration from legacy flat keys and explicit sharing of physical comfort/detection sensors.
-- Improve `ThermalModel` disturbance rejection, decoupled `tau_valid` convergence (including fast `15h` houses and `0.1 °C`-quantized sensors), residual HP heat compensation, and solar-aware physics (`cloud_coverage`-bounded direct beam projection and full forecast interval enrichment).
-- Extend PI negative-integral clamping (`neg_integral_clamp`) into significant external afterheat (`learning_inhibited`) and trim lingering kitchen afterheat tails.
-- Add deterministic 24h `build_heps_price_plan` caching, skip HEPS math in `Base` mode, and keep `external_heat_profiles_json` and `external_heat_sensor_health` out of Home Assistant's Recorder database.
-- Port `3.1.0-beta.2` (`short_spike` hysteresis and preheat ramp-out savings retention) into the `3.2.0-beta.1` line.
+- Preserve exact `3.1.0-beta.2` HEPS/PI behavior on upgrade by gating all new control influences behind explicit opt-in booleans defaulting to `False`: `heps_thermal_coupling_enabled`, `heps_solar_planning_enabled`, and `heps_external_heat_control_enabled`.
+- Generalize optional observation-only complementary heat sources in `external_heat.py` and `options_flow.py` to support unlimited user-named room sensors, fireplaces/stoves, air-to-air heat pumps, and solar/primary power sensors, with per-signal freshness evaluation, strict `hvac_action` classification precedence, explicit `profile_basis` (`heuristic_default` / `partial_learned` / `learned`), and removal of synthetic afterheat tails for air-to-air heat pumps.
+- Overhaul `ThermalModel` diagnostics (`thermal_model.py`): remove the invalid `target_temp - fake_temp` residual-heat proxy, reject braking sessions with active heat pump power (`heatpump_active_during_brake`, overriding stuck compressor states when electrical power is low), distinguish `tau_basis` (`verified_passive_cooling` vs `observed_brake_cooling`), widen bounds to `[12, 150]` h with explicit `tau_at_bound` saturation guard, report empirical quartiles (`tau_iqr_low_hours` / `tau_iqr_high_hours`), and gate `tau_valid` on causal out-of-sample drop prediction validation (`thermal_oos_mae_c` vs prior MAE).
+- Distinguish observation, learning, active control influence, and cached plan timestamps (`price_plan_computed_at`, `price_plan_cached`, `heps_thermal_stage`) in attributes and the sidebar panel (`pumpsteer-panel.js`), and keep large state blobs out of Home Assistant's Recorder database.
+- Port all `3.1.0-beta.2` fixes (`short_spike` remaining-vs-scheduled block duration, `_heps_actively_braking`, and preheat+brake savings energy-ledger pairing).
 
 ---
 
 ## [3.1.0-beta.2] — HEPS short_spike fix and counterfactual savings accounting
 
-- Fix `short_spike` duration evaluation in `price_planner.py` to compute `_profitable_brake_minutes()` on unclipped active intervals and preserve exit hysteresis when `currently_braking=True` (mirrored in `build_heps_price_plan()` and `sensor.py`).
-- Fix HEPS savings accounting in `sensor.py`, `savings.py`, and `savings_sensor.py` to compare shifted energy against HEPS's actual counterfactual (`recovery.effective_price` when braking, `preheat_block_price` with `preheat_shift_efficiency` when preheating including ramp-out).
-- Preserve restored savings totals on upgrade and expose transparent method-transition attributes (`method`, `previous_method`, `method_changed_at`, `total_at_method_change`, `total_since_method_change`) with `estimate_only: true` and `verified_economic_benefit: false`.
+- Fix `short_spike` duration evaluation in `price_planner.py` and `sensor.py` to separate scheduled contiguous block length (`>= 30 min`), future remaining profitable minutes (`>= 25 min` for late-poll start tolerance), and uninterrupted active-brake continuation (`_heps_actively_braking`), reporting actual remaining `profitable_minutes` and `scheduled_block_minutes`.
+- Fix HEPS savings accounting in `sensor.py`, `savings.py`, `savings_sensor.py`, and `frontend/pumpsteer-panel.js` with counterfactual comparison, decaying preheat+brake energy-ledger pairing (`paired_preheat_brake_kwh`), and explicit price-shift indicator labels (`metric_role: "estimated_price_shift_only"`, `not_for_verified_cost_comparison: true`).
 
 ---
 

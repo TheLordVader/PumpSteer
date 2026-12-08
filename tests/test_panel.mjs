@@ -510,3 +510,33 @@ test("Base view stays free of HEPS noise while complementary heat sources render
     assert.ok(learnHtml.includes("Köksspis"));
   }
 });
+
+test("Panel separates cached plan timestamp, thermal stage, opt-in influences, and profile basis", () => {
+  for (const [lang, cachedTxt, stageTxt, influenceTxt, basisTxt] of [
+    ["sv", "tidigare beräknad", "Inlärd modell (passiv, ej inkopplad)", "Aktiv påverkan", "Inlärd från rumsgivare"],
+    ["en", "cached", "Learned model (passive, not active)", "Active influence", "Learned from room sensor"],
+  ]) {
+    const {p} = panel(lang);
+    const attrs = {
+      control_strategy: "heps",
+      heps_reason: "economic_brake",
+      heps_thermal_stage: "learning",
+      heps_thermal_active: false,
+      heps_thermal_coupling_enabled: false,
+      heps_solar_planning_enabled: true,
+      heps_external_heat_control_enabled: false,
+      external_heat_profile_basis: "learned",
+      price_plan_computed_at: "2026-12-08T10:00:00Z",
+      price_plan_cached: true,
+      price_plan: [
+        {start: "2026-12-08T10:15:00Z", price: 2.0, category: "expensive", planned_action: "braking", planned_strength: 0.7},
+      ],
+    };
+    const planHtml = p._plan(attrs);
+    assert.ok(planHtml.includes(cachedTxt));
+    const learnHtml = p._learning(attrs, {control_strategy: "heps"});
+    assert.ok(learnHtml.includes(stageTxt));
+    assert.ok(learnHtml.includes(influenceTxt));
+    assert.ok(learnHtml.includes(basisTxt));
+  }
+});

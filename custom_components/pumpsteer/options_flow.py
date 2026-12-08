@@ -19,6 +19,8 @@ from .const import (
     EXTERNAL_HEAT_KIND_FIREPLACE,
     EXTERNAL_HEAT_KINDS,
     HEATPUMP_POWER_ENTITY,
+    HEPS_EXTERNAL_HEAT_CONTROL_OPTION,
+    HEPS_SOLAR_PLANNING_OPTION,
     HEPS_THERMAL_COUPLING_OPTION,
     NAME_KEYS,
     NAME_OPTIONS,
@@ -474,7 +476,9 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         old = self._current
         defaults = {
             CONTROL_STRATEGY_OPTION: DEFAULT_CONTROL_STRATEGY,
-            HEPS_THERMAL_COUPLING_OPTION: True,
+            HEPS_THERMAL_COUPLING_OPTION: False,
+            HEPS_SOLAR_PLANNING_OPTION: False,
+            HEPS_EXTERNAL_HEAT_CONTROL_OPTION: False,
             "adaptive_control_enabled": False,
         }
         fields = {
@@ -482,6 +486,8 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                 [STRATEGY_BASE, STRATEGY_HEPS], "control_strategy"
             ),
             HEPS_THERMAL_COUPLING_OPTION: BOOLEAN,
+            HEPS_SOLAR_PLANNING_OPTION: BOOLEAN,
+            HEPS_EXTERNAL_HEAT_CONTROL_OPTION: BOOLEAN,
             SOLAR_RADIATION_ENTITY: SENSOR,
             HEATPUMP_POWER_ENTITY: SENSOR,
             "adaptive_control_enabled": BOOLEAN,

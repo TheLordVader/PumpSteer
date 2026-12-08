@@ -35,8 +35,29 @@ const TEXT = {
     hepsLabel: "Ekonomisk styrning (HEPS & Thermal Intelligence)",
     hepsPassiveAdaptive: "Adaptiv reglering är passiv i HEPS (historik bevaras).",
     thermalTau: "Inlärd tidskonstant",
+    thermalStageLabel: "Termisk modell",
+    thermalStages: {
+      observing: "Observerar passivt",
+      validating: "Validerar avsvalningspass",
+      learning: "Inlärd modell (passiv, ej inkopplad)",
+      influencing: "Påverkar HEPS-styrningen aktivt",
+    },
+    hepsInfluenceLabel: "Aktiva modellval",
+    optPassive: "Observation/passiv",
+    optActive: "Aktiv påverkan",
+    optThermal: "Tröghet",
+    optSolar: "Sol",
+    optExtHeat: "Tillsatsvärme",
+    extBasisLabel: "Profilgrund",
+    extBases: {
+      heuristic_default: "Schablon",
+      partial_learned: "Delvis inlärd (drifttid)",
+      learned: "Inlärd från rumsgivare",
+    },
+    planComputed: "Plan beräknad",
+    planCachedTag: "tidigare beräknad",
     thermalCouplingActive: "Inlärd tröghet används aktivt i HEPS.",
-    thermalCouplingPassive: "Thermal Intelligence loggar passivt.",
+    thermalCouplingPassive: "Thermal Intelligence observerar passivt.",
     extHeatTitle: "Kompletterande värmekällor (endast observation)",
     extHeatActive: "Aktiv extern värmekälla",
     extHeatAfterheat: "Eftervärme observeras",
@@ -81,7 +102,7 @@ const TEXT = {
     noPlan: "Ingen prisplan ännu – väntar på nästa uppdatering.",
     why: "Varför?",
     savings: "Uppskattad besparing (beta)",
-    savingsSub: "Uppskattning av värdet av att flytta värme från dyra till billiga timmar, jämfört med dagens snittpris. Påverkar inte styrningen.",
+    savingsSub: "Uppskattad prisförskjutningsindikator (flyttad styrsignal mot kontrafaktiskt pris eller snitt). Visar inte verifierad energi- eller kostnadsjämförelse och påverkar inte styrningen.",
     savedIn: "Sparat",
     perDay: "Snitt per dag",
     total: "Totalt sedan start",
@@ -92,7 +113,7 @@ const TEXT = {
     rangeName: { 7: "senaste 7 dagarna", 30: "senaste 30 dagarna", 365: "senaste året" },
     noStats: "Ingen statistik ännu. Home Assistant sammanställer den en gång i timmen.",
     collecting: "Samlar data – staplarna fylls på dag för dag. Besparing uppstår bara när PumpSteer bromsar eller förvärmer.",
-    estimateNote: "Verkningsgradsjusterad styrsignaluppskattning, inte verifierad nettobesparing. Justera kWh per °C och timme under integrationens alternativ.",
+    estimateNote: "Indikator för uppskattad prisförskjutning baserad på styrsignal och schablon, inte verifierad energi- eller nettobesparing. Justera kWh per °C och timme under integrationens alternativ.",
     settings: "Inställningar",
     aggressiveness: "Sparnivå",
     aggrNames: ["Av – bara komfort", "Mycket försiktig", "Försiktig", "Balanserad", "Sparsam", "Max besparing"],
@@ -186,8 +207,29 @@ const TEXT = {
     hepsLabel: "Economic control (HEPS & Thermal Intelligence)",
     hepsPassiveAdaptive: "Adaptive control is passive in HEPS (history preserved).",
     thermalTau: "Learned time constant",
+    thermalStageLabel: "Thermal model stage",
+    thermalStages: {
+      observing: "Observing passively",
+      validating: "Validating cooling sessions",
+      learning: "Learned model (passive, not active)",
+      influencing: "Actively influencing HEPS control",
+    },
+    hepsInfluenceLabel: "Active model influences",
+    optPassive: "Observation/passive",
+    optActive: "Active influence",
+    optThermal: "Inertia",
+    optSolar: "Solar",
+    optExtHeat: "Complementary heat",
+    extBasisLabel: "Profile basis",
+    extBases: {
+      heuristic_default: "Heuristic default",
+      partial_learned: "Partially learned (runtime)",
+      learned: "Learned from room sensor",
+    },
+    planComputed: "Plan computed",
+    planCachedTag: "cached",
     thermalCouplingActive: "Learned thermal inertia is active in HEPS.",
-    thermalCouplingPassive: "Thermal Intelligence is logging passively.",
+    thermalCouplingPassive: "Thermal Intelligence is observing passively.",
     extHeatTitle: "Complementary heat sources (observation only)",
     extHeatActive: "Active external heat source",
     extHeatAfterheat: "External afterheat observed",
@@ -232,7 +274,7 @@ const TEXT = {
     noPlan: "No price plan yet – waiting for the next update.",
     why: "Why?",
     savings: "Estimated savings (beta)",
-    savingsSub: "Estimate of the value of moving heat from expensive to cheap hours, versus today's mean price. Does not affect control.",
+    savingsSub: "Estimated price-shift indicator (shifted control signal vs counterfactual or mean price). Not a verified energy or cost comparison; does not affect control.",
     savedIn: "Saved",
     perDay: "Average per day",
     total: "Total since start",
@@ -243,7 +285,7 @@ const TEXT = {
     rangeName: { 7: "last 7 days", 30: "last 30 days", 365: "last year" },
     noStats: "No statistics yet. Home Assistant compiles them once per hour.",
     collecting: "Collecting data – bars fill in day by day. Savings only accrue while PumpSteer brakes or preheats.",
-    estimateNote: "Efficiency-adjusted control-signal estimate, not a verified net saving. Tune kWh per °C and hour in the integration options.",
+    estimateNote: "Estimated price-shift indicator from control signal and assumed kWh/°C·h, not a verified energy or cost comparison. Tune kWh per °C and hour in integration options.",
     settings: "Settings",
     aggressiveness: "Saving level",
     aggrNames: ["Off – comfort only", "Very gentle", "Gentle", "Balanced", "Saving", "Max saving"],
@@ -1716,17 +1758,29 @@ class PumpSteerPanel extends HTMLElement {
       ? t.hepsPreheatOff
       : (preheatActive ? t.hepsPreheatActive : t.hepsPreheatStandby);
     const tauVal = num(a.thermal_tau_learned_hours);
+    const couplingOn = a.heps_thermal_coupling_enabled ?? (cfg?.heps_thermal_coupling_enabled === true);
+    const solarOn = a.heps_solar_planning_enabled ?? (cfg?.heps_solar_planning_enabled === true);
+    const extOn = a.heps_external_heat_control_enabled ?? (cfg?.heps_external_heat_control_enabled === true);
+    const stageKey = a.heps_thermal_stage || (a.heps_thermal_active ? "influencing" : (a.thermal_tau_valid ? "learning" : "observing"));
+    const stageTxt = t.thermalStages?.[stageKey] || stageKey;
+    const influencesTxt = [
+      `${t.optThermal}: ${a.heps_thermal_active ? t.optActive : (couplingOn ? stageTxt : t.optPassive)}`,
+      `${t.optSolar}: ${solarOn ? t.optActive : t.optPassive}`,
+      `${t.optExtHeat}: ${extOn ? t.optActive : t.optPassive}`,
+    ].join(" · ");
     const couplingTxt = a.heps_thermal_active
       ? t.thermalCouplingActive
-      : (cfg?.heps_thermal_coupling_enabled === false ? t.thermalCouplingPassive : "");
+      : t.thermalCouplingPassive;
+    const extBasisKey = a.external_heat_profile_basis;
+    const extBasisTxt = extBasisKey ? (t.extBases?.[extBasisKey] || extBasisKey) : "";
     const extActiveTxt = a.external_heat_active || a.external_heat_afterheat
       ? this._stat(
           a.external_heat_active ? t.extHeatActive : t.extHeatAfterheat,
-          `${esc(a.external_heat_source_name || a.external_heat_source || "–")}${num(a.external_heat_gain_c) !== null ? ` (+${this._fmt(a.external_heat_gain_c, 1)} °C)` : ""}`
+          `${esc(a.external_heat_source_name || a.external_heat_source || "–")}${num(a.external_heat_gain_c) !== null ? ` (+${this._fmt(a.external_heat_gain_c, 1)} °C)` : ""}${extBasisTxt ? ` · ${esc(extBasisTxt)}` : ""}`
         )
-      : "";
+      : (extBasisTxt ? this._stat(t.extBasisLabel, esc(extBasisTxt)) : "");
     const hepsBlock = isHeps
-      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${t.hepsPassiveAdaptive}${couplingTxt ? ` ${couplingTxt}` : ""}</p>${extActiveTxt}`
+      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${t.hepsPassiveAdaptive} ${couplingTxt}</p>${this._stat(t.thermalStageLabel, esc(stageTxt))}${this._stat(t.hepsInfluenceLabel, esc(influencesTxt))}${extActiveTxt}`
       : "";
     const adaptation = !isHeps && enabled ? `<h3>${t.adaptive}</h3>${learned ?
       this._stat(t.piHours, this._fmt(learned.pi_hours, 0))
@@ -1788,7 +1842,11 @@ class PumpSteerPanel extends HTMLElement {
       && [outlook.attributes?.night_min_temp, outlook.attributes?.day_max_temp].some((v) => num(v) !== null)
       ? `<div class="weather"><span class="section-icon">${this._icon("weather-night")}</span><span><strong>${t.outlook}</strong>
       <small>${t.nightMin} ${this._temp(outlook.attributes?.night_min_temp)} · ${esc(t.outlookStates[outlook.state] || outlook.state)}</small></span></div>` : "";
-    return `<section class="card plan"><div class="plan-head"><div><h2>${t.planTitle}</h2><span class="small muted">${t.next24}</span></div>${weather}</div>
+    const planTime = Date.parse(a.price_plan_computed_at);
+    const planMeta = Number.isFinite(planTime)
+      ? ` · ${t.planComputed} ${this._time(planTime)}${a.price_plan_cached ? ` (${t.planCachedTag})` : ""}`
+      : "";
+    return `<section class="card plan"><div class="plan-head"><div><h2>${t.planTitle}</h2><span class="small muted">${t.next24}${planMeta}</span></div>${weather}</div>
       ${this._priceChart(a, this._state("preheat")?.state === "on")}
       ${thresholds ? `<div class="small muted plan-foot">${thresholds}${recFoot}${priceCat ? ` · ${t.now} ${priceCat.toLowerCase()}` : ""}</div>` : ""}
     </section>`;

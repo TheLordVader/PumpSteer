@@ -214,16 +214,20 @@
         "description": "Basic control (Base) is the safe default. You can switch back to Base at any time without losing settings, complementary sources, or learned thermal data.",
         "data": {
           "control_strategy": "Control strategy",
-          "heps_thermal_coupling_enabled": "Use learned thermal inertia actively in HEPS",
+          "heps_thermal_coupling_enabled": "Opt-in: Use learned thermal inertia in HEPS control",
+          "heps_solar_planning_enabled": "Opt-in: Use solar forecast/gain in HEPS planning",
+          "heps_external_heat_control_enabled": "Opt-in: Let complementary heat suppress preheat & adjust PI",
           "solar_radiation_entity": "Solar irradiance sensor (optional)",
           "heatpump_power_entity": "Primary heat pump electrical power (optional)",
           "adaptive_control_enabled": "Adaptive price control (legacy Base only)"
         },
         "data_description": {
-          "control_strategy": "Base uses proven percentile thresholds. HEPS optimizes horizon cost, solar/external heat, and self-learned inertia.",
-          "heps_thermal_coupling_enabled": "When off, Thermal Intelligence continues logging passively while HEPS uses your configured inertia.",
+          "control_strategy": "Base uses proven percentile thresholds. HEPS optimizes horizon cost; leave opt-ins off to preserve 3.1.0-beta.2 HEPS behavior.",
+          "heps_thermal_coupling_enabled": "When off, Thermal Intelligence observes passively while HEPS uses your configured inertia.",
+          "heps_solar_planning_enabled": "When off, solar irradiance is only observed for disturbance rejection without changing HEPS planning.",
+          "heps_external_heat_control_enabled": "When off, complementary heat sources are observed passively without suppressing preheat or changing PI limits.",
           "solar_radiation_entity": "Optional horizontal irradiance sensor (W/m²) to refine solar gating and planning.",
-          "heatpump_power_entity": "Optional electrical power sensor for the main heat pump to improve residual heat compensation.",
+          "heatpump_power_entity": "Optional electrical power sensor for the main heat pump to reject active-compressor sessions.",
           "adaptive_control_enabled": "Only applies when Base strategy is selected."
         }
       },

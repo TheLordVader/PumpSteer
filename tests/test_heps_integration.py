@@ -579,3 +579,119 @@ def test_restore_hygiene_keeps_profiles_and_sessions_out_of_attributes(request):
     attrs = reloaded.extra_state_attributes
     assert "external_heat_profiles_json" not in attrs
     assert "thermal_clean_sessions_json" not in attrs
+
+
+def test_heps_ramp_out_tail_does_not_hijack_subsequent_short_spike(
+    request, monkeypatch
+):
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+    prices = (
+        [0.85, 0.85, 0.45, 0.68, 0.45, 0.45]
+        + [0.45] * 8
+        + [1.20] * 18
+    )
+    step = timedelta(minutes=15)
+    t_start = clock[0]
+    ivs = [
+        PriceInterval(start=t_start + step * i, end=t_start + step * (i + 1), price=p)
+        for i, p in enumerate(prices)
+    ]
+
+    def _set_slot(idx):
+        async def _fake(cfg, n, _i=idx):
+            sensor._current_price = prices[_i]
+            sensor._current_price_unit = "SEK/kWh"
+            sensor._price_reference = sum(prices) / len(prices)
+            sensor._heps_intervals = ivs[_i:]
+            return prices, ["normal"] * len(prices), 15, _i
+
+        sensor._get_prices = _fake
+
+    for m, slot in ((0, 0), (5, 0), (16, 1)):
+        clock[0] = t_start + timedelta(minutes=m)
+        states["sensor.indoor"].last_reported = clock[0]
+        states["sensor.outdoor"].last_reported = clock[0]
+        _set_slot(slot)
+        asyncio.run(sensor.async_update())
+        assert sensor._attributes["mode"] == MODE_BRAKING
+        assert sensor._heps_actively_braking is True
+
+    clock[0] = t_start + timedelta(minutes=31)
+    states["sensor.indoor"].last_reported = clock[0]
+    states["sensor.outdoor"].last_reported = clock[0]
+    _set_slot(2)
+    asyncio.run(sensor.async_update())
+    assert sensor._heps_applied > 0.0
+    assert sensor._heps_actively_braking is False
+
+    clock[0] = t_start + timedelta(minutes=46)
+    states["sensor.indoor"].last_reported = clock[0]
+    states["sensor.outdoor"].last_reported = clock[0]
+    _set_slot(3)
+    asyncio.run(sensor.async_update())
+    assert sensor._attributes["heps_desired_strength"] == 0.0
+    assert sensor._attributes["heps_reason"] == "short_spike"
+
+
+def test_upgrade_parity_default_optins_preserve_beta2_behavior(request, monkeypatch):
+    """Upgrading an active control_strategy=heps entry preserves 3.1.0-beta.2 behavior unless opted in."""
+    from datetime import datetime, timedelta, timezone
+
+    # Upgraded installation: control_strategy=heps, no opt-ins, but valid learned tau, solar & active fireplace
+    upg, s_u, c_u = _setup_heps(request, monkeypatch, preheat_on=True)
+    ref, s_r, c_r = _setup_heps(request, monkeypatch, preheat_on=True)
+
+    # Identical forecast + weather lat/lon on HA config for upgraded sensor
+    upg.hass.config = SimpleNamespace(latitude=59.3, longitude=18.0)
+    upg._config_entry.options.update(
+        {
+            "house_inertia": 2.0,
+            "external_heat_sources": [
+                {"id": "kamin", "name": "Kamin", "kind": "fireplace", "temp_entity": "sensor.kok"}
+            ],
+        }
+    )
+    ref._config_entry.options.update({"house_inertia": 2.0})
+    s_u["sensor.kok"] = SimpleNamespace(
+        state="26.0",
+        attributes={"unit_of_measurement": "°C"},
+        last_reported=c_u[0],
+        last_updated=c_u[0],
+        last_changed=c_u[0],
+    )
+
+    # Seed valid learned tau=70h ONLY on upgraded sensor
+    t_seed = datetime(2026, 12, 1, 22, 0, tzinfo=timezone.utc)
+    upg._thermal_model.set_prior_tau_hours(40.0)
+    for d in range(4):
+        ts = t_seed + timedelta(days=d)
+        upg._thermal_model.start_validation_session(ts, 20.0, 0.0, solar_wm2=0.0)
+        for m in range(1, 91):
+            val = 20.0 - (20.0 / 70.0) * (m / 60.0)
+            upg._thermal_model.update_validation_session(ts + timedelta(minutes=m), val, 0.0, solar_wm2=0.0)
+        assert upg._thermal_model.end_validation_session(ts + timedelta(minutes=90), 20.0 - 1.5 * (20.0 / 70.0)) is True
+    assert upg._thermal_model.tau_valid is True
+
+    # Run identical overheating / preheat scenario on both
+    prices = [0.40] * 4 + [4.00] * 8 + [1.20] * 16
+    for sensor_i, st_i, clk_i in ((upg, s_u, c_u), (ref, s_r, c_r)):
+        st_i["sensor.indoor"].state = "22.2"
+        sensor_i._pi._integral = -1.8
+        sensor_i._pi._last_time = clk_i[0] - timedelta(minutes=5)
+        _set_intervals(sensor_i, prices, clk_i[0])
+        asyncio.run(sensor_i.async_update())
+
+    au = upg.extra_state_attributes
+    ar = ref.extra_state_attributes
+    assert upg.state == ref.state
+    assert au["mode"] == ar["mode"]
+    assert au["pi_i_term"] == ar["pi_i_term"]
+    assert au["heps_desired_strength"] == ar["heps_desired_strength"]
+    assert au["heps_applied_strength"] == ar["heps_applied_strength"]
+    assert au["heps_tau_active_hours"] == ar["heps_tau_prior_hours"]
+    assert au["heps_solar_gain_c_now"] == 0.0
+    assert au["heps_thermal_coupling_enabled"] is False
+    assert au["heps_solar_planning_enabled"] is False
+    assert au["heps_external_heat_control_enabled"] is False
+    # Observation/learning stage stays visible without influencing control
+    assert au["heps_thermal_stage"] == "learning"
