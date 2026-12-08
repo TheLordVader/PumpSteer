@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Comprehensive verification, 22->40 GT reconciliation, and HA resource benchmark for PumpSteer 3.2.0-beta.1.
+"""Comprehensive verification, 22->40 GT reconciliation, upgrade parity, and HA resource benchmark for PumpSteer 3.1.0-beta.2 & 3.2.0-beta.1.
 
-Evaluates feat/v3.2.0-beta.1 against fix/heps-v3.1.0-beta.2 (1e6fdfe) and Base PI:
-  BM 1: Real 30d Reference House telemetry audit + exact 22 vs 29 vs 40 GT reconciliation
-  BM 2: Strict causal out-of-sample splits (Split A, Split B, and 3-fold rolling D1-10->D11-20->D21-30) with 0.1 C quantization
+Evaluates feat/v3.2.0-beta.1 against fix/heps-v3.1.0-beta.2 and Base PI:
+  BM 0: Beta.2 planner/savings checks, full 30d default-opt-in upgrade parity (beta.2 == 3.2.0), and aux counterexamples
+  BM 1: Real 30d Reference House telemetry audit + active-HP rejection + 22->40 GT reconciliation + OOS ThermalModel metrics
+  BM 2: Strict causal out-of-sample splits + staged opt-in comparison (defaults -> +thermal -> +solar -> +ext -> full)
   BM 3: Generalizability matrix (15h/45h/90h continuous & 0.1 C quantized + 5 simultaneous heat sources)
   BM 4: Sensor fault stress tests (dropout mid-firing, frozen 22.5 C, sparse 6h TRV, stuck compressor)
   BM 5: Solar-aware winter/spring planning with cloud-bounded direct beam projection
@@ -13,9 +14,12 @@ Evaluates feat/v3.2.0-beta.1 against fix/heps-v3.1.0-beta.2 (1e6fdfe) and Base P
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import importlib
 import json
 import math
+import multiprocessing
+import os
 import sys
 import time
 import tracemalloc
@@ -23,7 +27,6 @@ import types
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-import os
 from pathlib import Path
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
@@ -38,6 +41,8 @@ LAT_REF = float(os.environ.get("PUMPSTEER_BENCH_LAT", "59.33"))
 LON_REF = float(os.environ.get("PUMPSTEER_BENCH_LON", "18.07"))
 COP_NOMINAL = 3.8
 SOLAR_GAIN_C_PER_100WM2 = 0.8
+
+_DEFAULT_KEY_MAP: dict[str, str] = {}
 
 
 def install_minimal_ha_stubs() -> None:
@@ -126,6 +131,7 @@ class HEPSState:
     thermal: Any
     ext_tracker: Any
     heps_applied: float = 0.0
+    actively_braking: bool = False
     heps_last_t: Optional[datetime] = None
     had_preheat: bool = False
     preheat_block_start: Optional[datetime] = None
@@ -137,6 +143,7 @@ class HEPSState:
 
     def clear_heps(self) -> None:
         self.heps_applied = 0.0
+        self.actively_braking = False
         self.heps_last_t = None
         self.had_preheat = False
 
@@ -193,9 +200,358 @@ def make_solar_fn(planner_mod, cloud_default: float = 80.0):
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+# BENCHMARK 0: Beta.2 Late-Entry/Savings, Full 30d Upgrade Parity & Aux Review Checks
+# ══════════════════════════════════════════════════════════════════════════════
+def _replay_real_sensor_repo(
+    repo: Path,
+    slots: list[dict[str, Any]],
+    raw_snaps: list[dict[str, Any]],
+    *,
+    is_v320: bool,
+    preheat_enabled: bool,
+) -> list[tuple[Optional[float], str, float, Optional[str]]]:
+    for k in list(sys.modules):
+        if (
+            k.startswith("homeassistant")
+            or k in ("voluptuous", "numpy", "ha_test_stubs")
+            or k.startswith("custom_components")
+        ):
+            sys.modules.pop(k, None)
+    repo_str = str(repo)
+    tests_str = str(repo / "tests")
+    sys.path.insert(0, repo_str)
+    sys.path.insert(0, tests_str)
+    try:
+        import ha_test_stubs  # noqa: F401
+        import homeassistant.util.dt as ha_dt
+        from custom_components.pumpsteer.const import CONTROL_STRATEGY_OPTION, STRATEGY_HEPS
+        from custom_components.pumpsteer.price_planner import PriceInterval
+        from custom_components.pumpsteer.sensor import PumpSteerSensor
+
+        clock = [datetime.fromtimestamp(slots[0]["ts"], tz=timezone.utc)]
+        old_now = ha_dt.now
+        ha_dt.now = lambda: clock[0]
+        try:
+            states: dict[str, Any] = {
+                "sensor.indoor": types.SimpleNamespace(
+                    state="20.0",
+                    attributes={"unit_of_measurement": "°C"},
+                    last_reported=clock[0],
+                    last_updated=clock[0],
+                    last_changed=clock[0],
+                ),
+                "sensor.outdoor": types.SimpleNamespace(
+                    state="1.0",
+                    attributes={"unit_of_measurement": "°C"},
+                    last_reported=clock[0],
+                    last_updated=clock[0],
+                    last_changed=clock[0],
+                ),
+                "sensor.price": types.SimpleNamespace(
+                    state="1.2",
+                    attributes={"raw_today": [], "raw_tomorrow": [], "unit_of_measurement": "SEK/kWh"},
+                    last_reported=clock[0],
+                    last_updated=clock[0],
+                    last_changed=clock[0],
+                ),
+                "switch.preheat": types.SimpleNamespace(
+                    state="on" if preheat_enabled else "off",
+                    attributes={},
+                    last_reported=clock[0],
+                    last_updated=clock[0],
+                    last_changed=clock[0],
+                ),
+            }
+            if is_v320:
+                states["sensor.aux_room"] = types.SimpleNamespace(
+                    state="24.0",
+                    attributes={"unit_of_measurement": "°C"},
+                    last_reported=clock[0],
+                    last_updated=clock[0],
+                    last_changed=clock[0],
+                )
+            opts: dict[str, Any] = {
+                CONTROL_STRATEGY_OPTION: STRATEGY_HEPS,
+                "aggressiveness": 3,
+                "target_temperature": 20.0,
+                "summer_threshold": 15.0,
+                "house_inertia": 2.0,
+                "preheat_boost_enabled": preheat_enabled,
+            }
+            if is_v320:
+                opts["external_heat_sources"] = [
+                    {
+                        "id": "aux_1",
+                        "name": "Aux Room",
+                        "kind": "fireplace",
+                        "temp_entity": "sensor.aux_room",
+                    }
+                ]
+            entry = types.SimpleNamespace(
+                entry_id="parity_entry",
+                title="Parity House",
+                data={
+                    "indoor_temp_entity": "sensor.indoor",
+                    "real_outdoor_entity": "sensor.outdoor",
+                    "electricity_price_entity": "sensor.price",
+                },
+                options=opts,
+            )
+
+            class _States:
+                def get(self, eid):
+                    return states.get(eid)
+
+            hass = types.SimpleNamespace(
+                states=_States(),
+                is_running=True,
+                config=types.SimpleNamespace(latitude=LAT_REF, longitude=LON_REF),
+                config_entries=types.SimpleNamespace(),
+            )
+            sensor = PumpSteerSensor(hass, entry)
+
+            if is_v320:
+                # Seed a valid learned tau=70h to prove default coupling=False ignores it completely
+                t_seed = datetime(2026, 11, 1, 22, 0, tzinfo=timezone.utc)
+                sensor._thermal_model.set_prior_tau_hours(40.0)
+                for d in range(4):
+                    ts = t_seed + timedelta(days=d)
+                    sensor._thermal_model.start_validation_session(ts, 20.0, 0.0, solar_wm2=0.0)
+                    for m in range(1, 91):
+                        val = 20.0 - (20.0 / 70.0) * (m / 60.0)
+                        sensor._thermal_model.update_validation_session(
+                            ts + timedelta(minutes=m), val, 0.0, solar_wm2=0.0
+                        )
+                    sensor._thermal_model.end_validation_session(
+                        ts + timedelta(minutes=90), 20.0 - 1.5 * (20.0 / 70.0)
+                    )
+
+            async def _no_push(*a, **kw):
+                return None
+
+            sensor._push_validated_temperature = _no_push
+            sensor._send_savings_sample = lambda *a, **kw: None
+            forecast_pts = []
+
+            async def _fc():
+                base_hr = clock[0].astimezone(timezone.utc).replace(
+                    minute=0, second=0, microsecond=0
+                )
+                sensor._last_forecast_points = [
+                    types.SimpleNamespace(
+                        timestamp=base_hr + timedelta(hours=h),
+                        outdoor_temp=1.0,
+                        cloud_coverage=0.0,
+                    )
+                    for h in range(48)
+                ]
+                return [1.0] * 24
+
+            sensor._forecast_temps = _fc
+
+            parsed_ivs: dict[int, list[PriceInterval]] = {}
+            for sid, snap in enumerate(raw_snaps):
+                arr = []
+                for it in list(snap.get("raw_today") or []) + list(snap.get("raw_tomorrow") or []):
+                    try:
+                        s_d = datetime.fromisoformat(str(it["start"])).astimezone(timezone.utc)
+                        e_d = datetime.fromisoformat(str(it["end"])).astimezone(timezone.utc)
+                        arr.append(PriceInterval(start=s_d, end=e_d, price=float(it["value"])))
+                    except Exception:
+                        pass
+                parsed_ivs[sid] = arr
+
+            cur_slot_idx = [0]
+
+            async def _snap_prices(cfg, now_dt):
+                s = slots[cur_slot_idx[0]]
+                ivs = parsed_ivs.get(s.get("price_snap_id") or 0, [])
+                if ivs:
+                    sensor._current_price = ivs[0].price
+                    sensor._current_price_unit = "SEK/kWh"
+                    sensor._price_reference = sum(x.price for x in ivs) / len(ivs)
+                    if sensor._control_strategy == STRATEGY_HEPS:
+                        sensor._heps_intervals = ivs
+                    prices = [x.price for x in ivs]
+                    return prices, ["normal"] * len(prices), 15, 0
+                sensor._current_price = 1.2
+                sensor._price_reference = 1.2
+                return [1.2] * 24, ["normal"] * 24, 60, 0
+
+            sensor._get_prices = _snap_prices
+
+            async def _run_all():
+                out = []
+                for idx, s in enumerate(slots):
+                    cur_slot_idx[0] = idx
+                    clock[0] = datetime.fromtimestamp(s["ts"], tz=timezone.utc)
+                    states["sensor.indoor"].state = str(s.get("indoor") if s.get("indoor") is not None else 20.0)
+                    states["sensor.outdoor"].state = str(s.get("outdoor") if s.get("outdoor") is not None else 1.0)
+                    if is_v320 and "sensor.aux_room" in states:
+                        states["sensor.aux_room"].state = str(
+                            s.get("aux_room1_temp") if s.get("aux_room1_temp") is not None else 24.0
+                        )
+                    for st_obj in states.values():
+                        st_obj.last_reported = clock[0]
+                        st_obj.last_updated = clock[0]
+                        st_obj.last_changed = clock[0]
+                    await sensor.async_update()
+                    a = sensor.extra_state_attributes
+                    out.append(
+                        (
+                            sensor.state,
+                            str(a.get("mode")),
+                            float(a.get("pi_i_term") or 0.0),
+                            a.get("heps_reason"),
+                        )
+                    )
+                return out
+
+            return asyncio.run(_run_all())
+        finally:
+            ha_dt.now = old_now
+    finally:
+        for p in (repo_str, tests_str):
+            if p in sys.path:
+                sys.path.remove(p)
+
+
+def _bm0_replay_pair(args: tuple[Path, Path, list[dict[str, Any]], list[dict[str, Any]], bool]) -> tuple[bool, dict[str, Any]]:
+    beta2_repo, v320_repo, slim_slots, raw_snaps, pre = args
+    b2_rows = _replay_real_sensor_repo(beta2_repo, slim_slots, raw_snaps, is_v320=False, preheat_enabled=pre)
+    v3_rows = _replay_real_sensor_repo(v320_repo, slim_slots, raw_snaps, is_v320=True, preheat_enabled=pre)
+    max_state_diff = max(
+        abs(float(b[0]) - float(v[0])) if (b[0] is not None and v[0] is not None) else 0.0
+        for b, v in zip(b2_rows, v3_rows)
+    )
+    max_i_diff = max(abs(b[2] - v[2]) for b, v in zip(b2_rows, v3_rows))
+    mode_mismatch = sum(1 for b, v in zip(b2_rows, v3_rows) if b[1] != v[1])
+    reason_mismatch = sum(1 for b, v in zip(b2_rows, v3_rows) if b[3] != v[3])
+    return pre, {
+        "ticks_compared": len(b2_rows),
+        "max_abs_fake_temp_diff": round(max_state_diff, 6),
+        "max_abs_pi_i_diff": round(max_i_diff, 6),
+        "mode_mismatches": mode_mismatch,
+        "heps_reason_mismatches": reason_mismatch,
+    }
+
+
+def run_bm0_review_checks(
+    beta2_pkg: Any,
+    v320_pkg: Any,
+    slots: list[dict[str, Any]],
+    snaps: list[dict[str, Any]],
+) -> dict[str, Any]:
+    # BM 0a: 3.1.0-beta.2 late-entry rejection + savings preheat+brake ledger pairing
+    t0 = datetime(2026, 12, 8, 0, 30, tzinfo=timezone.utc)
+    prices = [0.75, 0.75, 0.45] + [0.75] * 10 + [0.45] * 8 + [1.20] * 20
+    ivs = [
+        beta2_pkg.price_planner.PriceInterval(
+            start=t0 + timedelta(minutes=15 * i),
+            end=t0 + timedelta(minutes=15 * (i + 1)),
+            price=p,
+        )
+        for i, p in enumerate(prices)
+    ]
+    d_14m = beta2_pkg.price_planner.plan_heps_step(
+        ivs,
+        t0 + timedelta(minutes=14),
+        target_temp=18.0,
+        outdoor_now=0.0,
+        summer_threshold=15.0,
+        house_inertia=4.0,
+        aggressiveness=3,
+        currently_braking=False,
+    )
+    d_4m59 = beta2_pkg.price_planner.plan_heps_step(
+        ivs,
+        t0 + timedelta(minutes=4, seconds=59),
+        target_temp=18.0,
+        outdoor_now=0.0,
+        summer_threshold=15.0,
+        house_inertia=4.0,
+        aggressiveness=3,
+        currently_braking=False,
+    )
+    d_cont = beta2_pkg.price_planner.plan_heps_step(
+        ivs,
+        t0 + timedelta(minutes=15, seconds=9),
+        target_temp=18.0,
+        outdoor_now=0.0,
+        summer_threshold=15.0,
+        house_inertia=4.0,
+        aggressiveness=3,
+        currently_braking=True,
+    )
+    est = beta2_pkg.savings.SavingsEstimator()
+    est.update(beta2_pkg.savings.SavingsSample(t0, -4.0, 0.50, 3.00, 0.1, shift_efficiency=0.80, method="heps_shifted_kwh_x_counterfactual"))
+    est.update(beta2_pkg.savings.SavingsSample(t0 + timedelta(minutes=5), -4.0, 0.50, 3.00, 0.1, shift_efficiency=0.80, method="heps_shifted_kwh_x_counterfactual"))
+    brake_dup = est.update(beta2_pkg.savings.SavingsSample(t0 + timedelta(minutes=10), 4.0, 3.00, 0.50, 0.1, shift_efficiency=0.88, method="heps_shifted_kwh_x_counterfactual"))
+
+    # BM 0b: Full 30d upgrade parity using real PumpSteerSensor (preheat False & True in parallel across 2 CPUs)
+    slim_slots = [
+        {
+            "ts": s["ts"],
+            "indoor": s.get("indoor"),
+            "outdoor": s.get("outdoor"),
+            "aux_room1_temp": s.get("aux_room1_temp"),
+            "price_snap_id": s.get("price_snap_id"),
+        }
+        for s in slots
+    ]
+    parity_summary: dict[str, Any] = {}
+    with concurrent.futures.ProcessPoolExecutor(
+        max_workers=2, mp_context=multiprocessing.get_context("spawn")
+    ) as pool:
+        for pre, row in pool.map(
+            _bm0_replay_pair,
+            [
+                (BETA2_REPO, V320_REPO, slim_slots, snaps, False),
+                (BETA2_REPO, V320_REPO, slim_slots, snaps, True),
+            ],
+        ):
+            parity_summary[f"preheat_{'on' if pre else 'off'}"] = row
+
+    # BM 0c: Codex P1 aux classification & freshness counterexamples
+    tr_aux = v320_pkg.external_heat.ExternalHeatTracker()
+    AuxR = v320_pkg.external_heat.AuxApplianceReading
+    c1 = tr_aux.update(t0, 20.0, aux_sources=[AuxR("aux", climate_state="heat", hvac_action=None, power_w=0.0, age_seconds=30.0)])
+    c2 = tr_aux.update(t0 + timedelta(minutes=5), 20.0, aux_sources=[AuxR("aux", climate_state="heat", hvac_action="idle", power_w=900.0, age_seconds=30.0)])
+    c3 = tr_aux.update(t0 + timedelta(minutes=10), 20.0, aux_sources=[AuxR("aux", climate_state="heat", hvac_action=None, power_w=900.0, power_age_seconds=18000.0, climate_age_seconds=60.0)])
+    for m in range(15, 35, 5):
+        tr_aux.update(t0 + timedelta(minutes=m), 20.0, aux_sources=[AuxR("aux", climate_state="heat", hvac_action="heating", power_w=1200.0, age_seconds=10.0)])
+    c4_stop = tr_aux.update(t0 + timedelta(minutes=35), 20.0, aux_sources=[AuxR("aux", climate_state="off", hvac_action="off", power_w=0.0, age_seconds=10.0)])
+
+    return {
+        "beta2_late_entry_and_savings": {
+            "t14m_action": d_14m.action,
+            "t14m_reason": d_14m.reason,
+            "t14m_profitable_minutes": d_14m.profitable_minutes,
+            "t14m_scheduled_minutes": d_14m.scheduled_block_minutes,
+            "t4m59s_action": d_4m59.action,
+            "t4m59s_profitable_minutes": d_4m59.profitable_minutes,
+            "t15m09s_cont_action": d_cont.action,
+            "t15m09s_cont_profitable_minutes": d_cont.profitable_minutes,
+            "savings_paired_kwh": round(est.paired_kwh, 5),
+            "savings_brake_value_during_paired_discharge": round(brake_dup, 6),
+        },
+        "v320_upgrade_parity_full_30d": parity_summary,
+        "codex_aux_counterexamples": {
+            "climate_heat_no_hvac_action_active": c1.active,
+            "hvac_idle_with_900w_active": c2.active,
+            "stale_900w_fresh_climate_active": c3.active,
+            "stale_900w_fresh_climate_health": c3.sensor_health.get("aux"),
+            "llvp_stop_afterheat": c4_stop.afterheat,
+            "llvp_stop_half_life_h": c4_stop.afterheat_half_life_hours,
+            "llvp_profile_basis": c4_stop.primary_profile_basis,
+        },
+    }
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 # BENCHMARK 1: Real 30-day Reference House Full-Telemetry Episode Audit + 22->40 GT
 # ══════════════════════════════════════════════════════════════════════════════
-def run_bm1_real_reference_house_audit(
+def run_bm1_reference_audit(
     v320_pkg: Any, slots: list[dict[str, Any]]
 ) -> dict[str, Any]:
     eff_sol = v320_pkg.price_planner.effective_window_solar_wm2
@@ -204,21 +560,21 @@ def run_bm1_real_reference_house_audit(
     AuxReading = v320_pkg.external_heat.AuxApplianceReading
     Tracker = v320_pkg.external_heat.ExternalHeatTracker
 
-    stove_diffs = sorted(
-        s["stove_room_temp"] - s["indoor"]
+    kok_diffs = sorted(
+        s["aux_room1_temp"] - s["indoor"]
         for s in slots
-        if s.get("stove_room_temp") is not None and s.get("indoor") is not None
+        if s.get("aux_room1_temp") is not None and s.get("indoor") is not None
     )
-    n_kd = len(stove_diffs)
-    stove_percentiles = {
+    n_kd = len(kok_diffs)
+    kok_percentiles = {
         "n": n_kd,
-        "p10": round(stove_diffs[int(0.10 * n_kd)], 2),
-        "p25": round(stove_diffs[int(0.25 * n_kd)], 2),
-        "p50": round(stove_diffs[int(0.50 * n_kd)], 2),
-        "p75": round(stove_diffs[int(0.75 * n_kd)], 2),
-        "p90": round(stove_diffs[int(0.90 * n_kd)], 2),
-        "max": round(stove_diffs[-1], 2),
-    }
+        "p10": round(kok_diffs[int(0.10 * n_kd)], 2),
+        "p25": round(kok_diffs[int(0.25 * n_kd)], 2),
+        "p50": round(kok_diffs[int(0.50 * n_kd)], 2),
+        "p75": round(kok_diffs[int(0.75 * n_kd)], 2),
+        "p90": round(kok_diffs[int(0.90 * n_kd)], 2),
+        "max": round(kok_diffs[-1], 2),
+    } if n_kd > 0 else {"n": 0}
 
     segs_idx: list[list[int]] = []
     cur: list[int] = []
@@ -247,7 +603,7 @@ def run_bm1_real_reference_house_audit(
     ]
 
     gt_by_seg: list[dict[str, Any]] = []
-    cooling_stove_ex_only = 0
+    cooling_kok_ex_only = 0
     for seg_no, g_idxs in enumerate(segs_idx):
         g = [slots[i] for i in g_idxs]
         spreads = [
@@ -263,23 +619,30 @@ def run_bm1_real_reference_house_audit(
             if len(arr) >= 2:
                 comfort_rise = max(comfort_rise, max(arr) - arr[0])
         aux_room_rise = 0.0
-        for key in ("stove_room_temp", "aux_room_trv_temp", "aux_room_sensor_temp"):
+        for key in ("aux_room1_temp", "aux_room2_trv_temp", "aux_room2_secondary_temp"):
             arr = [x[key] for x in g if x.get(key) is not None]
             if len(arr) >= 2:
                 aux_room_rise = max(aux_room_rise, max(arr) - arr[0])
-        stove_room_ex = max(
+        kok_ex = max(
             (
-                x["stove_room_temp"] - x["indoor"]
+                x["aux_room1_temp"] - x["indoor"]
                 for x in g
-                if x.get("stove_room_temp") is not None and x.get("indoor") is not None
+                if x.get("aux_room1_temp") is not None and x.get("indoor") is not None
             ),
             default=0.0,
         )
-        stove_room_delta = (
-            (g[-1]["stove_room_temp"] - g[0]["stove_room_temp"])
-            if (g[-1].get("stove_room_temp") is not None and g[0].get("stove_room_temp") is not None)
+        kok_delta = (
+            (g[-1]["aux_room1_temp"] - g[0]["aux_room1_temp"])
+            if (g[-1].get("aux_room1_temp") is not None and g[0].get("aux_room1_temp") is not None)
             else 0.0
         )
+        hp_pwr_vals = [x["hp_power_kw"] for x in g if x.get("hp_power_kw") is not None]
+        hp_active_frac = (
+            sum(1 for v in hp_pwr_vals if v >= 0.25) / len(hp_pwr_vals)
+            if hp_pwr_vals
+            else 0.0
+        )
+        gt_hp_active = bool(hp_pwr_vals and hp_active_frac > 0.25)
         lvp_on = any(
             (x.get("lvp_power_w") or 0.0) >= 250.0
             and x.get("lvp_climate_state") not in ("off", "cool", "dry", "fan_only")
@@ -301,9 +664,10 @@ def run_bm1_real_reference_house_audit(
         gt_solar = (sol_peak >= 150.0) or (pv_peak >= 1.0)
         gt_22 = (gt_spread >= 0.8) or (comfort_rise >= 0.4) or gt_solar
         gt_29 = gt_22 or (aux_room_rise >= 0.4) or lvp_on
-        gt_40 = gt_29 or (stove_room_ex >= 2.0)
-        if gt_40 and not gt_29 and stove_room_delta <= 0.0:
-            cooling_stove_ex_only += 1
+        gt_40 = gt_29 or (kok_ex >= 2.0)
+        gt_hp_or_dist = gt_29 or gt_hp_active
+        if gt_40 and not gt_29 and kok_delta <= 0.0:
+            cooling_kok_ex_only += 1
         gt_by_seg.append(
             {
                 "idx": seg_no + 1,
@@ -314,9 +678,11 @@ def run_bm1_real_reference_house_audit(
                 "gt_22": gt_22,
                 "gt_29": gt_29,
                 "gt_40": gt_40,
+                "gt_hp_active": gt_hp_active,
+                "gt_hp_or_dist": gt_hp_or_dist,
                 "gt_solar": gt_solar,
                 "gt_spread": round(gt_spread, 2),
-                "gt_stove_room_ex": round(stove_room_ex, 2),
+                "gt_kok_ex": round(kok_ex, 2),
                 "gt_sol_peak": round(sol_peak, 1),
                 "gt_pv_peak": round(pv_peak, 2),
             }
@@ -326,15 +692,17 @@ def run_bm1_real_reference_house_audit(
         "total_sessions": len(gt_by_seg),
         "gt_22_orig_comfort_solar": sum(1 for g in gt_by_seg if g["gt_22"]),
         "gt_29_active_disturbance": sum(1 for g in gt_by_seg if g["gt_29"]),
-        "gt_40_extended_with_static_stove_room_ex": sum(1 for g in gt_by_seg if g["gt_40"]),
+        "gt_hp_active_sessions": sum(1 for g in gt_by_seg if g["gt_hp_active"]),
+        "gt_hp_or_dist_sessions": sum(1 for g in gt_by_seg if g["gt_hp_or_dist"]),
+        "gt_40_extended_with_static_kok_ex": sum(1 for g in gt_by_seg if g["gt_40"]),
         "added_active_aux_rise": sum(
             1 for g in gt_by_seg if g["gt_29"] and not g["gt_22"]
         ),
-        "added_static_stove_room_ex_ge_2c": sum(
+        "added_static_kok_ex_ge_2c": sum(
             1 for g in gt_by_seg if g["gt_40"] and not g["gt_29"]
         ),
-        "added_static_stove_room_ex_cooling": cooling_stove_ex_only,
-        "stove_room_minus_indoor_percentiles": stove_percentiles,
+        "added_static_kok_ex_cooling": cooling_kok_ex_only,
+        "aux_room1_minus_indoor_percentiles": kok_percentiles,
     }
 
     seg_slot_to_id = {}
@@ -346,6 +714,7 @@ def run_bm1_real_reference_house_audit(
 
     def eval_tier(tier: str) -> dict[str, Any]:
         tm = v320_pkg.thermal_model.ThermalModel()
+        tm.set_prior_tau_hours(40.0)
         tr = Tracker()
         frozen_detections = 0
         crankcase_active_fps = 0
@@ -367,10 +736,10 @@ def run_bm1_real_reference_house_audit(
             if tier == "tier2":
                 rooms = []
                 for sid, sname, v_key, a_key, u_key in (
-                    ("kitchen_stove", "Kitchen stove", "stove_room_temp", "stove_room_age_s", "stove_room_unchanged_s"),
-                    ("salong_frozen", "Living room frozen", "aux_room_frozen_temp", "aux_room_frozen_age_s", "aux_room_frozen_unchanged_s"),
-                    ("salong_trv", "Salon TRV", "aux_room_trv_temp", "aux_room_trv_age_s", "aux_room_trv_unchanged_s"),
-                    ("salon_aux", "Salon aux sensor", "aux_room_sensor_temp", "aux_room_sensor_age_s", "aux_room_sensor_unchanged_s"),
+                    ("aux_room1", "Aux room 1", "aux_room1_temp", "aux_room1_age_s", "aux_room1_unchanged_s"),
+                    ("aux_room2_frozen", "Aux room 2 frozen", "aux_room2_frozen_temp", "aux_room2_frozen_age_s", "aux_room2_frozen_unchanged_s"),
+                    ("aux_room2_trv", "Aux room 2 TRV", "aux_room2_trv_temp", "aux_room2_trv_age_s", "aux_room2_trv_unchanged_s"),
+                    ("aux_room2_secondary", "Aux room 2 sec", "aux_room2_secondary_temp", "aux_room2_secondary_age_s", "aux_room2_secondary_unchanged_s"),
                 ):
                     if s.get(v_key) is not None:
                         rooms.append(
@@ -386,12 +755,13 @@ def run_bm1_real_reference_house_audit(
                         )
                 aux = [
                     AuxReading(
-                        source_id="aux_hp_hall",
-                        source_name="Hall Aux HP",
+                        source_id="llvp_hall",
+                        source_name="Hall LLVP",
                         power_w=s.get("lvp_power_w"),
                         climate_state=s.get("lvp_climate_state"),
                         hvac_action=s.get("lvp_hvac_action"),
                         age_seconds=float(s.get("lvp_power_age_s") or 0.0),
+                        power_age_seconds=float(s.get("lvp_power_age_s") or 0.0),
                         valid=(
                             s.get("lvp_power_w") is not None
                             or s.get("lvp_climate_state") is not None
@@ -403,12 +773,12 @@ def run_bm1_real_reference_house_audit(
                 ext_act = ext_st.active
                 ext_ah = ext_st.afterheat
                 ext_inh = ext_st.learning_inhibited
-                if ext_st.sensor_health.get("salong_frozen") == "frozen":
+                if ext_st.sensor_health.get("aux_room2_frozen") == "frozen":
                     frozen_detections += 1
                 if (
                     s.get("lvp_climate_state") == "off"
                     and 30.0 <= (s.get("lvp_power_w") or 0.0) < 200.0
-                    and ext_st.primary_source == "aux_hp_hall"
+                    and ext_st.primary_source == "llvp_hall"
                     and ext_st.active
                 ):
                     crankcase_active_fps += 1
@@ -461,8 +831,8 @@ def run_bm1_real_reference_house_audit(
                     if (tier == "tier2" and s.get("solar_wm2_obs") is not None)
                     else None
                 )
-                sh_kw = s.get("bergvarme_power_kw") if tier == "tier2" else None
-                comp = s.get("nibe_cold_pump") if tier == "tier2" else s.get("compressor_on")
+                sh_kw = s.get("hp_power_kw") if tier == "tier2" else None
+                comp = s.get("hp_cold_pump") if tier == "tier2" else s.get("compressor_on")
 
                 if not tm.validation_session_active:
                     tm.start_validation_session(
@@ -527,7 +897,7 @@ def run_bm1_real_reference_house_audit(
                     tn += 1
                 else:
                     fn += 1
-                    fns.append({"idx": gt["idx"], "start": gt["start"], "status": st_label, "pv": gt["gt_pv_peak"], "sol": gt["gt_sol_peak"], "stove_room_ex": gt["gt_stove_room_ex"]})
+                    fns.append({"idx": gt["idx"], "start": gt["start"], "status": st_label, "pv": gt["gt_pv_peak"], "sol": gt["gt_sol_peak"], "kok_ex": gt["gt_kok_ex"]})
             prec = round(100.0 * tp / (tp + fp), 1) if (tp + fp) else 0.0
             rec = round(100.0 * tp / (tp + fn), 1) if (tp + fn) else 0.0
             return {
@@ -559,20 +929,26 @@ def run_bm1_real_reference_house_audit(
                 "gt_22": _score("gt_22"),
                 "gt_29": _score("gt_29"),
                 "gt_40": _score("gt_40"),
+                "gt_hp_or_dist": _score("gt_hp_or_dist"),
             },
             "status_counts": dict(statuses),
             "clean_sessions_retained": tm.clean_session_count,
             "external_heat_rejections": tm.external_heat_rejections,
             "tau_learned_h": round(tm.tau_learned_hours, 1) if tm.tau_learned_hours else None,
-            "tau_ci": [
-                round(tm.tau_ci_low_hours, 1) if tm.tau_ci_low_hours else None,
-                round(tm.tau_ci_high_hours, 1) if tm.tau_ci_high_hours else None,
+            "tau_iqr": [
+                round(tm.tau_iqr_low_hours, 1) if tm.tau_iqr_low_hours else None,
+                round(tm.tau_iqr_high_hours, 1) if tm.tau_iqr_high_hours else None,
             ],
             "tau_unc_pct": tm.tau_uncertainty_pct,
+            "tau_basis": tm.tau_basis,
+            "tau_at_bound": tm.tau_at_bound,
+            "oos_validated_sessions": tm.clean_oos_validated_sessions,
+            "oos_mae_c": tm.clean_oos_mae_c,
+            "oos_prior_mae_c": tm.clean_oos_prior_mae_c,
             "tau_valid": tm.tau_valid,
             "solar_caught_indices": solar_caught,
             "solar_missed_indices": solar_missed,
-            "frozen_salon_slots_flagged": frozen_detections,
+            "frozen_room2_slots_flagged": frozen_detections,
             "crankcase_heater_false_alarms": crankcase_active_fps,
             "winter_overcast_solar_false_alarms": winter_overcast_solar_fps,
             "ext_profiles": tr.export_profiles(),
@@ -604,7 +980,7 @@ def run_closed_loop(
     preheat: bool = False,
     quantize_c: Optional[float] = None,
     tier: str = "tier2",
-    ext_scenario: Optional[str] = None,  # "none" | "ref_house_real_dist" | "braskamin" | "kakelugn" | "llvp" | "multi_5x"
+    ext_scenario: Optional[str] = None,  # "none" | "ref_real_dist" | "braskamin" | "kakelugn" | "llvp" | "multi_5x"
     dropout_mid_fire: bool = False,
     inject_frozen_sensor: bool = False,
     sparse_6h_trv: bool = False,
@@ -618,6 +994,9 @@ def run_closed_loop(
     clamp_mode: str = "learning_inhibited",  # "learning_inhibited" | "active_only"
     initial_temp: Optional[float] = None,
     live_solar: bool = True,
+    enable_thermal: bool = True,
+    enable_solar: bool = True,
+    enable_ext_heat: bool = True,
 ) -> dict[str, Any]:
     c_house = u_cal * tau_actual
     t_in = initial_temp if initial_temp is not None else (slots[0].get("indoor") or 18.0)
@@ -641,6 +1020,7 @@ def run_closed_loop(
         parsed = snaps_b2
     else:
         tm = initial_thermal if initial_thermal is not None else v320_pkg.thermal_model.ThermalModel()
+        tm.set_prior_tau_hours(max(12.0, min(150.0, 20.0 * float(inertia_override or 2.0))))
         et = (
             initial_ext_tracker
             if initial_ext_tracker is not None
@@ -648,7 +1028,22 @@ def run_closed_loop(
         )
         st = HEPSState(pi=v320_pkg.control.PIController(), thermal=tm, ext_tracker=et)
         pkg = v320_pkg
-        parsed = snaps_exp
+        if enable_solar or snaps_exp is None:
+            parsed = snaps_exp
+        else:
+            parsed = {
+                sid: [
+                    v320_pkg.price_planner.PriceInterval(
+                        start=iv.start,
+                        end=iv.end,
+                        price=iv.price,
+                        outdoor_temp=iv.outdoor_temp,
+                        solar_wm2=None,
+                    )
+                    for iv in arr
+                ]
+                for sid, arr in snaps_exp.items()
+            }
 
     settings = pkg.settings
     planner = pkg.price_planner
@@ -689,25 +1084,25 @@ def run_closed_loop(
         ext_firing_true = False
         sol_win = 0.0
 
-        if ext_scenario == "ref_house_real_dist":
-            stove_room_ex = (
-                max(0.0, (s["stove_room_temp"] - s["indoor"]))
-                if (s.get("stove_room_temp") is not None and s.get("indoor") is not None)
+        if ext_scenario == "ref_real_dist":
+            kok_ex = (
+                max(0.0, (s["aux_room1_temp"] - s["indoor"]))
+                if (s.get("aux_room1_temp") is not None and s.get("indoor") is not None)
                 else 0.0
             )
-            if stove_room_ex >= 2.0:
+            if kok_ex >= 2.0:
                 q_ext_thermal += 2.0
-                room_sources_sim.append(("kitchen_stove", "Kitchen stove", stove_room_ex))
+                room_sources_sim.append(("aux_room1", "Aux room 1", kok_ex))
                 ext_firing_true = True
             if (s.get("lvp_power_w") or 0.0) >= 250.0 and s.get(
                 "lvp_climate_state"
             ) not in ("off", "cool", "dry", "fan_only"):
                 pw = float(s["lvp_power_w"])
                 q_ext_thermal += (pw / 1000.0) * 3.0
-                aux_sources_sim.append(("aux_hp_hall", "Hall Aux HP", pw, "heat"))
+                aux_sources_sim.append(("llvp_hall", "Hall LLVP", pw, "heat"))
                 ext_firing_true = True
             elif 30.0 <= (s.get("lvp_power_w") or 0.0) < 200.0 and s.get("lvp_climate_state") == "off":
-                aux_sources_sim.append(("aux_hp_hall", "Hall Aux HP", float(s["lvp_power_w"]), "off"))
+                aux_sources_sim.append(("llvp_hall", "Hall LLVP", float(s["lvp_power_w"]), "off"))
             if s.get("solar_wm2_obs") is not None:
                 sol_win = eff_sol(s["solar_wm2_obs"], now, LAT_REF, LON_REF)
         elif ext_scenario == "braskamin":
@@ -729,11 +1124,11 @@ def run_closed_loop(
             room_sources_sim.append(("kakelugn", "Kakelugn", q_ext_thermal * 2.3))
         elif ext_scenario == "llvp":
             if (ldt.day % 2 == 0) and (17 <= ldt.hour < 20):
-                aux_sources_sim.append(("llvp_1", "Hall Aux HP", 1300.0, "heat"))
+                aux_sources_sim.append(("llvp_1", "Hall LLVP", 1300.0, "heat"))
                 q_ext_thermal = 3.8
                 ext_firing_true = True
             else:
-                aux_sources_sim.append(("llvp_1", "Hall Aux HP", 120.0, "off"))
+                aux_sources_sim.append(("llvp_1", "Hall LLVP", 120.0, "off"))
         elif ext_scenario == "multi_5x":
             # Five simultaneous sources: Braskamin, Kakelugn, 2 LLVP, Solrum
             if (ldt.day % 4 == 1) and (18.0 <= ldt.hour + ldt.minute / 60.0 < 21.0):
@@ -831,8 +1226,9 @@ def run_closed_loop(
 
             if variant == "v320":
                 m = st.thermal
+                m.set_prior_tau_hours(max(12.0, min(150.0, 20.0 * float(inertia))))
                 tau_learned = m.tau_learned_hours
-                if m.tau_valid and tau_learned is not None:
+                if enable_thermal and m.tau_valid and tau_learned is not None:
                     heps_thermal_active = True
                     unc = m.tau_uncertainty_pct or 0.0
                     sess_frac = min(1.0, m.clean_session_count / 6.0)
@@ -869,8 +1265,8 @@ def run_closed_loop(
                     if inject_frozen_sensor:
                         rooms.append(
                             RoomReading(
-                                source_id="sensor.living_room_frozen_temp",
-                                source_name="Living room frozen",
+                                source_id="sensor.aux_room2_frozen_temp",
+                                source_name="Aux room 2 frozen",
                                 temp_c=22.5,
                                 age_seconds=3600.0,
                                 unchanged_seconds=86400.0,
@@ -886,7 +1282,7 @@ def run_closed_loop(
                         rooms.append(
                             RoomReading(
                                 source_id="sensor.trv_sparse",
-                                source_name="Salon TRV",
+                                source_name="Sparse TRV",
                                 temp_c=sparse_last_t,
                                 age_seconds=age_trv,
                                 unchanged_seconds=age_trv,
@@ -903,6 +1299,8 @@ def run_closed_loop(
                                 climate_state=cstate,
                                 hvac_action=("heating" if cstate == "heat" else "off"),
                                 age_seconds=30.0,
+                                power_age_seconds=30.0,
+                                climate_age_seconds=30.0,
                                 valid=True,
                                 source_kind="aux_heatpump",
                             )
@@ -917,7 +1315,7 @@ def run_closed_loop(
                     ext_st.estimated_gain_c,
                     ext_st.estimated_remaining_hours,
                 )
-                if ext_st.sensor_health.get("sensor.living_room_frozen_temp") == "frozen":
+                if ext_st.sensor_health.get("sensor.aux_room2_frozen_temp") == "frozen":
                     frozen_flagged_slots += 1
 
             step_kw: dict[str, Any] = dict(
@@ -931,15 +1329,15 @@ def run_closed_loop(
                 weather_available=s.get("weather_available", True),
                 preheat_on_missing_forecast=settings.PREHEAT_ON_MISSING_FORECAST,
                 preheat_used=preheat_used,
-                currently_braking=(st.heps_applied > 0.0),
+                currently_braking=st.actively_braking,
             )
             if variant == "v320":
                 step_kw.update(
                     tau_hours_override=(tau_active if heps_thermal_active else None),
-                    solar_gain_c_per_100wm2=SOLAR_GAIN_C_PER_100WM2,
-                    external_heat_active=ext_act,
-                    external_heat_gain_c=ext_gain,
-                    external_heat_remaining_hours=ext_rem,
+                    solar_gain_c_per_100wm2=(SOLAR_GAIN_C_PER_100WM2 if enable_solar else 0.0),
+                    external_heat_active=(ext_act if enable_ext_heat else False),
+                    external_heat_gain_c=(ext_gain if enable_ext_heat else 0.0),
+                    external_heat_remaining_hours=(ext_rem if enable_ext_heat else 0.0),
                 )
             decision = planner.plan_heps_step(ivs, now, **step_kw)
 
@@ -1026,9 +1424,11 @@ def run_closed_loop(
 
             pi_k = dict(pi_b)
             if variant == "v320":
-                pi_k["neg_unwind_gain"] = neg_unwind_gain
+                pi_k["neg_unwind_gain"] = neg_unwind_gain if enable_ext_heat else 1.0
                 trig = ext_act if clamp_mode == "active_only" else ext_inh
-                pi_k["neg_integral_clamp"] = neg_integral_clamp if trig else None
+                pi_k["neg_integral_clamp"] = (
+                    neg_integral_clamp if (enable_ext_heat and trig) else None
+                )
             pi_res = st.pi.compute(
                 t_tgt, indoor_obs, t_out, 1.0, now, braking_active=will_off, **pi_k
             )
@@ -1045,6 +1445,12 @@ def run_closed_loop(
                 preheat_h += step_h
             else:
                 mode = "normal"
+
+            st.actively_braking = (
+                decision.action == "braking"
+                and mode == "braking"
+                and st.heps_applied > 0.0
+            )
 
             if mode == "preheating":
                 st.had_preheat = True
@@ -1244,15 +1650,24 @@ def run_closed_loop(
                 "tau_learned": round(tm.tau_learned_hours, 1)
                 if getattr(tm, "tau_learned_hours", None)
                 else None,
-                "tau_ci": [
-                    round(tm.tau_ci_low_hours, 1)
-                    if getattr(tm, "tau_ci_low_hours", None)
+                "tau_iqr": [
+                    round(tm.tau_iqr_low_hours, 1)
+                    if getattr(tm, "tau_iqr_low_hours", None)
                     else None,
-                    round(tm.tau_ci_high_hours, 1)
-                    if getattr(tm, "tau_ci_high_hours", None)
+                    round(tm.tau_iqr_high_hours, 1)
+                    if getattr(tm, "tau_iqr_high_hours", None)
                     else None,
                 ],
                 "tau_unc_pct": getattr(tm, "tau_uncertainty_pct", None),
+                "tau_basis": getattr(tm, "tau_basis", None),
+                "tau_at_bound": getattr(tm, "tau_at_bound", None),
+                "oos_sessions": getattr(tm, "clean_oos_validated_sessions", None),
+                "oos_mae_c": round(tm.clean_oos_mae_c, 3)
+                if getattr(tm, "clean_oos_mae_c", None) is not None
+                else None,
+                "oos_prior_mae_c": round(tm.clean_oos_prior_mae_c, 3)
+                if getattr(tm, "clean_oos_prior_mae_c", None) is not None
+                else None,
                 "tau_valid": getattr(tm, "tau_valid", None),
                 "clean_sessions": getattr(tm, "clean_session_count", None),
                 "ext_rejections": getattr(tm, "external_heat_rejections", None),
@@ -1297,13 +1712,21 @@ def run_bm7_resource_benchmark(slots: list[dict[str, Any]], raw_snaps: list[dict
     from custom_components.pumpsteer.const import (
         CONF_EXTERNAL_HEAT_SOURCES,
         CONTROL_STRATEGY_OPTION,
+        HEPS_EXTERNAL_HEAT_CONTROL_OPTION,
+        HEPS_SOLAR_PLANNING_OPTION,
+        HEPS_THERMAL_COUPLING_OPTION,
         STRATEGY_BASE,
         STRATEGY_HEPS,
     )
     from custom_components.pumpsteer.sensor import PumpSteerSensor
 
     def _bench_profile(
-        name: str, strategy: str, ext_count: int, step_slots: list[dict[str, Any]], cadence_minutes: int = 5
+        name: str,
+        strategy: str,
+        ext_count: int,
+        step_slots: list[dict[str, Any]],
+        cadence_minutes: int = 5,
+        optins_enabled: bool = False,
     ) -> dict[str, Any]:
         clock = [datetime.fromtimestamp(step_slots[0]["ts"], tz=timezone.utc)]
         old_now = ha_dt.now
@@ -1342,6 +1765,15 @@ def run_bm7_resource_benchmark(slots: list[dict[str, Any]], raw_snaps: list[dict
                     "target_temperature": 18.0,
                     "summer_threshold": 15.0,
                     "house_inertia": 2.0,
+                    **(
+                        {
+                            HEPS_THERMAL_COUPLING_OPTION: True,
+                            HEPS_SOLAR_PLANNING_OPTION: True,
+                            HEPS_EXTERNAL_HEAT_CONTROL_OPTION: True,
+                        }
+                        if optins_enabled
+                        else {}
+                    ),
                     **({CONF_EXTERNAL_HEAT_SOURCES: ext_sources} if ext_sources else {}),
                 },
             )
@@ -1479,6 +1911,7 @@ def run_bm7_resource_benchmark(slots: list[dict[str, Any]], raw_snaps: list[dict
             res_row = {
                 "profile": name,
                 "strategy": strategy,
+                "optins_enabled": optins_enabled,
                 "ext_sources": ext_count,
                 "cadence_min": cadence_minutes,
                 "ticks_measured": nt,
@@ -1505,12 +1938,13 @@ def run_bm7_resource_benchmark(slots: list[dict[str, Any]], raw_snaps: list[dict
             ha_dt.now = old_now
 
     results = [
-        _bench_profile("base_0_sources_5min_30d", STRATEGY_BASE, 0, slots, 5),
-        _bench_profile("heps_tier0_0_sources_5min_30d", STRATEGY_HEPS, 0, slots, 5),
-        _bench_profile("heps_tier0_0_sources_1min_24h", STRATEGY_HEPS, 0, slots, 1),
-        _bench_profile("heps_tier2_5_sources_5min_30d", STRATEGY_HEPS, 5, slots, 5),
-        _bench_profile("heps_heavy_20_sources_5min_30d", STRATEGY_HEPS, 20, slots, 5),
-        _bench_profile("heps_heavy_20_sources_1min_24h", STRATEGY_HEPS, 20, slots, 1),
+        _bench_profile("base_0_sources_5min_30d", STRATEGY_BASE, 0, slots, 5, optins_enabled=False),
+        _bench_profile("heps_tier0_default_optins_5min_30d", STRATEGY_HEPS, 0, slots, 5, optins_enabled=False),
+        _bench_profile("heps_tier0_optins_on_5min_30d", STRATEGY_HEPS, 0, slots, 5, optins_enabled=True),
+        _bench_profile("heps_tier0_optins_on_1min_24h", STRATEGY_HEPS, 0, slots, 1, optins_enabled=True),
+        _bench_profile("heps_tier2_5_sources_5min_30d", STRATEGY_HEPS, 5, slots, 5, optins_enabled=True),
+        _bench_profile("heps_heavy_20_sources_5min_30d", STRATEGY_HEPS, 20, slots, 5, optins_enabled=True),
+        _bench_profile("heps_heavy_20_sources_1min_24h", STRATEGY_HEPS, 20, slots, 1, optins_enabled=True),
     ]
     return {"profiles": results}
 
@@ -1522,6 +1956,9 @@ def clean_dict(d: dict[str, Any]) -> dict[str, Any]:
 def main() -> None:
     raw = json.loads(DATA_FULL.read_text(encoding="utf-8"))
     slots = raw["slots"]
+    key_map = json.loads(os.environ.get("PUMPSTEER_KEY_MAP", "{}") or "{}")
+    if key_map:
+        slots = [{key_map.get(k, k): v for k, v in row.items()} for row in slots]
     snaps = raw["price_snapshots"]
 
     if "--only-bm7" in sys.argv[1:]:
@@ -1553,8 +1990,11 @@ def main() -> None:
     prices_obs = [s["price_now"] for s in slots if s.get("price_now") is not None]
     mean_p = sum(prices_obs) / len(prices_obs)
 
+    print("Running BM 0 (beta.2 fixes, 30d upgrade parity, Codex aux counterexamples)...", flush=True)
+    bm0 = run_bm0_review_checks(beta2_pkg, v320_pkg, slots, snaps)
+
     print("Running BM 1 (real Reference House audit + 22->40 GT reconciliation)...", flush=True)
-    bm1 = run_bm1_real_reference_house_audit(v320_pkg, slots)
+    bm1 = run_bm1_reference_audit(v320_pkg, slots)
 
     print("Running BM 2 (causal train/test splits + rolling 10d splits)...", flush=True)
     split_ts = datetime(2026, 11, 23, 0, 0, tzinfo=TZ_STHLM).timestamp()
@@ -1578,7 +2018,7 @@ def main() -> None:
         m_te = sum(x["price_now"] for x in te_sl if x.get("price_now") is not None) / len(te_sl)
         for label, tau_a, in_ov, dist_mode in (
             ("45h_matched_clean", 45.0, 2.25, "none"),
-            ("60h_prior20h_ref_house_dist", 60.0, 1.0, "ref_house_real_dist"),
+            ("60h_prior20h_ref_dist", 60.0, 1.0, "ref_real_dist"),
         ):
             for pre in (False, True):
                 r_pi = run_closed_loop(
@@ -1618,6 +2058,57 @@ def main() -> None:
                     "beta2": clean_dict(r_b2),
                     "tiers": tier_rows,
                 }
+
+    print("Running BM 2b (staged opt-in ablation on splitA)...", flush=True)
+    bm2b: dict[str, Any] = {}
+    m_h1 = sum(x["price_now"] for x in slots_h1 if x.get("price_now") is not None) / len(slots_h1)
+    m_h2 = sum(x["price_now"] for x in slots_h2 if x.get("price_now") is not None) / len(slots_h2)
+    for pre in (False, True):
+        r_pi_a = run_closed_loop(
+            slots=slots_h2, snaps_b2=snaps_b2, snaps_exp=snaps_v320, beta2_pkg=beta2_pkg, v320_pkg=v320_pkg,
+            u_cal=u_cal, mean_p=m_h2, variant="pi", tau_actual=60.0, inertia_override=1.0,
+            preheat=pre, quantize_c=0.1, ext_scenario="ref_real_dist",
+        )
+        r_b2_a = run_closed_loop(
+            slots=slots_h2, snaps_b2=snaps_b2, snaps_exp=snaps_v320, beta2_pkg=beta2_pkg, v320_pkg=v320_pkg,
+            u_cal=u_cal, mean_p=m_h2, variant="beta2", tau_actual=60.0, inertia_override=1.0,
+            preheat=pre, quantize_c=0.1, ext_scenario="ref_real_dist",
+        )
+        stages: dict[str, Any] = {}
+        for st_name, en_th, en_sol, en_ext in (
+            ("stage0_defaults_all_off", False, False, False),
+            ("stage1_thermal_only", True, False, False),
+            ("stage2_solar_only", False, True, False),
+            ("stage3_ext_heat_only", False, False, True),
+            ("stage4_all_optins", True, True, True),
+        ):
+            r_tr_s = run_closed_loop(
+                slots=slots_h1, snaps_b2=snaps_b2, snaps_exp=snaps_v320, beta2_pkg=beta2_pkg, v320_pkg=v320_pkg,
+                u_cal=u_cal, mean_p=m_h1, variant="v320", tau_actual=60.0, inertia_override=1.0,
+                preheat=pre, quantize_c=0.1, tier="tier2", ext_scenario="ref_real_dist",
+                enable_thermal=en_th, enable_solar=en_sol, enable_ext_heat=en_ext,
+            )
+            tm_s = r_tr_s.pop("_thermal_obj")
+            et_s = r_tr_s.pop("_ext_obj")
+            r_te_s = run_closed_loop(
+                slots=slots_h2, snaps_b2=snaps_b2, snaps_exp=snaps_v320, beta2_pkg=beta2_pkg, v320_pkg=v320_pkg,
+                u_cal=u_cal, mean_p=m_h2, variant="v320", tau_actual=60.0, inertia_override=1.0,
+                preheat=pre, quantize_c=0.1, tier="tier2", ext_scenario="ref_real_dist",
+                initial_thermal=tm_s, initial_ext_tracker=et_s, frozen_thermal=True,
+                enable_thermal=en_th, enable_solar=en_sol, enable_ext_heat=en_ext,
+            )
+            r_te_s["vs_pi_pct"] = round(100.0 * (r_pi_a["adj_sek"] - r_te_s["adj_sek"]) / r_pi_a["adj_sek"], 2)
+            r_te_s["vs_b2_sek"] = round(r_b2_a["adj_sek"] - r_te_s["adj_sek"], 2)
+            r_te_s["train_tau"] = r_tr_s.get("tau_learned")
+            r_te_s["train_valid"] = r_tr_s.get("tau_valid")
+            r_te_s["train_oos_sessions"] = r_tr_s.get("oos_sessions")
+            r_te_s["train_oos_mae_c"] = r_tr_s.get("oos_mae_c")
+            stages[st_name] = clean_dict(r_te_s)
+        bm2b[f"preheat_{'on' if pre else 'off'}"] = {
+            "pi": clean_dict(r_pi_a),
+            "beta2": clean_dict(r_b2_a),
+            "stages": stages,
+        }
 
     print("Running BM 3 (15h/45h/90h + heat sources + 5x multi-source)...", flush=True)
     bm3_buildings: dict[str, Any] = {}
@@ -1679,7 +2170,7 @@ def main() -> None:
             u_cal=u_cal, mean_p=mean_p, variant="v320", tau_actual=45.0, inertia_override=2.25, preheat=True, tier="tier2", ext_scenario="braskamin",
             dropout_mid_fire=True,
         )),
-        "frozen_22_5C_living_room_sensor": clean_dict(run_closed_loop(
+        "frozen_22_5C_room2_sensor": clean_dict(run_closed_loop(
             slots=slots, snaps_b2=snaps_b2, snaps_exp=snaps_v320, beta2_pkg=beta2_pkg, v320_pkg=v320_pkg,
             u_cal=u_cal, mean_p=mean_p, variant="v320", tau_actual=45.0, inertia_override=2.25, preheat=True, tier="tier2", ext_scenario="none",
             inject_frozen_sensor=True,
@@ -1752,7 +2243,7 @@ def main() -> None:
                 slots=slots, snaps_b2=snaps_b2, snaps_exp=snaps_v320, beta2_pkg=beta2_pkg, v320_pkg=v320_pkg,
                 u_cal=u_cal, mean_p=mean_p, variant="beta2", tau_actual=45.0, inertia_override=2.25, preheat=False, ext_scenario=src,
             )),
-            "active_only_u2_5": clean_dict(run_closed_loop(
+            "b49960a_u2_5_active_only": clean_dict(run_closed_loop(
                 slots=slots, snaps_b2=snaps_b2, snaps_exp=snaps_v320, beta2_pkg=beta2_pkg, v320_pkg=v320_pkg,
                 u_cal=u_cal, mean_p=mean_p, variant="v320", tau_actual=45.0, inertia_override=2.25, preheat=False, tier="tier2", ext_scenario=src,
                 neg_unwind_gain=2.5, neg_integral_clamp=-1.5, clamp_mode="active_only",
@@ -1769,8 +2260,10 @@ def main() -> None:
 
     res = {
         "u_cal_kw_per_k": round(u_cal, 4),
-        "bm1_real_reference_house_audit": bm1,
+        "bm0_review_checks": bm0,
+        "bm1_real_reference_audit": bm1,
         "bm2_causal_splits_q01": bm2,
+        "bm2b_staged_optins_splitA": bm2b,
         "bm3_buildings_30d": bm3_buildings,
         "bm3_heat_source_profiles_30d": bm3_sources,
         "bm4_sensor_faults": bm4,
@@ -1781,8 +2274,13 @@ def main() -> None:
     (HERE / "v320_verification_results.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
     print("\nSaved ->", HERE / "v320_verification_results.json")
 
+    print("\n=== BM0: REVIEW FIX CHECKS & 30D UPGRADE PARITY ===")
+    print("  beta2_late_entry_and_savings:", bm0["beta2_late_entry_and_savings"])
+    print("  upgrade_parity_full_30d:", bm0["v320_upgrade_parity_full_30d"])
+    print("  codex_aux_counterexamples:", bm0["codex_aux_counterexamples"])
+
     rec = bm1["reconciliation_22_to_40"]
-    print("\n=== BM1: 22->40 GT RECONCILIATION & REFERENCE HOUSE AUDIT ===")
+    print("\n=== BM1: 22->40 GT RECONCILIATION & REAL REFERENCE HOUSE AUDIT ===")
     print("  Reconciliation:", rec)
     for k in ("tier0_basic", "tier1_comfort_sensors", "tier2_full_complementary"):
         v = bm1[k]
@@ -1795,6 +2293,12 @@ def main() -> None:
         for sc, v in d.items():
             t0, t1, t2 = v["tiers"]["tier0"], v["tiers"]["tier1"], v["tiers"]["tier2"]
             print(f"    {sc:34s}: b2={v['beta2']['adj_sek']:.2f} | T0={t0['adj_sek']:.2f}(tau={t0['train_tau']},v={t0['train_valid']},c={t0['train_clean_sessions']}) | T1={t1['adj_sek']:.2f}(tau={t1['train_tau']},v={t1['train_valid']}) | T2={t2['adj_sek']:.2f}(vs_b2={t2['vs_b2_sek']:+.2f},tau={t2['train_tau']},v={t2['train_valid']},c={t2['train_clean_sessions']})")
+
+    print("\n=== BM2b: STAGED OPT-IN ABLATION (splitA, 60h_prior20h_ref_dist) ===")
+    for pk, pv in bm2b.items():
+        print(f"  [{pk}] b2={pv['beta2']['adj_sek']:.2f} pi={pv['pi']['adj_sek']:.2f}")
+        for st_name, sv in pv["stages"].items():
+            print(f"    {st_name:24s}: adj={sv['adj_sek']:.2f} vs_b2={sv['vs_b2_sek']:+.2f} vs_pi={sv['vs_pi_pct']:+.2f}% tau={sv['train_tau']}h valid={sv['train_valid']} oos={sv['train_oos_sessions']} mae={sv['train_oos_mae_c']}")
 
     print("\n=== BM3a: BUILDINGS CONTINUOUS VS 0.1C QUANTIZED ===")
     for k, v in bm3_buildings.items():

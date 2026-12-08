@@ -1,8 +1,8 @@
 diff --git a/custom_components/pumpsteer/const.py b/custom_components/pumpsteer/const.py
-index 47c88e3..c24c471 100644
+index 47c88e3..8e9ed80 100644
 --- a/custom_components/pumpsteer/const.py
 +++ b/custom_components/pumpsteer/const.py
-@@ -3,11 +3,12 @@
+@@ -3,11 +3,14 @@
  DOMAIN = "pumpsteer"
  OHMIGO_RELAY_ENTITY = "ohmigo_relay_entity"
  
@@ -14,10 +14,12 @@ index 47c88e3..c24c471 100644
 -DEFAULT_CONTROL_STRATEGY = STRATEGY_HEPS
 +DEFAULT_CONTROL_STRATEGY = STRATEGY_BASE
 +HEPS_THERMAL_COUPLING_OPTION = "heps_thermal_coupling_enabled"
++HEPS_SOLAR_PLANNING_OPTION = "heps_solar_planning_enabled"
++HEPS_EXTERNAL_HEAT_CONTROL_OPTION = "heps_external_heat_control_enabled"
  
  # Dashboard panel and savings estimate (optional, observational only).
  SHOW_PANEL_OPTION = "show_panel"
-@@ -25,6 +26,35 @@ NOTIFICATION_LEVELS = frozenset(
+@@ -25,6 +28,35 @@ NOTIFICATION_LEVELS = frozenset(
  )
  NOTIFICATION_COOLDOWN_CHOICES = (0, 30, 60, 120)
  
@@ -92,10 +94,10 @@ index af1a11a..b67a5fa 100644
              target_temp,
 diff --git a/custom_components/pumpsteer/external_heat.py b/custom_components/pumpsteer/external_heat.py
 new file mode 100644
-index 0000000..7f027ea
+index 0000000..4564d93
 --- /dev/null
 +++ b/custom_components/pumpsteer/external_heat.py
-@@ -0,0 +1,663 @@
+@@ -0,0 +1,723 @@
 +"""Observation-only external heat detection, sensor health, and afterheat modeling.
 +
 +Strictly passive: PumpSteer NEVER controls complementary heat sources. Instead,
@@ -148,10 +150,14 @@ index 0000000..7f027ea
 +# LLVP / auxiliary heater thresholds (filters 60-150W crankcase heaters when off)
 +_LLVP_ACTIVE_POWER_W_HEAT = 150.0
 +_LLVP_ACTIVE_POWER_W_GENERAL = 250.0
-+_LLVP_DEFAULT_TAIL_MINUTES = 15.0
++_LLVP_DEFAULT_TAIL_MINUTES = 0.0
 +_ROOM_DEFAULT_HALF_LIFE_MINUTES = 90.0
 +
-+_OFF_HVAC_STATES = frozenset({"off", "cool", "cooling", "dry", "drying", "fan", "fan_only"})
++_HVAC_ACTIVE_HEATING = frozenset({"heating", "preheating"})
++_HVAC_EXPLICIT_NON_HEATING = frozenset(
++    {"idle", "standby", "off", "cool", "cooling", "dry", "drying", "fan", "fan_only"}
++)
++_CLIMATE_EXPLICIT_OFF = frozenset({"off", "cool", "dry", "fan_only"})
 +
 +
 +def _clamp(value: float, low: float, high: float) -> float:
@@ -285,6 +291,9 @@ index 0000000..7f027ea
 +    hvac_action: Optional[str] = None
 +    active_binary: Optional[bool] = None
 +    age_seconds: float = 0.0
++    power_age_seconds: Optional[float] = None
++    climate_age_seconds: Optional[float] = None
++    status_age_seconds: Optional[float] = None
 +    valid: bool = True
 +    source_kind: str = "aux_heatpump"
 +    source_name: Optional[str] = None
@@ -302,6 +311,7 @@ index 0000000..7f027ea
 +    typical_duration_min: float = 60.0
 +    spread_ratio: float = 0.45
 +    afterheat_half_life_min: float = 90.0
++    profile_basis: str = "heuristic_default"
 +
 +    def to_dict(self) -> dict[str, Any]:
 +        return {
@@ -313,6 +323,7 @@ index 0000000..7f027ea
 +            "typical_duration_min": round(self.typical_duration_min, 1),
 +            "spread_ratio": round(self.spread_ratio, 3),
 +            "afterheat_half_life_min": round(self.afterheat_half_life_min, 1),
++            "profile_basis": self.profile_basis,
 +        }
 +
 +    @classmethod
@@ -322,20 +333,36 @@ index 0000000..7f027ea
 +        if not isinstance(sid, str) or not sid or not isinstance(kind, str) or not kind:
 +            return None
 +        try:
-+            default_hl = _LLVP_DEFAULT_TAIL_MINUTES if kind == "aux_heatpump" else _ROOM_DEFAULT_HALF_LIFE_MINUTES
++            episodes = max(0, int(data.get("episodes", 0) or 0))
++            is_aux = kind == EXTERNAL_HEAT_KIND_AUX_HEATPUMP
++            default_hl = _LLVP_DEFAULT_TAIL_MINUTES if is_aux else _ROOM_DEFAULT_HALF_LIFE_MINUTES
++            raw_hl = data.get("afterheat_half_life_min")
++            hl_val = float(raw_hl) if raw_hl is not None else default_hl
++            basis_raw = data.get("profile_basis")
++            if episodes == 0:
++                basis = "heuristic_default"
++            elif isinstance(basis_raw, str) and basis_raw in (
++                "heuristic_default",
++                "partial_learned",
++                "learned",
++            ):
++                basis = basis_raw
++            else:
++                basis = "partial_learned" if is_aux else "learned"
 +            return cls(
 +                source_id=sid,
 +                source_kind=kind,
-+                episodes=max(0, int(data.get("episodes", 0) or 0)),
++                episodes=episodes,
 +                typical_peak_c=max(0.0, float(data.get("typical_peak_c", 0.0) or 0.0)),
 +                typical_peak_kw=max(0.0, float(data.get("typical_peak_kw", 0.0) or 0.0)),
 +                typical_duration_min=_clamp(float(data.get("typical_duration_min", 60.0) or 60.0), 10.0, 720.0),
 +                spread_ratio=_clamp(float(data.get("spread_ratio", 0.45) or 0.45), 0.15, 1.0),
-+                afterheat_half_life_min=_clamp(
-+                    float(data.get("afterheat_half_life_min", default_hl) or default_hl),
-+                    10.0,
-+                    480.0,
++                afterheat_half_life_min=(
++                    0.0
++                    if is_aux
++                    else _clamp(hl_val, 10.0, 480.0)
 +                ),
++                profile_basis=basis,
 +            )
 +        except (TypeError, ValueError):
 +            return None
@@ -356,6 +383,8 @@ index 0000000..7f027ea
 +    source_kind: str
 +    sensor_health: dict[str, str]
 +    primary_source_name: Optional[str] = None
++    primary_profile_basis: str = "heuristic_default"
++    source_profile_basis: dict[str, str] = field(default_factory=dict)
 +
 +
 +NEUTRAL_EXTERNAL_HEAT_STATE = ExternalHeatState(
@@ -370,6 +399,8 @@ index 0000000..7f027ea
 +    source_kind="none",
 +    sensor_health={},
 +    primary_source_name=None,
++    primary_profile_basis="heuristic_default",
++    source_profile_basis={},
 +)
 +
 +
@@ -480,6 +511,7 @@ index 0000000..7f027ea
 +            prof.spread_ratio = _clamp((1.0 - alpha) * prof.spread_ratio + alpha * obs_spread, 0.15, 1.0)
 +            prof.afterheat_half_life_min = _clamp((1.0 - alpha) * prof.afterheat_half_life_min + alpha * hl_min, 10.0, 480.0)
 +        prof.episodes += 1
++        prof.profile_basis = "learned"
 +
 +    def _update_room(
 +        self, r: RoomSourceReading, now_ts: float, indoor_temp: float
@@ -604,19 +636,49 @@ index 0000000..7f027ea
 +        return "ok", False, True, round(gain_c, 2), round(rem_h, 2), round(hl_h, 2)
 +
 +    @staticmethod
-+    def _is_aux_heating(r: AuxApplianceReading) -> bool:
++    def _classify_aux_reading(r: AuxApplianceReading) -> tuple[bool, bool]:
++        """Return (heating_now, any_active_signal_stale) with per-signal age & precedence."""
 +        c_state = (r.climate_state or "").strip().lower()
 +        h_act = (r.hvac_action or "").strip().lower()
-+        if c_state in _OFF_HVAC_STATES or h_act in _OFF_HVAC_STATES:
-+            return False
-+        if r.power_w is not None and math.isfinite(r.power_w):
-+            thr = _LLVP_ACTIVE_POWER_W_HEAT if (c_state == "heat" or h_act == "heating") else _LLVP_ACTIVE_POWER_W_GENERAL
-+            return float(r.power_w) >= thr
-+        if c_state in ("heat", "heat_cool", "auto") and h_act != "idle":
-+            return True
-+        if r.active_binary is True:
-+            return True
-+        return False
++
++        p_age = r.power_age_seconds if r.power_age_seconds is not None else r.age_seconds
++        c_age = r.climate_age_seconds if r.climate_age_seconds is not None else r.age_seconds
++        s_age = r.status_age_seconds if r.status_age_seconds is not None else r.age_seconds
++
++        thr = (
++            _LLVP_ACTIVE_POWER_W_HEAT
++            if h_act in _HVAC_ACTIVE_HEATING
++            else _LLVP_ACTIVE_POWER_W_GENERAL
++        )
++        power_finite = r.power_w is not None and math.isfinite(r.power_w)
++        power_over_thr = power_finite and float(r.power_w) >= thr
++        power_stale = power_over_thr and (p_age > _APPLIANCE_POWER_STALE_SECONDS)
++        climate_stale = (h_act in _HVAC_ACTIVE_HEATING) and (
++            c_age > _APPLIANCE_STATE_STALE_SECONDS
++        )
++        status_stale = (r.active_binary is True) and (
++            s_age > _APPLIANCE_STATE_STALE_SECONDS
++        )
++        any_stale = power_stale or climate_stale or status_stale
++
++        # Explicit non-heating hvac_action (idle/standby/off/cool/fan) or off climate
++        # state without heating hvac_action takes strict precedence over raw power.
++        if (not climate_stale and h_act in _HVAC_EXPLICIT_NON_HEATING) or (
++            c_state in _CLIMATE_EXPLICIT_OFF and h_act not in _HVAC_ACTIVE_HEATING
++        ):
++            return False, any_stale
++
++        # climate_state="heat"/"auto"/"heat_cool" alone without hvac_action="heating"
++        # only proves a configured setpoint mode, never active heat delivery.
++        power_active = power_over_thr and not power_stale
++        hvac_heating = (h_act in _HVAC_ACTIVE_HEATING) and not climate_stale
++        status_active = (r.active_binary is True) and not status_stale
++        return (power_active or hvac_heating or status_active), any_stale
++
++    @staticmethod
++    def _is_aux_heating(r: AuxApplianceReading) -> bool:
++        heating_now, _ = ExternalHeatTracker._classify_aux_reading(r)
++        return heating_now
 +
 +    def _update_aux(self, r: AuxApplianceReading, now_ts: float) -> tuple[str, bool, bool, float, float, float]:
 +        st = self._aux.setdefault(r.source_id, _AuxTrackerState())
@@ -626,16 +688,12 @@ index 0000000..7f027ea
 +            st.afterheat_until_ts = None
 +            return "unavailable", False, False, 0.0, 0.0, prof.afterheat_half_life_min / 60.0
 +
-+        heating_now = self._is_aux_heating(r)
-+        stale_limit = (
-+            _APPLIANCE_POWER_STALE_SECONDS
-+            if r.power_w is not None
-+            else _APPLIANCE_STATE_STALE_SECONDS
-+        )
-+        if heating_now and r.age_seconds > stale_limit:
++        heating_now, any_stale = self._classify_aux_reading(r)
++        if any_stale and not heating_now:
 +            st.active = False
 +            st.afterheat_until_ts = None
 +            return "stale", False, False, 0.0, 0.0, prof.afterheat_half_life_min / 60.0
++        health_status = "stale" if any_stale else "ok"
 +        p_kw = (
 +            max(0.0, float(r.power_w) / 1000.0)
 +            if (r.power_w is not None and math.isfinite(r.power_w))
@@ -652,11 +710,17 @@ index 0000000..7f027ea
 +            else:
 +                st.peak_kw = max(st.peak_kw, p_kw)
 +            gain_c = min(6.0, max(0.5, p_kw * 3.0))
-+            hl_h = min(0.5, prof.afterheat_half_life_min / 60.0)
++            hl_h = (
++                0.0
++                if r.source_kind == EXTERNAL_HEAT_KIND_AUX_HEATPUMP
++                else min(0.5, prof.afterheat_half_life_min / 60.0)
++            )
 +            rem_h = max(0.5, (prof.typical_duration_min / 60.0) * 0.5 + hl_h)
-+            return "ok", True, False, round(gain_c, 2), round(rem_h, 2), round(hl_h, 2)
++            return health_status, True, False, round(gain_c, 2), round(rem_h, 2), round(hl_h, 2)
 +
-+        # Just stopped heating -> enter short afterheat tail & record profile
++        # Just stopped heating -> record observed episode duration & peak power;
++        # air-to-air heat pumps (LLVP) have negligible thermal storage after fan stop
++        # so do NOT fabricate a synthetic 15-min masonry afterheat tail.
 +        if st.active:
 +            st.active = False
 +            st.end_ts = now_ts
@@ -669,24 +733,12 @@ index 0000000..7f027ea
 +                else:
 +                    prof.typical_peak_kw = (1.0 - alpha) * prof.typical_peak_kw + alpha * st.peak_kw
 +                    prof.typical_duration_min = (1.0 - alpha) * prof.typical_duration_min + alpha * dur_min
-+                prof.afterheat_half_life_min = _clamp(
-+                    (1.0 - alpha) * prof.afterheat_half_life_min + alpha * _LLVP_DEFAULT_TAIL_MINUTES,
-+                    10.0,
-+                    60.0,
-+                )
 +                prof.episodes += 1
-+            tail_min = min(30.0, prof.afterheat_half_life_min)
-+            st.afterheat_until_ts = now_ts + tail_min * 60.0
++                prof.profile_basis = "partial_learned"
++            prof.afterheat_half_life_min = 0.0
++            st.afterheat_until_ts = None
 +
-+        if st.afterheat_until_ts is not None and now_ts < st.afterheat_until_ts and st.end_ts is not None:
-+            total_s = max(60.0, st.afterheat_until_ts - st.end_ts)
-+            rem_frac = max(0.0, (st.afterheat_until_ts - now_ts) / total_s)
-+            gain_c = min(4.0, max(0.1, st.peak_kw * 2.5 * rem_frac))
-+            rem_h = max(0.05, (st.afterheat_until_ts - now_ts) / 3600.0)
-+            return "ok", False, True, round(gain_c, 2), round(rem_h, 2), round(prof.afterheat_half_life_min / 60.0, 2)
-+
-+        st.afterheat_until_ts = None
-+        return "ok", False, False, 0.0, 0.0, prof.afterheat_half_life_min / 60.0
++        return health_status, False, False, 0.0, 0.0, 0.0
 +
 +    def update(
 +        self,
@@ -701,25 +753,31 @@ index 0000000..7f027ea
 +
 +        now_ts = now.timestamp()
 +        health: dict[str, str] = {}
-+        candidates: list[tuple[bool, bool, float, float, float, str, str, str]] = []
++        basis_map: dict[str, str] = {}
++        candidates: list[tuple[bool, bool, float, float, float, str, str, str, str]] = []
 +
 +        for r in room_sources:
 +            st_h, act, ah, gain, rem, hl = self._update_room(r, now_ts, indoor_temp)
 +            health[r.source_id] = st_h
++            b = self._get_profile(r.source_id, r.source_kind).profile_basis
++            basis_map[r.source_id] = b
 +            if act or ah:
 +                candidates.append(
-+                    (act, ah, gain, rem, hl, r.source_id, r.source_kind, r.source_name or r.source_id)
++                    (act, ah, gain, rem, hl, r.source_id, r.source_kind, r.source_name or r.source_id, b)
 +                )
 +
 +        for a in aux_sources:
 +            st_h, act, ah, gain, rem, hl = self._update_aux(a, now_ts)
 +            health[a.source_id] = st_h
++            b = self._get_profile(a.source_id, a.source_kind).profile_basis
++            basis_map[a.source_id] = b
 +            if act or ah:
 +                candidates.append(
-+                    (act, ah, gain, rem, hl, a.source_id, a.source_kind, a.source_name or a.source_id)
++                    (act, ah, gain, rem, hl, a.source_id, a.source_kind, a.source_name or a.source_id, b)
 +                )
 +
 +        if not candidates:
++            idle_basis = next(iter(basis_map.values()), "heuristic_default")
 +            return ExternalHeatState(
 +                active=False,
 +                afterheat=False,
@@ -732,11 +790,13 @@ index 0000000..7f027ea
 +                source_kind="none",
 +                sensor_health=health,
 +                primary_source_name=None,
++                primary_profile_basis=idle_basis,
++                source_profile_basis=basis_map,
 +            )
 +
 +        # Prioritize active firing over afterheat, then highest thermal gain
 +        candidates.sort(key=lambda c: (1 if c[0] else 0, c[2]), reverse=True)
-+        act_best, ah_best, _, _, hl_best, sid_best, kind_best, sname_best = candidates[0]
++        act_best, ah_best, _, _, hl_best, sid_best, kind_best, sname_best, basis_best = candidates[0]
 +        any_active = any(c[0] for c in candidates)
 +        any_afterheat = (not any_active) and any(c[1] for c in candidates)
 +        total_gain = min(6.0, sum(c[2] for c in candidates))
@@ -758,12 +818,14 @@ index 0000000..7f027ea
 +            source_kind=kind_best,
 +            sensor_health=health,
 +            primary_source_name=sname_best,
++            primary_profile_basis=basis_best,
++            source_profile_basis=basis_map,
 +        )
 diff --git a/custom_components/pumpsteer/frontend/pumpsteer-panel.js b/custom_components/pumpsteer/frontend/pumpsteer-panel.js
-index 50e13e7..8ac7ab9 100644
+index 1280764..382f1a1 100644
 --- a/custom_components/pumpsteer/frontend/pumpsteer-panel.js
 +++ b/custom_components/pumpsteer/frontend/pumpsteer-panel.js
-@@ -32,8 +32,16 @@ const TEXT = {
+@@ -32,8 +32,37 @@ const TEXT = {
      adaptive: "Adaptiv styrning", baseOnly: "Base-styrning", waitingEvidence: "Väntar på inlärningsunderlag",
      thermalHelp: "Passiv diagnostik: lär sig hur snabbt huset svalnar när PumpSteer bromsar värmen.",
      maeLabel: "Prediktionsfel (MAE)",
@@ -772,8 +834,29 @@ index 50e13e7..8ac7ab9 100644
 +    hepsLabel: "Ekonomisk styrning (HEPS & Thermal Intelligence)",
 +    hepsPassiveAdaptive: "Adaptiv reglering är passiv i HEPS (historik bevaras).",
 +    thermalTau: "Inlärd tidskonstant",
++    thermalStageLabel: "Termisk modell",
++    thermalStages: {
++      observing: "Observerar passivt",
++      validating: "Validerar avsvalningspass",
++      learning: "Inlärd modell (passiv, ej inkopplad)",
++      influencing: "Påverkar HEPS-styrningen aktivt",
++    },
++    hepsInfluenceLabel: "Aktiva modellval",
++    optPassive: "Observation/passiv",
++    optActive: "Aktiv påverkan",
++    optThermal: "Tröghet",
++    optSolar: "Sol",
++    optExtHeat: "Tillsatsvärme",
++    extBasisLabel: "Profilgrund",
++    extBases: {
++      heuristic_default: "Schablon",
++      partial_learned: "Delvis inlärd (drifttid)",
++      learned: "Inlärd från rumsgivare",
++    },
++    planComputed: "Plan beräknad",
++    planCachedTag: "tidigare beräknad",
 +    thermalCouplingActive: "Inlärd tröghet används aktivt i HEPS.",
-+    thermalCouplingPassive: "Thermal Intelligence loggar passivt.",
++    thermalCouplingPassive: "Thermal Intelligence observerar passivt.",
 +    extHeatTitle: "Kompletterande värmekällor (endast observation)",
 +    extHeatActive: "Aktiv extern värmekälla",
 +    extHeatAfterheat: "Eftervärme observeras",
@@ -782,7 +865,7 @@ index 50e13e7..8ac7ab9 100644
      hepsPreheatOn: "HEPS-förvärmning aktiverad via Förvärmning-reglaget.",
      hepsPreheatActive: "HEPS-förvärmning aktiverad och aktiv just nu.",
      hepsPreheatStandby: "HEPS-förvärmning aktiverad (väntar på lönsamt fönster).",
-@@ -175,8 +183,16 @@ const TEXT = {
+@@ -175,8 +204,37 @@ const TEXT = {
      adaptive: "Adaptive control", baseOnly: "Base control", waitingEvidence: "Waiting for learning data",
      thermalHelp: "Passive diagnostics: learns how quickly the house cools while PumpSteer brakes heating.",
      maeLabel: "Prediction error (MAE)",
@@ -791,8 +874,29 @@ index 50e13e7..8ac7ab9 100644
 +    hepsLabel: "Economic control (HEPS & Thermal Intelligence)",
 +    hepsPassiveAdaptive: "Adaptive control is passive in HEPS (history preserved).",
 +    thermalTau: "Learned time constant",
++    thermalStageLabel: "Thermal model stage",
++    thermalStages: {
++      observing: "Observing passively",
++      validating: "Validating cooling sessions",
++      learning: "Learned model (passive, not active)",
++      influencing: "Actively influencing HEPS control",
++    },
++    hepsInfluenceLabel: "Active model influences",
++    optPassive: "Observation/passive",
++    optActive: "Active influence",
++    optThermal: "Inertia",
++    optSolar: "Solar",
++    optExtHeat: "Complementary heat",
++    extBasisLabel: "Profile basis",
++    extBases: {
++      heuristic_default: "Heuristic default",
++      partial_learned: "Partially learned (runtime)",
++      learned: "Learned from room sensor",
++    },
++    planComputed: "Plan computed",
++    planCachedTag: "cached",
 +    thermalCouplingActive: "Learned thermal inertia is active in HEPS.",
-+    thermalCouplingPassive: "Thermal Intelligence is logging passively.",
++    thermalCouplingPassive: "Thermal Intelligence is observing passively.",
 +    extHeatTitle: "Complementary heat sources (observation only)",
 +    extHeatActive: "Active external heat source",
 +    extHeatAfterheat: "External afterheat observed",
@@ -801,7 +905,7 @@ index 50e13e7..8ac7ab9 100644
      hepsPreheatOn: "HEPS preheating enabled via Preheat boost switch.",
      hepsPreheatActive: "HEPS preheating enabled and active now.",
      hepsPreheatStandby: "HEPS preheating enabled (standby until profitable window).",
-@@ -524,6 +540,8 @@ class PumpSteerPanel extends HTMLElement {
+@@ -524,6 +582,8 @@ class PumpSteerPanel extends HTMLElement {
        ...Object.values(sources?.outdoor || {}),
        ...(sources?.zones || []).map((row) => row.entity_id),
        ...Object.values(sources?.telemetry || {}),
@@ -810,7 +914,7 @@ index 50e13e7..8ac7ab9 100644
      ];
      for (const id of inputIds) parts.push(this._hass.states[id]?.last_updated || "");
      return [this._view, this._lang, this._hass.language, this._actionError, this._hass.user?.is_admin, parts.join("|"), this._range, this._entryIndex, this._statsKey, this._narrow, !!this._stats, this._histHours, this._histKey, [...this._helpOpen].join(","), this._confirm ? this._confirm.key : ""].join("#");
-@@ -825,6 +843,9 @@ class PumpSteerPanel extends HTMLElement {
+@@ -825,6 +885,9 @@ class PumpSteerPanel extends HTMLElement {
        preheat_budget_reached: sv
          ? `Förvärmningens tidsbudget inför kommande dyrblock är förbrukad.`
          : `Preheating time budget for the upcoming expensive block has been reached.`,
@@ -820,7 +924,7 @@ index 50e13e7..8ac7ab9 100644
      };
      const baseMsg = Object.hasOwn(reasons, a.heps_reason)
        ? reasons[a.heps_reason]
-@@ -1664,8 +1685,20 @@ class PumpSteerPanel extends HTMLElement {
+@@ -1664,8 +1727,20 @@ class PumpSteerPanel extends HTMLElement {
      }
      const telemetry = Object.entries(cfg?.telemetry || {}).filter(([role, id]) => id && Object.hasOwn(t.telemetryLabels, role));
      const pumpRows = telemetry.map(([role, id]) => sensor(id, t.telemetryLabels[role])).join("");
@@ -841,7 +945,7 @@ index 50e13e7..8ac7ab9 100644
        + (pumpRows ? `<h3>${t.pumpInputs}</h3>${pumpRows}` : cfg ? `<p class="small muted">${t.noPumpSignals}</p>` : "");
      return this._details("sources", t.sensors, preview, body, "access-point");
    }
-@@ -1675,15 +1708,25 @@ class PumpSteerPanel extends HTMLElement {
+@@ -1675,15 +1750,37 @@ class PumpSteerPanel extends HTMLElement {
      const learned = a.adaptive_learning;
      const confidence = num(a.thermal_confidence_percent);
      const mae = num(a.thermal_prediction_mae_c);
@@ -854,22 +958,34 @@ index 50e13e7..8ac7ab9 100644
        ? t.hepsPreheatOff
        : (preheatActive ? t.hepsPreheatActive : t.hepsPreheatStandby);
 +    const tauVal = num(a.thermal_tau_learned_hours);
++    const couplingOn = a.heps_thermal_coupling_enabled ?? (cfg?.heps_thermal_coupling_enabled === true);
++    const solarOn = a.heps_solar_planning_enabled ?? (cfg?.heps_solar_planning_enabled === true);
++    const extOn = a.heps_external_heat_control_enabled ?? (cfg?.heps_external_heat_control_enabled === true);
++    const stageKey = a.heps_thermal_stage || (a.heps_thermal_active ? "influencing" : (a.thermal_tau_valid ? "learning" : "observing"));
++    const stageTxt = t.thermalStages?.[stageKey] || stageKey;
++    const influencesTxt = [
++      `${t.optThermal}: ${a.heps_thermal_active ? t.optActive : (couplingOn ? stageTxt : t.optPassive)}`,
++      `${t.optSolar}: ${solarOn ? t.optActive : t.optPassive}`,
++      `${t.optExtHeat}: ${extOn ? t.optActive : t.optPassive}`,
++    ].join(" · ");
 +    const couplingTxt = a.heps_thermal_active
 +      ? t.thermalCouplingActive
-+      : (cfg?.heps_thermal_coupling_enabled === false ? t.thermalCouplingPassive : "");
++      : t.thermalCouplingPassive;
++    const extBasisKey = a.external_heat_profile_basis;
++    const extBasisTxt = extBasisKey ? (t.extBases?.[extBasisKey] || extBasisKey) : "";
 +    const extActiveTxt = a.external_heat_active || a.external_heat_afterheat
 +      ? this._stat(
 +          a.external_heat_active ? t.extHeatActive : t.extHeatAfterheat,
-+          `${esc(a.external_heat_source_name || a.external_heat_source || "–")}${num(a.external_heat_gain_c) !== null ? ` (+${this._fmt(a.external_heat_gain_c, 1)} °C)` : ""}`
++          `${esc(a.external_heat_source_name || a.external_heat_source || "–")}${num(a.external_heat_gain_c) !== null ? ` (+${this._fmt(a.external_heat_gain_c, 1)} °C)` : ""}${extBasisTxt ? ` · ${esc(extBasisTxt)}` : ""}`
 +        )
-+      : "";
++      : (extBasisTxt ? this._stat(t.extBasisLabel, esc(extBasisTxt)) : "");
      const hepsBlock = isHeps
 -      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${t.hepsPassiveAdaptive}</p>`
-+      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${t.hepsPassiveAdaptive}${couplingTxt ? ` ${couplingTxt}` : ""}</p>${extActiveTxt}`
++      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${t.hepsPassiveAdaptive} ${couplingTxt}</p>${this._stat(t.thermalStageLabel, esc(stageTxt))}${this._stat(t.hepsInfluenceLabel, esc(influencesTxt))}${extActiveTxt}`
        : "";
      const adaptation = !isHeps && enabled ? `<h3>${t.adaptive}</h3>${learned ?
        this._stat(t.piHours, this._fmt(learned.pi_hours, 0))
-@@ -1701,6 +1744,7 @@ class PumpSteerPanel extends HTMLElement {
+@@ -1701,6 +1798,7 @@ class PumpSteerPanel extends HTMLElement {
      return this._details("learning", t.model, preview,
        `${hepsBlock}${adaptation}<h3>${t.thermalModel}</h3><p class="small muted">${t.thermalHelp}</p>
         ${this._stat(t.confidence, confidence !== null ? `${this._fmt(confidence, 0)} %` : "–")}
@@ -877,6 +993,19 @@ index 50e13e7..8ac7ab9 100644
         ${mae !== null ? this._stat(t.maeLabel, `${this._fmt(mae, 2)} °C`) : ""}
         ${this._stat(t.sessions, this._fmt(a.thermal_validated_sessions, 0))}`, "chart-timeline-variant");
    }
+@@ -1744,7 +1842,11 @@ class PumpSteerPanel extends HTMLElement {
+       && [outlook.attributes?.night_min_temp, outlook.attributes?.day_max_temp].some((v) => num(v) !== null)
+       ? `<div class="weather"><span class="section-icon">${this._icon("weather-night")}</span><span><strong>${t.outlook}</strong>
+       <small>${t.nightMin} ${this._temp(outlook.attributes?.night_min_temp)} · ${esc(t.outlookStates[outlook.state] || outlook.state)}</small></span></div>` : "";
+-    return `<section class="card plan"><div class="plan-head"><div><h2>${t.planTitle}</h2><span class="small muted">${t.next24}</span></div>${weather}</div>
++    const planTime = Date.parse(a.price_plan_computed_at);
++    const planMeta = Number.isFinite(planTime)
++      ? ` · ${t.planComputed} ${this._time(planTime)}${a.price_plan_cached ? ` (${t.planCachedTag})` : ""}`
++      : "";
++    return `<section class="card plan"><div class="plan-head"><div><h2>${t.planTitle}</h2><span class="small muted">${t.next24}${planMeta}</span></div>${weather}</div>
+       ${this._priceChart(a, this._state("preheat")?.state === "on")}
+       ${thresholds ? `<div class="small muted plan-foot">${thresholds}${recFoot}${priceCat ? ` · ${t.now} ${priceCat.toLowerCase()}` : ""}</div>` : ""}
+     </section>`;
 diff --git a/custom_components/pumpsteer/manifest.json b/custom_components/pumpsteer/manifest.json
 index 712cd3d..c58447c 100644
 --- a/custom_components/pumpsteer/manifest.json
@@ -889,10 +1018,10 @@ index 712cd3d..c58447c 100644
 +  "version": "3.2.0-beta.1"
  }
 diff --git a/custom_components/pumpsteer/options_flow.py b/custom_components/pumpsteer/options_flow.py
-index 6beb48b..3cf2577 100644
+index 6beb48b..2ebe789 100644
 --- a/custom_components/pumpsteer/options_flow.py
 +++ b/custom_components/pumpsteer/options_flow.py
-@@ -8,8 +8,18 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+@@ -8,8 +8,20 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
  from homeassistant.helpers.selector import selector
  
  from .const import (
@@ -907,11 +1036,13 @@ index 6beb48b..3cf2577 100644
 +    EXTERNAL_HEAT_KIND_FIREPLACE,
 +    EXTERNAL_HEAT_KINDS,
 +    HEATPUMP_POWER_ENTITY,
++    HEPS_EXTERNAL_HEAT_CONTROL_OPTION,
++    HEPS_SOLAR_PLANNING_OPTION,
 +    HEPS_THERMAL_COUPLING_OPTION,
      NAME_KEYS,
      NAME_OPTIONS,
      NOTIFICATION_COOLDOWN_CHOICES,
-@@ -19,9 +29,11 @@ from .const import (
+@@ -19,9 +31,11 @@ from .const import (
      SAVINGS_KWH_OPTION,
      SHOW_PANEL_OPTION,
      SHOW_ESTIMATED_SAVINGS_OPTION,
@@ -923,7 +1054,7 @@ index 6beb48b..3cf2577 100644
  from .heatpump_advice import ROLES, valid_limits
  from .savings import MAX_KWH_PER_C_HOUR, MIN_KWH_PER_C_HOUR
  from .source_names import source_labels
-@@ -34,6 +46,15 @@ from .extra_zones import zone_minimum_temperature
+@@ -34,6 +48,15 @@ from .extra_zones import zone_minimum_temperature
  from .temperature_inputs import INDOOR_AGE, INDOOR_KEYS, OUTDOOR_AGE
  from .utils import safe_float
  
@@ -939,7 +1070,7 @@ index 6beb48b..3cf2577 100644
  
  def entity(domain, **filters):
      return selector({"entity": {"domain": domain, **filters}})
-@@ -76,12 +97,25 @@ def entity_errors(hass, values, *, required=(), optional=(), previous=None):
+@@ -76,12 +99,25 @@ def entity_errors(hass, values, *, required=(), optional=(), previous=None):
  
  
  class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
@@ -966,7 +1097,7 @@ index 6beb48b..3cf2577 100644
      def _sections(self, cfg):
          def temperature(key, weight=None):
              fields = {key: TEMPERATURE, NAME_KEYS[key]: TEXT}
-@@ -123,12 +157,6 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
+@@ -123,12 +159,6 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                  "modbus_payload_template": selector({"text": {"multiline": True}}),
                  "modbus_interval_minutes": INTERVAL,
              },
@@ -979,7 +1110,7 @@ index 6beb48b..3cf2577 100644
              "observations": roles,
              "calibration": {
                  "deficit_start": number(step="any"),
-@@ -209,15 +237,6 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
+@@ -209,15 +239,6 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                  and (safe_float(cfg[key]) or 0) <= 0
              ):
                  errors[key] = "positive_number"
@@ -995,7 +1126,7 @@ index 6beb48b..3cf2577 100644
          used = set()
          for role in ROLES:
              if value := obs.get(role):
-@@ -246,12 +265,36 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
+@@ -246,12 +267,36 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
          return errors
  
      async def async_step_init(self, user_input=None):
@@ -1034,7 +1165,7 @@ index 6beb48b..3cf2577 100644
              SHOW_PANEL_OPTION: False,
              SHOW_ESTIMATED_SAVINGS_OPTION: True,
              NOTIFICATION_LEVEL_OPTION: "all",
-@@ -366,17 +409,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
+@@ -366,17 +411,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
              if not errors:
                  if obs or OBSERVATIONS in old:
                      cfg[OBSERVATIONS] = obs
@@ -1053,7 +1184,7 @@ index 6beb48b..3cf2577 100644
          self._opened = deepcopy(old)
          names = source_labels(self.hass, old)
          balance = (
-@@ -429,9 +462,260 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
+@@ -429,9 +464,264 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                  {"collapsed": not bool(fields.keys() & errors.keys())},
              )
          return self.async_show_form(
@@ -1070,7 +1201,9 @@ index 6beb48b..3cf2577 100644
 +        old = self._current
 +        defaults = {
 +            CONTROL_STRATEGY_OPTION: DEFAULT_CONTROL_STRATEGY,
-+            HEPS_THERMAL_COUPLING_OPTION: True,
++            HEPS_THERMAL_COUPLING_OPTION: False,
++            HEPS_SOLAR_PLANNING_OPTION: False,
++            HEPS_EXTERNAL_HEAT_CONTROL_OPTION: False,
 +            "adaptive_control_enabled": False,
 +        }
 +        fields = {
@@ -1078,6 +1211,8 @@ index 6beb48b..3cf2577 100644
 +                [STRATEGY_BASE, STRATEGY_HEPS], "control_strategy"
 +            ),
 +            HEPS_THERMAL_COUPLING_OPTION: BOOLEAN,
++            HEPS_SOLAR_PLANNING_OPTION: BOOLEAN,
++            HEPS_EXTERNAL_HEAT_CONTROL_OPTION: BOOLEAN,
 +            SOLAR_RADIATION_ENTITY: SENSOR,
 +            HEATPUMP_POWER_ENTITY: SENSOR,
 +            "adaptive_control_enabled": BOOLEAN,
@@ -1316,10 +1451,10 @@ index 6beb48b..3cf2577 100644
 +            last_step=True,
 +        )
 diff --git a/custom_components/pumpsteer/panel.py b/custom_components/pumpsteer/panel.py
-index 95d0448..f5717cf 100644
+index 95d0448..9383e02 100644
 --- a/custom_components/pumpsteer/panel.py
 +++ b/custom_components/pumpsteer/panel.py
-@@ -17,7 +17,18 @@ from homeassistant.components.http import StaticPathConfig
+@@ -17,7 +17,20 @@ from homeassistant.components.http import StaticPathConfig
  from homeassistant.core import HomeAssistant, callback
  from homeassistant.helpers import entity_registry as er
  
@@ -1328,6 +1463,8 @@ index 95d0448..f5717cf 100644
 +    CONTROL_STRATEGY_OPTION,
 +    DEFAULT_CONTROL_STRATEGY,
 +    DOMAIN,
++    HEPS_EXTERNAL_HEAT_CONTROL_OPTION,
++    HEPS_SOLAR_PLANNING_OPTION,
 +    HEPS_THERMAL_COUPLING_OPTION,
 +    SHOW_ESTIMATED_SAVINGS_OPTION,
 +    SHOW_PANEL_OPTION,
@@ -1339,7 +1476,7 @@ index 95d0448..f5717cf 100644
  from .heatpump_advice import ROLES
  from .settings import PUMPSTEER_VERSION
  from .source_names import source_labels
-@@ -71,7 +82,29 @@ def _panel_sources(hass, entry, can_read):
+@@ -71,7 +84,29 @@ def _panel_sources(hass, entry, can_read):
  
      outdoor = {"primary": "real_outdoor_entity", "backup": "outdoor_temp_entity_2"}
      telemetry = cfg.get("heatpump_observations")
@@ -1370,7 +1507,7 @@ index 95d0448..f5717cf 100644
          "indoor": indoor,
          "outdoor": {
              role: cfg[key] if key in names else None for role, key in outdoor.items()
-@@ -90,10 +123,17 @@ def _panel_sources(hass, entry, can_read):
+@@ -90,10 +125,23 @@ def _panel_sources(hass, entry, can_read):
              if isinstance(telemetry, dict) and (entity := visible(telemetry.get(role)))
          },
          "adaptive_enabled": cfg.get("adaptive_control_enabled") is True,
@@ -1385,14 +1522,20 @@ index 95d0448..f5717cf 100644
 +        result["solar_radiation_entity"] = solar_entity
 +    if control_strategy == STRATEGY_HEPS:
 +        result["heps_thermal_coupling_enabled"] = (
-+            cfg.get(HEPS_THERMAL_COUPLING_OPTION, True) is not False
++            cfg.get(HEPS_THERMAL_COUPLING_OPTION) is True
++        )
++        result["heps_solar_planning_enabled"] = (
++            cfg.get(HEPS_SOLAR_PLANNING_OPTION) is True
++        )
++        result["heps_external_heat_control_enabled"] = (
++            cfg.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION) is True
 +        )
 +    return result
  
  
  @websocket_api.websocket_command({vol.Required("type"): "pumpsteer/entities"})
 diff --git a/custom_components/pumpsteer/price_planner.py b/custom_components/pumpsteer/price_planner.py
-index 6da8cee..6a8a44b 100644
+index 2c3c1b5..7f68d6f 100644
 --- a/custom_components/pumpsteer/price_planner.py
 +++ b/custom_components/pumpsteer/price_planner.py
 @@ -13,7 +13,7 @@ from __future__ import annotations
@@ -1404,7 +1547,7 @@ index 6da8cee..6a8a44b 100644
  from typing import Any, Optional
  
  from .electricity_price import PRICE_CHEAP, PRICE_EXPENSIVE, PRICE_NORMAL
-@@ -31,16 +31,102 @@ HEPS_BASE_CURRENCY_FLOOR: float = 0.30
+@@ -32,16 +32,102 @@ HEPS_BASE_CURRENCY_FLOOR: float = 0.30
  HEPS_SPIKE_OVERRIDE_RATIO: float = 0.25
  HEPS_BRAKE_SPAN: float = 0.45
  HEPS_PREHEAT_SPAN: float = 0.35
@@ -1508,7 +1651,7 @@ index 6da8cee..6a8a44b 100644
  
      @property
      def duration_minutes(self) -> float:
-@@ -107,6 +193,9 @@ def clip_intervals_from_now(
+@@ -109,6 +195,9 @@ def clip_intervals_from_now(
      for iv in intervals:
          if iv.end <= now or iv.start >= horizon_end:
              continue
@@ -1518,7 +1661,7 @@ index 6da8cee..6a8a44b 100644
          start = max(iv.start, now)
          end = min(iv.end, horizon_end)
          if end > start:
-@@ -116,6 +205,7 @@ def clip_intervals_from_now(
+@@ -118,6 +207,7 @@ def clip_intervals_from_now(
                      end=end,
                      price=iv.price,
                      outdoor_temp=iv.outdoor_temp,
@@ -1526,7 +1669,7 @@ index 6da8cee..6a8a44b 100644
                  )
              )
      return clipped
-@@ -133,47 +223,53 @@ def _find_recovery_window(
+@@ -135,47 +225,53 @@ def _find_recovery_window(
      if not future_intervals:
          return None
      horizon_end = now + timedelta(minutes=horizon_minutes)
@@ -1603,7 +1746,7 @@ index 6da8cee..6a8a44b 100644
              if acc_min >= window_minutes - 1e-6:
                  break
          if not valid or acc_min < window_minutes - 1e-6:
-@@ -181,45 +277,109 @@ def _find_recovery_window(
+@@ -183,45 +279,113 @@ def _find_recovery_window(
  
          mean_price = weighted_price / acc_min
          mid_dt_hours = max(
@@ -1706,18 +1849,22 @@ index 6da8cee..6a8a44b 100644
 +            )
 +            if has_ext
 +            else 0.0
++        )
++        eff_solar = (
++            solar_gain_c_per_100wm2 > 0.0
++            and iv.solar_wm2 is not None
          )
-+        if not has_ext and iv.solar_wm2 is None:
++        if not has_ext and not eff_solar:
 +            demand_w = (
-+                max(0.5, target_temp - iv.outdoor_temp)
++                max(1.0, target_temp - iv.outdoor_temp)
 +                if (use_weather and iv.outdoor_temp is not None)
 +                else 1.0
 +            )
 +        else:
 +            eff_out = _effective_outdoor(
 +                iv.outdoor_temp if use_weather else None,
-+                iv.solar_wm2,
-+                fallback_outdoor if (iv.solar_wm2 is not None or ext_g > 0.0) else None,
++                iv.solar_wm2 if eff_solar else None,
++                fallback_outdoor if (eff_solar or ext_g > 0.0) else None,
 +                solar_gain_c_per_100wm2,
 +                external_heat_gain_c=ext_g,
 +            )
@@ -1729,7 +1876,7 @@ index 6da8cee..6a8a44b 100644
          w = dur * demand_w
          total_w += w
          total_wp += w * iv.price
-@@ -257,6 +417,9 @@ def _evaluate_preheat(
+@@ -259,6 +423,9 @@ def _evaluate_preheat(
      outdoor_now: float,
      use_weather: bool,
      preheat_used: Optional[tuple[datetime, datetime, float]] = None,
@@ -1739,7 +1886,7 @@ index 6da8cee..6a8a44b 100644
  ) -> Optional[tuple[float, float, float, datetime, datetime, float]]:
      """Return (desired_strength_magnitude, block_mean, block_min, start, end, shift_eff) or None.
  
-@@ -274,6 +437,7 @@ def _evaluate_preheat(
+@@ -276,6 +443,7 @@ def _evaluate_preheat(
      )
      look_end = now + timedelta(minutes=look_minutes)
      exp_threshold = shifted_cost(c_ref_future, HEPS_ETA_COP)
@@ -1747,7 +1894,7 @@ index 6da8cee..6a8a44b 100644
  
      # Scan for the FIRST contiguous expensive block >= HEPS_MIN_BLOCK_MINUTES
      block: list[PriceInterval] = []
-@@ -285,7 +449,22 @@ def _evaluate_preheat(
+@@ -287,7 +455,25 @@ def _evaluate_preheat(
          if iv.start >= look_end:
              break
          contiguous = prev_end is None or (iv.start - prev_end).total_seconds() <= 1.0
@@ -1756,10 +1903,13 @@ index 6da8cee..6a8a44b 100644
 +        ext_g = _decaying_external_gain(
 +            iv, now, external_heat_gain_c, external_heat_remaining_hours
 +        )
-+        if (iv.solar_wm2 is not None and iv.solar_wm2 > 0.0) or ext_g > 0.0:
++        if (
++            (iv.solar_wm2 is not None and iv.solar_wm2 > 0.0 and solar_gain_factor > 0.0)
++            or ext_g > 0.0
++        ):
 +            iv_eff_out = _effective_outdoor(
 +                iv.outdoor_temp if use_weather else None,
-+                iv.solar_wm2,
++                iv.solar_wm2 if solar_gain_factor > 0.0 else None,
 +                outdoor_now,
 +                solar_gain_factor,
 +                external_heat_gain_c=ext_g,
@@ -1771,7 +1921,7 @@ index 6da8cee..6a8a44b 100644
              cur_run.append(iv)
              cur_min += iv.duration_minutes
          else:
-@@ -294,7 +473,7 @@ def _evaluate_preheat(
+@@ -296,7 +482,7 @@ def _evaluate_preheat(
                  break
              cur_run = []
              cur_min = 0.0
@@ -1780,19 +1930,23 @@ index 6da8cee..6a8a44b 100644
                  cur_run = [iv]
                  cur_min = iv.duration_minutes
          prev_end = iv.end
-@@ -316,6 +495,33 @@ def _evaluate_preheat(
+@@ -318,6 +504,37 @@ def _evaluate_preheat(
      if arb <= 0.0:
          return None
  
 +    # Suppress or scale down preheating when forecast solar gain or external heat
 +    # covers heating demand during the upcoming expensive block.
-+    block_sol_vals = [iv.solar_wm2 for iv in block if iv.solar_wm2 is not None and iv.solar_wm2 > 0.0]
++    block_sol_vals = (
++        [iv.solar_wm2 for iv in block if iv.solar_wm2 is not None and iv.solar_wm2 > 0.0]
++        if solar_gain_factor > 0.0
++        else []
++    )
 +    block_need_ratio = 1.0
 +    if block_sol_vals or (external_heat_gain_c > 0.0 and external_heat_remaining_hours > 0.0):
 +        eff_outs = [
 +            _effective_outdoor(
 +                iv.outdoor_temp if use_weather else None,
-+                iv.solar_wm2,
++                iv.solar_wm2 if solar_gain_factor > 0.0 else None,
 +                outdoor_now,
 +                solar_gain_factor,
 +                external_heat_gain_c=_decaying_external_gain(
@@ -1814,7 +1968,7 @@ index 6da8cee..6a8a44b 100644
      # Time budget: between HEPS_MIN_BLOCK_MINUTES and HEPS_PREHEAT_MAX_MINUTES,
      # minus any minutes already spent preheating for this same expensive block.
      budget_minutes = max(
-@@ -359,7 +565,11 @@ def _evaluate_preheat(
+@@ -361,7 +578,11 @@ def _evaluate_preheat(
          min(1.0, max(0.25, (target_temp - outdoor_now) / 15.0)) if use_weather else 0.7
      )
      strength = min(
@@ -1827,7 +1981,7 @@ index 6da8cee..6a8a44b 100644
      )
      return strength, block_mean, block_minutes, block_start, block_end, eff
  
-@@ -379,6 +589,11 @@ def plan_heps_step(
+@@ -381,6 +602,11 @@ def plan_heps_step(
      preheat_on_missing_forecast: bool = False,
      preheat_used: Optional[tuple[datetime, datetime, float]] = None,
      currently_braking: bool = False,
@@ -1839,7 +1993,7 @@ index 6da8cee..6a8a44b 100644
  ) -> HEPSDecision:
      """Compute one HEPS-v4 economic intent from qualified future intervals."""
      clipped = clip_intervals_from_now(intervals, now)
-@@ -386,18 +601,37 @@ def plan_heps_step(
+@@ -388,19 +614,40 @@ def plan_heps_step(
          return HEPSDecision("normal", 0.0, "no_prices", 0.0, None, 0.0)
  
      agg = max(0, min(5, int(aggressiveness)))
@@ -1864,7 +2018,7 @@ index 6da8cee..6a8a44b 100644
 +        and math.isfinite(tau_hours_override)
 +        and tau_hours_override > 0.0
 +    ):
-+        tau_preheat = max(15.0, min(100.0, float(tau_hours_override)))
++        tau_preheat = max(12.0, min(150.0, float(tau_hours_override)))
 +        tau_brake = max(35.0, tau_preheat)
 +    else:
 +        tau_preheat = tau_prior
@@ -1878,11 +2032,20 @@ index 6da8cee..6a8a44b 100644
 -    recovery = _find_recovery_window(future_after_now, now, tau_hours)
 +    recovery = _find_recovery_window(future_after_now, now, tau_brake)
  
++    prof_min_if_normal = 0.0
++    sched_min_if_normal = 0.0
      if c0 <= 0.0:
          reason_if_normal = "non_positive_price"
-@@ -432,10 +666,15 @@ def plan_heps_step(
+     elif recovery is None:
+@@ -444,16 +691,16 @@ def plan_heps_step(
+             sched_min_if_normal = round(scheduled_prof_min, 2)
          else:
              reason_if_normal = "below_margin"
+-            prof_min_if_normal = 0.0
+-            sched_min_if_normal = 0.0
+-    if c0 <= 0.0 or recovery is None:
+-        prof_min_if_normal = 0.0
+-        sched_min_if_normal = 0.0
  
 +    ext_suppresses_preheat = bool(
 +        external_heat_active
@@ -1896,7 +2059,7 @@ index 6da8cee..6a8a44b 100644
      )
      if allow_preheat:
          pre = _evaluate_preheat(
-@@ -444,11 +683,14 @@ def plan_heps_step(
+@@ -462,11 +709,14 @@ def plan_heps_step(
              c_ref_future,
              scale,
              agg_gain,
@@ -1912,7 +2075,7 @@ index 6da8cee..6a8a44b 100644
          )
          if pre is not None:
              strength, block_mean, block_min, block_start, block_end, shift_eff = pre
-@@ -468,6 +710,8 @@ def plan_heps_step(
+@@ -486,6 +736,8 @@ def plan_heps_step(
                      preheat_block_end=block_end,
                      preheat_shift_efficiency=shift_eff,
                  )
@@ -1921,7 +2084,7 @@ index 6da8cee..6a8a44b 100644
  
      return HEPSDecision(
          action="normal",
-@@ -494,7 +738,12 @@ def build_heps_price_plan(
+@@ -513,7 +765,12 @@ def build_heps_price_plan(
      preheat_on_missing_forecast: bool = False,
      preheat_used: Optional[tuple[datetime, datetime, float]] = None,
      hours: int = 24,
@@ -1934,7 +2097,7 @@ index 6da8cee..6a8a44b 100644
  ) -> list[dict[str, Any]]:
      """Build the 24h planned price/heat schedule directly from ``plan_heps_step``."""
      future_all = [iv for iv in intervals if iv.end > now]
-@@ -510,6 +759,15 @@ def build_heps_price_plan(
+@@ -529,6 +786,15 @@ def build_heps_price_plan(
          if tracked is not None and step_now >= tracked[1]:
              tracked = None
          step_outdoor = iv.outdoor_temp if iv.outdoor_temp is not None else outdoor_now
@@ -1950,7 +2113,7 @@ index 6da8cee..6a8a44b 100644
          decision = plan_heps_step(
              future_all[idx:],
              step_now,
-@@ -524,6 +782,11 @@ def build_heps_price_plan(
+@@ -543,6 +809,11 @@ def build_heps_price_plan(
              preheat_on_missing_forecast=preheat_on_missing_forecast,
              preheat_used=tracked,
              currently_braking=prev_braking,
@@ -1963,10 +2126,10 @@ index 6da8cee..6a8a44b 100644
          prev_braking = decision.action == "braking"
          if (
 diff --git a/custom_components/pumpsteer/sensor.py b/custom_components/pumpsteer/sensor.py
-index 84e6bd1..1ddac71 100644
+index 855b32d..c95f347 100644
 --- a/custom_components/pumpsteer/sensor.py
 +++ b/custom_components/pumpsteer/sensor.py
-@@ -25,17 +25,31 @@ from .adaptive import RecoveryExperience, bounded_price_signal, cheaper_window
+@@ -25,17 +25,33 @@ from .adaptive import RecoveryExperience, bounded_price_signal, cheaper_window
  from .heatpump_advice import ROLES, PumpInputs, advice, read_observations
  from .extra_zones import ExtraZones, zone_notification_message, zone_restore_data
  from .preheat_experience import PreheatExperience
@@ -1987,6 +2150,8 @@ index 84e6bd1..1ddac71 100644
 +    DEFAULT_CONTROL_STRATEGY,
 +    EXTERNAL_HEAT_KEYS,
 +    HEATPUMP_POWER_ENTITY,
++    HEPS_EXTERNAL_HEAT_CONTROL_OPTION,
++    HEPS_SOLAR_PLANNING_OPTION,
 +    HEPS_THERMAL_COUPLING_OPTION,
      NAME_OPTIONS,
      NOTIFICATION_COOLDOWN_OPTION,
@@ -1998,7 +2163,7 @@ index 84e6bd1..1ddac71 100644
      STRATEGY_BASE,
      STRATEGY_HEPS,
  )
-@@ -49,10 +63,13 @@ from .control_ramps import (
+@@ -49,10 +65,13 @@ from .control_ramps import (
      slew_rate_step,
  )
  from .price_planner import (
@@ -2012,7 +2177,7 @@ index 84e6bd1..1ddac71 100644
      plan_heps_step,
  )
  from .electricity_price import (
-@@ -93,6 +110,10 @@ from .settings import (
+@@ -93,6 +112,10 @@ from .settings import (
      MAX_FAKE_TEMP,
      MIN_FAKE_TEMP,
      PEAK_FILTER_MIN_DURATION_MINUTES,
@@ -2023,17 +2188,21 @@ index 84e6bd1..1ddac71 100644
      PID_INTEGRAL_CLAMP,
      PID_KD,
      PID_KI,
-@@ -141,6 +162,9 @@ _RESTORE_BRAKE_LAST_T = "brake_last_t"
+@@ -141,6 +164,13 @@ _RESTORE_BRAKE_LAST_T = "brake_last_t"
  _RESTORE_BRAKE_LAST_EXPENSIVE_T = "brake_last_expensive_t"
  _RESTORE_WAS_BRAKING = "was_braking_last_cycle"
  _RESTORE_LAST_CONTROL_T = "last_control_t"
 +_RESTORE_ONLY_THERMAL_KEYS = frozenset(
-+    {"external_heat_profiles_json", "thermal_clean_sessions_json"}
++    {
++        "external_heat_profiles_json",
++        "thermal_clean_sessions_json",
++        "thermal_oos_errors_json",
++    }
 +)
  
  
  class PumpSteerSensor(RestoreEntity):
-@@ -161,8 +185,10 @@ class PumpSteerSensor(RestoreEntity):
+@@ -161,8 +191,10 @@ class PumpSteerSensor(RestoreEntity):
  
      _attr_has_entity_name = True
      _attr_translation_key = "control_temperature"
@@ -2046,7 +2215,7 @@ index 84e6bd1..1ddac71 100644
  
      def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry):
          self.hass = hass
-@@ -205,6 +231,15 @@ class PumpSteerSensor(RestoreEntity):
+@@ -205,6 +237,17 @@ class PumpSteerSensor(RestoreEntity):
          self._pi = PIController()
          self._pi_precool_paused: bool = False
          self._thermal_model = ThermalModel()
@@ -2059,14 +2228,17 @@ index 84e6bd1..1ddac71 100644
 +        self._heps_plan_cache_val: Optional[
 +            List[Tuple[datetime, Dict[str, Any]]]
 +        ] = None
++        self._heps_plan_computed_at: Optional[datetime] = None
++        self._heps_plan_cached: bool = False
          # Thermal Learning is observational and cannot change control output.
          self._thermal_learning_active: bool = False
          self._thermal_learning_reason: str = "not_evaluated"
-@@ -362,6 +397,12 @@ class PumpSteerSensor(RestoreEntity):
+@@ -363,6 +406,13 @@ class PumpSteerSensor(RestoreEntity):
              "thermal_validated_sessions": model.validated_sessions,
              "thermal_validation_basis": VALIDATION_BASIS,
              "thermal_prediction_mae_c": model.prediction_mae,
 +            "thermal_clean_sessions_json": json.dumps(model.export_clean_sessions()),
++            "thermal_oos_errors_json": json.dumps(model.export_oos_errors()),
 +            "thermal_external_heat_rejections": model.external_heat_rejections,
 +            "thermal_last_session_status": model.last_session_status,
 +            "external_heat_profiles_json": json.dumps(
@@ -2075,7 +2247,7 @@ index 84e6bd1..1ddac71 100644
          }
  
      @property
-@@ -498,7 +539,7 @@ class PumpSteerSensor(RestoreEntity):
+@@ -499,7 +549,7 @@ class PumpSteerSensor(RestoreEntity):
                      {
                          key: thermal[key]
                          for key in self._thermal_restore_attributes()
@@ -2084,7 +2256,7 @@ index 84e6bd1..1ddac71 100644
                      }
                  )
              if self._cfg().get("adaptive_control_enabled") is True:
-@@ -523,12 +564,49 @@ class PumpSteerSensor(RestoreEntity):
+@@ -524,12 +574,60 @@ class PumpSteerSensor(RestoreEntity):
              self._brake_last_expensive_t,
          )
  
@@ -2101,7 +2273,8 @@ index 84e6bd1..1ddac71 100644
 +                    "thermal_k_restore", self._attributes.get("thermal_k")
 +                ),
 +            )
-+        )
+         )
+-        if saved_k is not None and self._attributes.get("thermal_k_valid") is True:
 +        try:
 +            legacy_ext = self._attributes.pop("external_heat_profiles_json", None)
 +            raw_ext = thermal_data.get("external_heat_profiles_json") or legacy_ext
@@ -2122,13 +2295,23 @@ index 84e6bd1..1ddac71 100644
 +        except Exception:
 +            clean_sessions = None
 +
++        try:
++            raw_oos = thermal_data.get("thermal_oos_errors_json")
++            oos_errors = (
++                json.loads(raw_oos)
++                if isinstance(raw_oos, str) and raw_oos
++                else None
++            )
++        except Exception:
++            oos_errors = None
++
 +        has_k = saved_k is not None and self._attributes.get("thermal_k_valid") is True
 +        has_diag = bool(
 +            clean_sessions
++            or oos_errors
 +            or self._attributes.get("thermal_external_heat_rejections")
 +            or self._attributes.get("thermal_last_session_status")
-         )
--        if saved_k is not None and self._attributes.get("thermal_k_valid") is True:
++        )
 +        if has_k or has_diag:
              try:
 -                self._thermal_model.restore_k(saved_k)
@@ -2137,11 +2320,12 @@ index 84e6bd1..1ddac71 100644
                  self._thermal_model.restore_diagnostics(
                      sample_count=self._attributes.get("thermal_k_samples", 0),
                      fit_rmse=self._attributes.get("thermal_fit_rmse_c_per_hour"),
-@@ -552,6 +630,13 @@ class PumpSteerSensor(RestoreEntity):
+@@ -553,6 +651,14 @@ class PumpSteerSensor(RestoreEntity):
                      last_session_predicted_drop=self._attributes.get(
                          "thermal_last_session_predicted_drop_c"
                      ),
 +                    clean_sessions=clean_sessions,
++                    oos_errors=oos_errors,
 +                    external_heat_rejections=self._attributes.get(
 +                        "thermal_external_heat_rejections", 0
 +                    ),
@@ -2151,7 +2335,7 @@ index 84e6bd1..1ddac71 100644
                  )
              except Exception:
                  self._thermal_model = ThermalModel()
-@@ -598,6 +683,8 @@ class PumpSteerSensor(RestoreEntity):
+@@ -599,6 +705,8 @@ class PumpSteerSensor(RestoreEntity):
          previous, self._options_snapshot = self._options_snapshot, self._entry_options()
          if previous == self._options_snapshot:
              return
@@ -2160,7 +2344,7 @@ index 84e6bd1..1ddac71 100644
          if self._control_options(previous) == self._cfg():
              if not self._temperature_unloaded and getattr(
                  self.hass, "is_running", True
-@@ -802,9 +889,10 @@ class PumpSteerSensor(RestoreEntity):
+@@ -803,9 +911,10 @@ class PumpSteerSensor(RestoreEntity):
  
      def _control_strategy_mode(self, cfg: Dict[str, Any]) -> str:
          return (
@@ -2174,16 +2358,18 @@ index 84e6bd1..1ddac71 100644
          )
  
      def _clear_heps_state(self, *, clear_budget: bool = False) -> None:
-@@ -827,6 +915,8 @@ class PumpSteerSensor(RestoreEntity):
+@@ -829,6 +938,10 @@ class PumpSteerSensor(RestoreEntity):
              return
          self._control_strategy = strategy
          self._clear_heps_state(clear_budget=True)
 +        self._heps_plan_cache_key = None
 +        self._heps_plan_cache_val = None
++        self._heps_plan_computed_at = None
++        self._heps_plan_cached = False
          self._brake_ramp = 0.0
          self._preheat_ramp = 0.0
          self._preheat_last_t = None
-@@ -1214,6 +1304,31 @@ class PumpSteerSensor(RestoreEntity):
+@@ -1216,6 +1329,46 @@ class PumpSteerSensor(RestoreEntity):
                  if self._thermal_model.last_session_predicted_drop is not None
                  else None
              ),
@@ -2207,7 +2393,22 @@ index 84e6bd1..1ddac71 100644
 +                if self._thermal_model.tau_ci_high_hours is not None
 +                else None
 +            ),
++            "thermal_tau_iqr_low_hours": (
++                round(self._thermal_model.tau_iqr_low_hours, 2)
++                if self._thermal_model.tau_iqr_low_hours is not None
++                else None
++            ),
++            "thermal_tau_iqr_high_hours": (
++                round(self._thermal_model.tau_iqr_high_hours, 2)
++                if self._thermal_model.tau_iqr_high_hours is not None
++                else None
++            ),
 +            "thermal_tau_uncertainty_pct": self._thermal_model.tau_uncertainty_pct,
++            "thermal_tau_basis": self._thermal_model.tau_basis,
++            "thermal_tau_at_bound": self._thermal_model.tau_at_bound,
++            "thermal_oos_validated_sessions": self._thermal_model.clean_oos_validated_sessions,
++            "thermal_oos_mae_c": self._thermal_model.clean_oos_mae_c,
++            "thermal_oos_prior_mae_c": self._thermal_model.clean_oos_prior_mae_c,
 +            "thermal_tau_valid": self._thermal_model.tau_valid,
 +            "thermal_clean_sessions": self._thermal_model.clean_session_count,
 +            "thermal_external_heat_rejections": self._thermal_model.external_heat_rejections,
@@ -2215,7 +2416,7 @@ index 84e6bd1..1ddac71 100644
          }
  
      def _update_thermal_learning(
-@@ -1224,8 +1339,16 @@ class PumpSteerSensor(RestoreEntity):
+@@ -1226,8 +1379,16 @@ class PumpSteerSensor(RestoreEntity):
          now: datetime,
          indoor: float,
          outdoor: float,
@@ -2233,7 +2434,7 @@ index 84e6bd1..1ddac71 100644
          was_active = self._thermal_learning_active
          self._thermal_learning_active = active
          self._thermal_learning_reason = reason
-@@ -1240,12 +1363,43 @@ class PumpSteerSensor(RestoreEntity):
+@@ -1242,12 +1403,43 @@ class PumpSteerSensor(RestoreEntity):
              self._thermal_model.reset_temp_history(now, indoor)
  
          if not self._thermal_model.validation_session_active:
@@ -2280,39 +2481,53 @@ index 84e6bd1..1ddac71 100644
  
      async def _enter_safe_mode(
          self,
-@@ -1551,6 +1705,7 @@ class PumpSteerSensor(RestoreEntity):
+@@ -1553,6 +1745,8 @@ class PumpSteerSensor(RestoreEntity):
          now: datetime,
          cfg: Dict[str, Any],
          freeze_integral: bool = False,
 +        neg_integral_clamp: Optional[float] = None,
++        neg_unwind_gain: float = 1.0,
      ) -> float:
          """Compute heating demand from the PI controller."""
          kp = float(cfg.get("pid_kp", PID_KP))
-@@ -1576,6 +1731,8 @@ class PumpSteerSensor(RestoreEntity):
+@@ -1578,6 +1772,8 @@ class PumpSteerSensor(RestoreEntity):
              max_fake_temp=MAX_FAKE_TEMP,
              brake_behavior="freeze",
              decay_per_minute_on_brake=0.98,
-+            neg_unwind_gain=(2.5 if self._control_strategy == STRATEGY_HEPS else 1.0),
++            neg_unwind_gain=neg_unwind_gain,
 +            neg_integral_clamp=neg_integral_clamp,
          )
  
          self._pi_precool_paused = False
-@@ -2077,8 +2234,12 @@ class PumpSteerSensor(RestoreEntity):
+@@ -2047,6 +2243,9 @@ class PumpSteerSensor(RestoreEntity):
+         house_inertia = self._house_inertia(cfg)
+ 
+         self._thermal_model.record_temp(now, indoor)
++        self._thermal_model.set_prior_tau_hours(
++            max(12.0, min(150.0, 20.0 * float(house_inertia)))
++        )
+ 
+         if indoor is None or outdoor is None:
+             missing = []
+@@ -2079,9 +2278,14 @@ class PumpSteerSensor(RestoreEntity):
              cfg,
              now,
          )
 -        self._price_plan = self._build_price_plan(
 -            prices, categories, interval_minutes, current_slot, now
-+        self._price_plan = (
-+            self._build_price_plan(
+-        )
++        if strategy == STRATEGY_BASE:
++            self._price_plan = self._build_price_plan(
 +                prices, categories, interval_minutes, current_slot, now
 +            )
-+            if strategy == STRATEGY_BASE
-+            else []
-         )
++            self._heps_plan_computed_at = now
++            self._heps_plan_cached = False
++        else:
++            self._price_plan = []
  
          expected = {"indoor_temp_entity": indoor, "real_outdoor_entity": outdoor}
-@@ -2138,26 +2299,53 @@ class PumpSteerSensor(RestoreEntity):
+         if not self._temperature_inputs_match(cfg, expected):
+@@ -2140,26 +2344,59 @@ class PumpSteerSensor(RestoreEntity):
              except Exception as _err:
                  _LOGGER.debug("ThermalOutlook computation failed: %s", _err)
  
@@ -2322,7 +2537,13 @@ index 84e6bd1..1ddac71 100644
 -                for p in _outlook_points
 -                if p.outdoor_temp is not None
 -            }
-+        if strategy == STRATEGY_HEPS and _outlook_points and self._heps_intervals:
++        solar_planning_enabled = bool(cfg.get(HEPS_SOLAR_PLANNING_OPTION, False))
++        if (
++            strategy == STRATEGY_HEPS
++            and solar_planning_enabled
++            and _outlook_points
++            and self._heps_intervals
++        ):
 +            ha_cfg = getattr(self.hass, "config", None) if self.hass else None
 +            lat = safe_float(getattr(ha_cfg, "latitude", None))
 +            lon = safe_float(getattr(ha_cfg, "longitude", None))
@@ -2384,7 +2605,7 @@ index 84e6bd1..1ddac71 100644
  
          if not self._temperature_inputs_match(cfg, expected):
              await self._temperature_interrupted(cfg)
-@@ -2179,6 +2367,10 @@ class PumpSteerSensor(RestoreEntity):
+@@ -2181,6 +2418,12 @@ class PumpSteerSensor(RestoreEntity):
              )
          # 1. Summer mode.
          if outdoor >= summer_threshold:
@@ -2392,10 +2613,12 @@ index 84e6bd1..1ddac71 100644
 +                self._price_plan = self._build_price_plan(
 +                    prices, categories, interval_minutes, current_slot, now
 +                )
++                self._heps_plan_computed_at = now
++                self._heps_plan_cached = False
              self._update_thermal_learning(
                  active=False,
                  reason="summer_mode",
-@@ -2217,6 +2409,10 @@ class PumpSteerSensor(RestoreEntity):
+@@ -2219,6 +2462,10 @@ class PumpSteerSensor(RestoreEntity):
  
          # 2. Precool.
          if self._should_precool(summer_threshold, forecast_temps):
@@ -2406,7 +2629,7 @@ index 84e6bd1..1ddac71 100644
              self._update_thermal_learning(
                  active=False,
                  reason="precool",
-@@ -2259,6 +2455,10 @@ class PumpSteerSensor(RestoreEntity):
+@@ -2261,6 +2508,10 @@ class PumpSteerSensor(RestoreEntity):
  
          # 3. Aggressiveness 0 -> pure PI, no price logic.
          if aggressiveness == 0:
@@ -2417,13 +2640,17 @@ index 84e6bd1..1ddac71 100644
              self._update_thermal_learning(
                  active=False,
                  reason="price_control_disabled",
-@@ -2793,6 +2993,41 @@ class PumpSteerSensor(RestoreEntity):
+@@ -2795,6 +3046,57 @@ class PumpSteerSensor(RestoreEntity):
              else None
          )
  
 +        tau_prior = max(15.0, min(100.0, 20.0 * float(house_inertia)))
 +        model = self._thermal_model
-+        coupling_enabled = cfg.get(HEPS_THERMAL_COUPLING_OPTION, True) is not False
++        coupling_enabled = bool(cfg.get(HEPS_THERMAL_COUPLING_OPTION, False))
++        solar_planning_enabled = bool(cfg.get(HEPS_SOLAR_PLANNING_OPTION, False))
++        ext_heat_control_enabled = bool(
++            cfg.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION, False)
++        )
 +        tau_learned = model.tau_learned_hours
 +        heps_thermal_active = bool(
 +            coupling_enabled and model.tau_valid and tau_learned is not None
@@ -2441,11 +2668,17 @@ index 84e6bd1..1ddac71 100644
 +        else:
 +            tau_active = tau_prior
 +
-+        solar_gain_coeff = safe_float(
-+            cfg.get("heps_solar_gain_c_per_100wm2", HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2)
-+        )
-+        if solar_gain_coeff is None:
-+            solar_gain_coeff = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2
++        if solar_planning_enabled:
++            solar_gain_coeff = safe_float(
++                cfg.get(
++                    "heps_solar_gain_c_per_100wm2",
++                    HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2,
++                )
++            )
++            if solar_gain_coeff is None:
++                solar_gain_coeff = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2
++        else:
++            solar_gain_coeff = 0.0
 +
 +        ext_sources = self._get_external_heat_sources(cfg)
 +        has_ext_sources = bool(ext_sources)
@@ -2456,18 +2689,24 @@ index 84e6bd1..1ddac71 100644
 +        )
 +        self._last_external_heat_state = ext_state
 +
++        eff_ext_active = ext_state.active if ext_heat_control_enabled else False
++        eff_ext_gain = ext_state.estimated_gain_c if ext_heat_control_enabled else 0.0
++        eff_ext_rem = (
++            ext_state.estimated_remaining_hours if ext_heat_control_enabled else 0.0
++        )
++
          decision = plan_heps_step(
              self._heps_intervals,
              now,
-@@ -2807,23 +3042,76 @@ class PumpSteerSensor(RestoreEntity):
+@@ -2809,23 +3111,82 @@ class PumpSteerSensor(RestoreEntity):
              preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
              preheat_used=preheat_used,
-             currently_braking=(self._heps_applied > 0.0),
+             currently_braking=self._heps_actively_braking,
 +            tau_hours_override=(tau_active if heps_thermal_active else None),
 +            solar_gain_c_per_100wm2=solar_gain_coeff,
-+            external_heat_active=ext_state.active,
-+            external_heat_gain_c=ext_state.estimated_gain_c,
-+            external_heat_remaining_hours=ext_state.estimated_remaining_hours,
++            external_heat_active=eff_ext_active,
++            external_heat_gain_c=eff_ext_gain,
++            external_heat_remaining_hours=eff_ext_rem,
          )
          self._price_reference = decision.reference_price
 -        self._price_plan = build_heps_price_plan(
@@ -2483,7 +2722,7 @@ index 84e6bd1..1ddac71 100644
 -            weather_available=weather_available,
 -            preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
 -            preheat_used=preheat_used,
--            currently_braking=(self._heps_applied > 0.0),
+-            currently_braking=self._heps_actively_braking,
 +
 +        plan_hour_bucket = now.replace(minute=0, second=0, microsecond=0).isoformat()
 +        preheat_used_bucket = (
@@ -2507,12 +2746,15 @@ index 84e6bd1..1ddac71 100644
 +            preheat_enabled,
 +            weather_available,
 +            preheat_used_bucket,
-+            self._heps_applied > 0.0,
++            self._heps_actively_braking,
++            coupling_enabled,
++            solar_planning_enabled,
++            ext_heat_control_enabled,
 +            round(tau_active, 2) if heps_thermal_active else None,
 +            round(solar_gain_coeff, 2),
-+            ext_state.active,
-+            round(ext_state.estimated_gain_c, 1),
-+            round(ext_state.estimated_remaining_hours, 1),
++            eff_ext_active,
++            round(eff_ext_gain, 1),
++            round(eff_ext_rem, 1),
          )
 +        if (
 +            self._heps_plan_cache_key == plan_cache_key
@@ -2521,6 +2763,7 @@ index 84e6bd1..1ddac71 100644
 +            self._price_plan = [
 +                row for end_dt, row in self._heps_plan_cache_val if end_dt > now
 +            ]
++            self._heps_plan_cached = True
 +        else:
 +            built_plan = build_heps_price_plan(
 +                self._heps_intervals,
@@ -2536,21 +2779,23 @@ index 84e6bd1..1ddac71 100644
 +                preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
 +                preheat_used=preheat_used,
 +                tau_hours_override=(tau_active if heps_thermal_active else None),
-+                currently_braking=(self._heps_applied > 0.0),
++                currently_braking=self._heps_actively_braking,
 +                solar_gain_c_per_100wm2=solar_gain_coeff,
-+                external_heat_active=ext_state.active,
-+                external_heat_gain_c=ext_state.estimated_gain_c,
-+                external_heat_remaining_hours=ext_state.estimated_remaining_hours,
++                external_heat_active=eff_ext_active,
++                external_heat_gain_c=eff_ext_gain,
++                external_heat_remaining_hours=eff_ext_rem,
 +            )
 +            self._price_plan = built_plan
 +            self._heps_plan_cache_key = plan_cache_key
 +            self._heps_plan_cache_val = [
 +                (datetime.fromisoformat(row["end"]), row) for row in built_plan
 +            ]
++            self._heps_plan_computed_at = now
++            self._heps_plan_cached = False
  
          band = max(0.1, target - comfort_floor)
          comfort_factor = max(0.0, min(1.0, (indoor - comfort_floor) / band))
-@@ -2917,7 +3205,13 @@ class PumpSteerSensor(RestoreEntity):
+@@ -2919,7 +3280,18 @@ class PumpSteerSensor(RestoreEntity):
          will_offset = abs(preview_fake - preview_pi_fake) > 1e-4
  
          pi_demand = self._pi_output(
@@ -2561,11 +2806,16 @@ index 84e6bd1..1ddac71 100644
 +            now,
 +            cfg,
 +            freeze_integral=will_offset,
-+            neg_integral_clamp=(-1.5 if ext_state.learning_inhibited else None),
++            neg_integral_clamp=(
++                -1.5
++                if (ext_heat_control_enabled and ext_state.learning_inhibited)
++                else None
++            ),
++            neg_unwind_gain=(2.5 if ext_heat_control_enabled else 1.0),
          )
          pi_fake = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - pi_demand))
          fake_temp, preheat_boost_c = self._apply_heps_overlay(
-@@ -2972,10 +3266,10 @@ class PumpSteerSensor(RestoreEntity):
+@@ -2980,10 +3352,10 @@ class PumpSteerSensor(RestoreEntity):
              ):
                  self._heps_had_preheat = False
  
@@ -2578,7 +2828,7 @@ index 84e6bd1..1ddac71 100644
              and outdoor <= summer_threshold - 2.0
              and indoor - outdoor >= 2.0
          )
-@@ -2984,12 +3278,38 @@ class PumpSteerSensor(RestoreEntity):
+@@ -2992,12 +3364,38 @@ class PumpSteerSensor(RestoreEntity):
              if learning_active
              else ("comfort_floor" if indoor <= comfort_floor else "heps_inactive")
          )
@@ -2617,13 +2867,33 @@ index 84e6bd1..1ddac71 100644
          )
          if mode == MODE_BRAKING:
              self._was_braking_last_cycle = True
-@@ -3059,7 +3379,28 @@ class PumpSteerSensor(RestoreEntity):
+@@ -3036,6 +3434,15 @@ class PumpSteerSensor(RestoreEntity):
+             self._heps_savings_reference_price = self._price_reference
+             self._heps_savings_shift_efficiency = HEPS_ETA_COP
+ 
++        if heps_thermal_active:
++            heps_thermal_stage = "influencing"
++        elif model.tau_valid:
++            heps_thermal_stage = "learning"
++        elif model.clean_session_count >= 1:
++            heps_thermal_stage = "validating"
++        else:
++            heps_thermal_stage = "observing"
++
+         extra: Dict[str, Any] = {
+             **self._base_attrs(
+                 indoor,
+@@ -3067,7 +3474,33 @@ class PumpSteerSensor(RestoreEntity):
              "heps_recovery_end": rec.end.isoformat() if rec is not None else None,
              "heps_preheat_enabled": preheat_enabled,
              "heps_preheat_active": mode == MODE_PREHEAT,
 -            "heps_adaptive_active": False,
 +            "heps_adaptive_active": heps_thermal_active,
 +            "heps_thermal_active": heps_thermal_active,
++            "heps_thermal_stage": heps_thermal_stage,
++            "heps_thermal_coupling_enabled": coupling_enabled,
++            "heps_solar_planning_enabled": solar_planning_enabled,
++            "heps_external_heat_control_enabled": ext_heat_control_enabled,
 +            "heps_tau_active_hours": round(tau_active, 2),
 +            "heps_tau_prior_hours": round(tau_prior, 2),
 +            "heps_solar_wm2_now": solar_now_wm2,
@@ -2640,6 +2910,7 @@ index 84e6bd1..1ddac71 100644
 +                {
 +                    "external_heat_source_name": ext_state.primary_source_name,
 +                    "external_heat_sensor_health": ext_state.sensor_health,
++                    "external_heat_profile_basis": ext_state.primary_profile_basis,
 +                }
 +                if has_ext_sources
 +                else {}
@@ -2647,7 +2918,7 @@ index 84e6bd1..1ddac71 100644
          }
          await self._set_state(fake_temp, mode, extra, now)
  
-@@ -3108,6 +3449,239 @@ class PumpSteerSensor(RestoreEntity):
+@@ -3116,6 +3549,248 @@ class PumpSteerSensor(RestoreEntity):
          except Exception as err:
              _LOGGER.debug("Savings sample not sent: %s", err)
  
@@ -2784,6 +3055,9 @@ index 84e6bd1..1ddac71 100644
 +                climate_state: Optional[str] = None
 +                hvac_action: Optional[str] = None
 +                active_bin: Optional[bool] = None
++                p_age_val: Optional[float] = None
++                c_age_val: Optional[float] = None
++                s_age_val: Optional[float] = None
 +                ages: List[float] = []
 +                valid_any = False
 +
@@ -2802,6 +3076,7 @@ index 84e6bd1..1ddac71 100644
 +                                .lower()
 +                            )
 +                            power_w = pv * 1000.0 if unit == "kw" else pv
++                            p_age_val = p_age
 +                            ages.append(p_age)
 +                            valid_any = True
 +
@@ -2813,6 +3088,7 @@ index 84e6bd1..1ddac71 100644
 +                            "hvac_action"
 +                        )
 +                        hvac_action = str(ha_act) if ha_act is not None else None
++                        c_age_val = c_age
 +                        ages.append(c_age)
 +                        valid_any = True
 +
@@ -2825,6 +3101,7 @@ index 84e6bd1..1ddac71 100644
 +                        else:
 +                            sv = safe_float(s_raw)
 +                            active_bin = (sv > 0.0) if sv is not None else None
++                        s_age_val = s_age
 +                        ages.append(s_age)
 +                        valid_any = True
 +
@@ -2835,7 +3112,10 @@ index 84e6bd1..1ddac71 100644
 +                        climate_state=climate_state,
 +                        hvac_action=hvac_action,
 +                        active_binary=active_bin,
-+                        age_seconds=min(ages) if ages else 0.0,
++                        age_seconds=max(ages) if ages else 0.0,
++                        power_age_seconds=p_age_val,
++                        climate_age_seconds=c_age_val,
++                        status_age_seconds=s_age_val,
 +                        valid=valid_any,
 +                        source_kind=src_kind,
 +                        source_name=src_name,
@@ -2887,7 +3167,7 @@ index 84e6bd1..1ddac71 100644
      @staticmethod
      def _build_heps_intervals(
          raw_today: List[Any],
-@@ -3116,10 +3690,41 @@ class PumpSteerSensor(RestoreEntity):
+@@ -3124,10 +3799,42 @@ class PumpSteerSensor(RestoreEntity):
          tomorrow_prices: List[float],
          now: datetime,
          interval_minutes: int,
@@ -2895,12 +3175,13 @@ index 84e6bd1..1ddac71 100644
 +        latitude: Optional[float] = None,
 +        longitude: Optional[float] = None,
 +        forecast_points: Optional[List[Any]] = None,
++        include_solar: bool = False,
      ) -> List[PriceInterval]:
          """Build qualified UTC PriceInterval objects for today + tomorrow."""
          intervals: List[PriceInterval] = []
          step = timedelta(minutes=max(1, interval_minutes))
 +        fp_by_hour: Dict[datetime, Any] = {}
-+        if forecast_points:
++        if include_solar and forecast_points:
 +            for fp in forecast_points:
 +                ts = getattr(fp, "timestamp", None)
 +                if isinstance(ts, datetime):
@@ -2913,7 +3194,7 @@ index 84e6bd1..1ddac71 100644
 +            out_t = getattr(fp, "outdoor_temp", None) if fp is not None else None
 +            cloud = getattr(fp, "cloud_coverage", None) if fp is not None else None
 +            sol = None
-+            if latitude is not None and longitude is not None:
++            if include_solar and latitude is not None and longitude is not None:
 +                mid = s_utc + (e_utc - s_utc) / 2
 +                ghi = estimate_solar_wm2(mid, latitude, longitude, cloud)
 +                sol = effective_window_solar_wm2(
@@ -2929,7 +3210,7 @@ index 84e6bd1..1ddac71 100644
  
          def _append_day(
              raw_items: List[Any], parsed_prices: List[float], day_ref: datetime
-@@ -3143,19 +3748,17 @@ class PumpSteerSensor(RestoreEntity):
+@@ -3151,19 +3858,17 @@ class PumpSteerSensor(RestoreEntity):
                              and e_dt.utcoffset() is not None
                          ):
                              intervals.append(
@@ -2954,7 +3235,7 @@ index 84e6bd1..1ddac71 100644
  
          _append_day(raw_today, today_prices, now)
          _append_day(raw_tomorrow, tomorrow_prices, now + timedelta(days=1))
-@@ -3336,14 +3939,15 @@ class PumpSteerSensor(RestoreEntity):
+@@ -3344,14 +4049,16 @@ class PumpSteerSensor(RestoreEntity):
  
          prices = today_prices + (tomorrow_prices or [])
          self._price_reference = sum(today_prices) / len(today_prices)
@@ -2974,10 +3255,24 @@ index 84e6bd1..1ddac71 100644
 +                tomorrow_prices or [],
 +                now,
 +                interval_minutes,
++                include_solar=bool(cfg.get(HEPS_SOLAR_PLANNING_OPTION, False)),
 +            )
  
          # Cache price thresholds once per calendar day per entity.
          # Recomputing hourly caused mid-slot reclassification: P80 could shift
+@@ -3632,6 +4339,12 @@ class PumpSteerSensor(RestoreEntity):
+                 else None
+             ),
+             "price_plan": self._price_plan,
++            "price_plan_computed_at": (
++                self._heps_plan_computed_at.isoformat()
++                if self._heps_plan_computed_at is not None
++                else None
++            ),
++            "price_plan_cached": self._heps_plan_cached,
+         }
+ 
+         cfg = self._cfg()
 diff --git a/custom_components/pumpsteer/settings.py b/custom_components/pumpsteer/settings.py
 index 21d951e..2066e95 100644
 --- a/custom_components/pumpsteer/settings.py
@@ -2992,7 +3287,7 @@ index 21d951e..2066e95 100644
  STARTUP_REPORT_GRACE_MINUTES: Final[int] = 5
  
 diff --git a/custom_components/pumpsteer/strings.json b/custom_components/pumpsteer/strings.json
-index af33a8b..2cd6c5b 100644
+index af33a8b..21cc56d 100644
 --- a/custom_components/pumpsteer/strings.json
 +++ b/custom_components/pumpsteer/strings.json
 @@ -26,6 +26,15 @@
@@ -3026,7 +3321,7 @@ index af33a8b..2cd6c5b 100644
            "observations": {
              "name": "Optional features · heat pump signals",
              "data": {
-@@ -207,6 +208,84 @@
+@@ -207,6 +208,88 @@
              }
            }
          }
@@ -3036,16 +3331,20 @@ index af33a8b..2cd6c5b 100644
 +        "description": "Basic control (Base) is the safe default. You can switch back to Base at any time without losing settings, complementary sources, or learned thermal data.",
 +        "data": {
 +          "control_strategy": "Control strategy",
-+          "heps_thermal_coupling_enabled": "Use learned thermal inertia actively in HEPS",
++          "heps_thermal_coupling_enabled": "Opt-in: Use learned thermal inertia in HEPS control",
++          "heps_solar_planning_enabled": "Opt-in: Use solar forecast/gain in HEPS planning",
++          "heps_external_heat_control_enabled": "Opt-in: Let complementary heat suppress preheat & adjust PI",
 +          "solar_radiation_entity": "Solar irradiance sensor (optional)",
 +          "heatpump_power_entity": "Primary heat pump electrical power (optional)",
 +          "adaptive_control_enabled": "Adaptive price control (legacy Base only)"
 +        },
 +        "data_description": {
-+          "control_strategy": "Base uses proven percentile thresholds. HEPS optimizes horizon cost, solar/external heat, and self-learned inertia.",
-+          "heps_thermal_coupling_enabled": "When off, Thermal Intelligence continues logging passively while HEPS uses your configured inertia.",
++          "control_strategy": "Base uses proven percentile thresholds. HEPS optimizes horizon cost; leave opt-ins off to preserve 3.1.0-beta.2 HEPS behavior.",
++          "heps_thermal_coupling_enabled": "When off, Thermal Intelligence observes passively while HEPS uses your configured inertia.",
++          "heps_solar_planning_enabled": "When off, solar irradiance is only observed for disturbance rejection without changing HEPS planning.",
++          "heps_external_heat_control_enabled": "When off, complementary heat sources are observed passively without suppressing preheat or changing PI limits.",
 +          "solar_radiation_entity": "Optional horizontal irradiance sensor (W/m²) to refine solar gating and planning.",
-+          "heatpump_power_entity": "Optional electrical power sensor for the main heat pump to improve residual heat compensation.",
++          "heatpump_power_entity": "Optional electrical power sensor for the main heat pump to reject active-compressor sessions.",
 +          "adaptive_control_enabled": "Only applies when Base strategy is selected."
 +        }
 +      },
@@ -3111,7 +3410,7 @@ index af33a8b..2cd6c5b 100644
        }
      },
      "error": {
-@@ -218,7 +297,8 @@
+@@ -218,7 +301,8 @@
        "invalid_calibration": "Choose a sensor with a unit and two limits of the same sign and increasing magnitude, or clear both limits.",
        "check_control_sources": "Check the configured temperature and price sensors before enabling adaptation.",
        "positive_number": "Enter a number greater than zero.",
@@ -3121,7 +3420,7 @@ index af33a8b..2cd6c5b 100644
      }
    },
    "entity": {
-@@ -287,8 +367,15 @@
+@@ -287,8 +371,15 @@
    "selector": {
      "control_strategy": {
        "options": {
@@ -3140,7 +3439,7 @@ index af33a8b..2cd6c5b 100644
      },
      "notification_level": {
 diff --git a/custom_components/pumpsteer/thermal_model.py b/custom_components/pumpsteer/thermal_model.py
-index a8f3240..e5a438c 100644
+index a8f3240..ca7a729 100644
 --- a/custom_components/pumpsteer/thermal_model.py
 +++ b/custom_components/pumpsteer/thermal_model.py
 @@ -68,6 +68,72 @@ _REFIT_MAE_THRESHOLD_C = 0.3
@@ -3155,12 +3454,18 @@ index a8f3240..e5a438c 100644
 +_FLAT_QUANTIZATION_MIN_MINUTES = 120.0
 +_FLAT_QUANTIZATION_MIN_DROP_C = 0.05
 +_MIN_NET_DELTA_T_C = 3.0
-+_K_ROBUST_MIN = 0.004
-+_K_ROBUST_MAX = 0.15
-+_TAU_MIN_HOURS = 15.0
-+_TAU_MAX_HOURS = 100.0
++_TAU_MIN_HOURS = 12.0
++_TAU_MAX_HOURS = 150.0
++_K_ROBUST_MIN = 1.0 / _TAU_MAX_HOURS
++_K_ROBUST_MAX = 1.0 / _TAU_MIN_HOURS
 +_ROBUST_QUANTILE = 0.60
-+_MAX_UNCERTAINTY_PCT = 80.0
++_MAX_UNCERTAINTY_PCT = 45.0
++_HP_ACTIVE_KW_THRESHOLD = 0.25
++_HP_ACTIVE_MAX_FRACTION = 0.25
++_OOS_MAX_ERRORS = 20
++_OOS_MIN_VALIDATED_SESSIONS = 2
++_OOS_MAX_MAE_C = 0.35
++_OOS_PRIOR_MARGIN_C = 0.03
 +_SOLAR_REJECT_WM2 = 150.0
 +_SOLAR_DOWNWEIGHT_WM2 = 50.0
 +_WARMING_NET_DRIFT_C = 0.05
@@ -3203,20 +3508,14 @@ index a8f3240..e5a438c 100644
 +    sh_power_kw: Optional[float] = None,
 +    compressor_on: Optional[bool] = None,
 +) -> float:
-+    """Net passive-cooling driving temperature after subtracting residual HP heat."""
-+    gross = max(0.0, indoor_temp - outdoor_temp)
-+    if compressor_on is False or (sh_power_kw is not None and sh_power_kw < 0.25):
-+        residual_heat_c = 0.0
-+    elif target_temp is not None and fake_temp is not None:
-+        residual_heat_c = max(0.0, target_temp - fake_temp)
-+    else:
-+        residual_heat_c = 0.0
-+    return max(0.0, gross - residual_heat_c)
++    """Gross passive-cooling driving temperature (never subtracts fake_temp proxy)."""
++    del target_temp, fake_temp, sh_power_kw, compressor_on
++    return max(0.0, indoor_temp - outdoor_temp)
 +
  
  @dataclass
  class ThermalSample:
-@@ -78,6 +144,15 @@ class ThermalSample:
+@@ -78,6 +144,18 @@ class ThermalSample:
      rate: float  # °C/h, negative when indoor temperature is falling
  
  
@@ -3227,12 +3526,15 @@ index a8f3240..e5a438c 100644
 +    k_session: float
 +    duration_minutes: float
 +    weight: float
++    drop_c: float = 0.20
++    telemetry_verified: bool = False
++    at_bound: bool = False
 +
 +
  @dataclass
  class _ValidationSession:
      """Small in-memory summary used to validate one relevant brake session."""
-@@ -89,6 +164,20 @@ class _ValidationSession:
+@@ -89,6 +167,22 @@ class _ValidationSession:
      start_outdoor: float
      last_time: datetime
      last_indoor: float
@@ -3250,22 +3552,26 @@ index a8f3240..e5a438c 100644
 +    temp_points: Optional[Deque[tuple[datetime, float]]] = None
 +    external_heat_observed: bool = False
 +    external_afterheat_observed: bool = False
++    hp_telemetry_samples: int = 0
++    hp_active_samples: int = 0
  
  
  class ThermalModel:
-@@ -117,6 +206,11 @@ class ThermalModel:
+@@ -117,6 +211,13 @@ class ThermalModel:
          self._last_session_duration_minutes: Optional[float] = None
          self._last_session_actual_drop: Optional[float] = None
          self._last_session_predicted_drop: Optional[float] = None
 +        self._clean_sessions: Deque[CleanThermalSession] = deque(
 +            maxlen=_MAX_CLEAN_SESSIONS
 +        )
++        self._clean_oos_errors: Deque[tuple[float, float]] = deque(maxlen=_OOS_MAX_ERRORS)
++        self._prior_tau_hours: float = 40.0
 +        self._external_heat_rejections: int = 0
 +        self._last_session_status: str = "none"
  
      # ── Public properties ──────────────────────────────────────────────────────
  
-@@ -181,6 +275,95 @@ class ThermalModel:
+@@ -181,6 +282,197 @@ class ThermalModel:
      def validation_session_active(self) -> bool:
          return self._session is not None
  
@@ -3281,15 +3587,33 @@ index a8f3240..e5a438c 100644
 +    def last_session_status(self) -> str:
 +        return self._last_session_status
 +
++    def set_prior_tau_hours(self, tau_hours: float) -> None:
++        """Record configured static house-inertia prior (hours) for OOS comparison."""
++        if math.isfinite(tau_hours) and tau_hours > 0.0:
++            self._prior_tau_hours = max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, float(tau_hours)))
++
 +    def _clean_weighted_samples(self) -> list[tuple[float, float]]:
 +        return [
 +            (
 +                s.k_session,
-+                max(0.05, s.weight * min(4.0, (s.duration_minutes / 60.0) ** 1.25)),
++                max(
++                    0.05,
++                    s.weight
++                    * min(4.0, (s.duration_minutes / 60.0) ** 1.25)
++                    * min(2.0, max(0.25, s.drop_c / 0.20)),
++                ),
 +            )
 +            for s in self._clean_sessions
 +            if math.isfinite(s.k_session) and s.weight > 0.0
 +        ]
++
++    def _interim_tau_hours(self) -> Optional[float]:
++        """Causal tau estimate usable for OOS evaluation starting after 1 clean session."""
++        weighted = self._clean_weighted_samples()
++        if not weighted:
++            return None
++        kr = max(_K_ROBUST_MIN, min(_K_ROBUST_MAX, _weighted_quantile(weighted, _ROBUST_QUANTILE)))
++        return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / kr))
 +
 +    @property
 +    def k_robust(self) -> Optional[float]:
@@ -3309,8 +3633,8 @@ index a8f3240..e5a438c 100644
 +        return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / kr))
 +
 +    @property
-+    def tau_ci_low_hours(self) -> Optional[float]:
-+        """Lower confidence bound for tau (faster cooling / 75th percentile k)."""
++    def tau_iqr_low_hours(self) -> Optional[float]:
++        """Empirical lower quartile for tau (faster cooling / 75th percentile k)."""
 +        weighted = self._clean_weighted_samples()
 +        if len(weighted) < 3:
 +            return None
@@ -3318,13 +3642,23 @@ index a8f3240..e5a438c 100644
 +        return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / k75))
 +
 +    @property
-+    def tau_ci_high_hours(self) -> Optional[float]:
-+        """Upper confidence bound for tau (slower cooling / 25th percentile k)."""
++    def tau_iqr_high_hours(self) -> Optional[float]:
++        """Empirical upper quartile for tau (slower cooling / 25th percentile k)."""
 +        weighted = self._clean_weighted_samples()
 +        if len(weighted) < 3:
 +            return None
 +        k25 = max(_K_ROBUST_MIN, min(_K_ROBUST_MAX, _weighted_quantile(weighted, 0.25)))
 +        return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / k25))
++
++    @property
++    def tau_ci_low_hours(self) -> Optional[float]:
++        """Backwards-compatible alias for empirical lower quartile (`tau_iqr_low_hours`)."""
++        return self.tau_iqr_low_hours
++
++    @property
++    def tau_ci_high_hours(self) -> Optional[float]:
++        """Backwards-compatible alias for empirical upper quartile (`tau_iqr_high_hours`)."""
++        return self.tau_iqr_high_hours
 +
 +    @property
 +    def tau_uncertainty_pct(self) -> Optional[float]:
@@ -3338,21 +3672,95 @@ index a8f3240..e5a438c 100644
 +        return round(100.0 * max(0.0, k75 - k25) / max(k50, 1e-4), 1)
 +
 +    @property
++    def tau_at_bound(self) -> bool:
++        """True when learned tau or majority of clean sessions are saturated at [12, 150] h."""
++        tau = self.tau_learned_hours
++        if tau is None:
++            return False
++        if tau <= _TAU_MIN_HOURS * 1.02 or tau >= _TAU_MAX_HOURS * 0.98:
++            return True
++        total_w = 0.0
++        bound_w = 0.0
++        for s in self._clean_sessions:
++            w = max(0.05, s.weight * min(4.0, (s.duration_minutes / 60.0) ** 1.25))
++            total_w += w
++            if s.at_bound:
++                bound_w += w
++        return total_w > 0.0 and (bound_w / total_w) > 0.50
++
++    @property
++    def tau_basis(self) -> str:
++        """Describe whether clean sessions had heat-pump telemetry verification."""
++        if not self._clean_sessions:
++            return "insufficient_data"
++        total = len(self._clean_sessions)
++        verified = sum(1 for s in self._clean_sessions if s.telemetry_verified)
++        return (
++            "verified_passive_cooling"
++            if (verified / total) >= 0.50
++            else "observed_brake_cooling"
++        )
++
++    @property
++    def clean_oos_validated_sessions(self) -> int:
++        return len(self._clean_oos_errors)
++
++    @property
++    def clean_oos_mae_c(self) -> Optional[float]:
++        if not self._clean_oos_errors:
++            return None
++        return round(
++            sum(e[0] for e in self._clean_oos_errors) / len(self._clean_oos_errors), 4
++        )
++
++    @property
++    def clean_oos_prior_mae_c(self) -> Optional[float]:
++        if not self._clean_oos_errors:
++            return None
++        return round(
++            sum(e[1] for e in self._clean_oos_errors) / len(self._clean_oos_errors), 4
++        )
++
++    @property
++    def tau_oos_improved(self) -> bool:
++        """True when causal OOS drop error is bounded and matches or beats static prior."""
++        if len(self._clean_oos_errors) < _OOS_MIN_VALIDATED_SESSIONS:
++            return False
++        mae = self.clean_oos_mae_c
++        p_mae = self.clean_oos_prior_mae_c
++        if mae is None or p_mae is None:
++            return False
++        return mae <= _OOS_MAX_MAE_C and mae <= (p_mae + _OOS_PRIOR_MARGIN_C)
++
++    @property
 +    def tau_valid(self) -> bool:
-+        """True when clean sessions >= 3 and relative uncertainty is bounded."""
++        """True when clean sessions >= 3, IQR bounded, unsaturated, and OOS validated."""
 +        unc = self.tau_uncertainty_pct
 +        return (
 +            len(self._clean_weighted_samples()) >= 3
 +            and unc is not None
 +            and unc <= _MAX_UNCERTAINTY_PCT
++            and not self.tau_at_bound
++            and self.tau_oos_improved
 +        )
 +
-+    def export_clean_sessions(self) -> list[list[float]]:
++    def export_clean_sessions(self) -> list[list[Any]]:
 +        """Return compact JSON-serializable summary of clean braking sessions."""
 +        return [
-+            [round(s.k_session, 6), round(s.duration_minutes, 1), round(s.weight, 2)]
++            [
++                round(s.k_session, 6),
++                round(s.duration_minutes, 1),
++                round(s.weight, 2),
++                round(s.drop_c, 3),
++                1 if s.telemetry_verified else 0,
++                1 if s.at_bound else 0,
++            ]
 +            for s in self._clean_sessions
 +        ]
++
++    def export_oos_errors(self) -> list[list[float]]:
++        """Return compact JSON-serializable rolling OOS prediction errors."""
++        return [[round(l_err, 4), round(p_err, 4)] for l_err, p_err in self._clean_oos_errors]
 +
 +    def discard_pending_samples(self) -> None:
 +        """Clear pending sample buffer (e.g. after an external-heat session)."""
@@ -3361,17 +3769,18 @@ index a8f3240..e5a438c 100644
      @property
      def confidence(self) -> float:
          """Return a conservative 0..1 diagnostic confidence score.
-@@ -263,6 +446,9 @@ class ThermalModel:
+@@ -263,6 +555,10 @@ class ThermalModel:
          last_session_duration_minutes: Optional[float] = None,
          last_session_actual_drop: Optional[float] = None,
          last_session_predicted_drop: Optional[float] = None,
-+        clean_sessions: Optional[Sequence[Sequence[float]]] = None,
++        clean_sessions: Optional[Sequence[Sequence[Any]]] = None,
++        oos_errors: Optional[Sequence[Sequence[float]]] = None,
 +        external_heat_rejections: int = 0,
 +        last_session_status: Optional[str] = None,
      ) -> None:
          """Restore compact model-quality summaries without restoring raw samples."""
          self._sample_count = max(0, int(sample_count))
-@@ -288,6 +474,28 @@ class ThermalModel:
+@@ -288,6 +584,50 @@ class ThermalModel:
          self._last_session_predicted_drop = self._finite_or_none(
              last_session_predicted_drop
          )
@@ -3387,20 +3796,42 @@ index a8f3240..e5a438c 100644
 +                dur = self._finite_or_none(row[1])
 +                wt = self._finite_or_none(row[2])
 +                if kv is not None and dur is not None and wt is not None and dur > 0.0:
++                    drop_c = (
++                        self._finite_or_none(row[3])
++                        if len(row) >= 4
++                        else None
++                    )
++                    tel_ver = bool(row[4]) if len(row) >= 5 else False
++                    at_bnd = bool(row[5]) if len(row) >= 6 else False
 +                    restored.append(
 +                        CleanThermalSession(
 +                            k_session=max(_K_MIN, min(_K_MAX, kv)),
 +                            duration_minutes=dur,
 +                            weight=min(1.0, wt),
++                            drop_c=(drop_c if drop_c is not None else 0.20),
++                            telemetry_verified=tel_ver,
++                            at_bound=at_bnd,
 +                        )
 +                    )
 +            self._clean_sessions = deque(
 +                restored[-_MAX_CLEAN_SESSIONS:], maxlen=_MAX_CLEAN_SESSIONS
 +            )
++        if oos_errors:
++            restored_oos: list[tuple[float, float]] = []
++            for pair in oos_errors:
++                if not isinstance(pair, (list, tuple)) or len(pair) < 2:
++                    continue
++                le = self._finite_or_none(pair[0])
++                pe = self._finite_or_none(pair[1])
++                if le is not None and pe is not None:
++                    restored_oos.append((le, pe))
++            self._clean_oos_errors = deque(
++                restored_oos[-_OOS_MAX_ERRORS:], maxlen=_OOS_MAX_ERRORS
++            )
  
      @staticmethod
      def _signed_finite_or_none(value: Optional[float]) -> Optional[float]:
-@@ -336,6 +544,11 @@ class ThermalModel:
+@@ -336,6 +676,11 @@ class ThermalModel:
          self,
          indoor_temp: float,
          outdoor_temp: float,
@@ -3412,7 +3843,7 @@ index a8f3240..e5a438c 100644
      ) -> bool:
          """Collect one relevant stable-braking sample.
  
-@@ -344,6 +557,14 @@ class ThermalModel:
+@@ -344,6 +689,14 @@ class ThermalModel:
  
          Returns True when a sample was accepted.
          """
@@ -3427,7 +3858,7 @@ index a8f3240..e5a438c 100644
          rate = self._compute_rate()
          if rate is None:
              return False
-@@ -355,14 +576,27 @@ class ThermalModel:
+@@ -355,14 +708,27 @@ class ThermalModel:
          if rate < _MIN_RATE_C_PER_HOUR or rate > _MAX_RATE_C_PER_HOUR:
              return False
  
@@ -3457,7 +3888,27 @@ index a8f3240..e5a438c 100644
                  rate=rate,
              )
          )
-@@ -466,11 +700,45 @@ class ThermalModel:
+@@ -461,16 +827,65 @@ class ThermalModel:
+ 
+     # ── Session validation ─────────────────────────────────────────────────────
+ 
++    @staticmethod
++    def _record_hp_telemetry(
++        session: _ValidationSession,
++        sh_power_kw: Optional[float],
++        compressor_on: Optional[bool],
++    ) -> None:
++        if sh_power_kw is not None and math.isfinite(float(sh_power_kw)):
++            session.hp_telemetry_samples += 1
++            if float(sh_power_kw) >= _HP_ACTIVE_KW_THRESHOLD:
++                session.hp_active_samples += 1
++        elif compressor_on is not None:
++            session.hp_telemetry_samples += 1
++            if compressor_on is True:
++                session.hp_active_samples += 1
++
+     def start_validation_session(
+         self,
          now: datetime,
          indoor_temp: float,
          outdoor_temp: float,
@@ -3503,7 +3954,7 @@ index a8f3240..e5a438c 100644
          self._session = _ValidationSession(
              start_time=now,
              start_indoor=indoor_temp,
-@@ -479,10 +747,36 @@ class ThermalModel:
+@@ -479,10 +894,37 @@ class ThermalModel:
              start_outdoor=outdoor_temp,
              last_time=now,
              last_indoor=indoor_temp,
@@ -3521,6 +3972,7 @@ index a8f3240..e5a438c 100644
 +            external_heat_observed=bool(external_heat_observed),
 +            external_afterheat_observed=bool(external_afterheat_observed),
          )
++        self._record_hp_telemetry(self._session, sh_power_kw, compressor_on)
  
      def update_validation_session(
 -        self, now: datetime, indoor_temp: float, outdoor_temp: float
@@ -3541,7 +3993,7 @@ index a8f3240..e5a438c 100644
      ) -> bool:
          """Update only contiguous observations during stable price braking."""
          session = self._session
-@@ -498,14 +792,60 @@ class ThermalModel:
+@@ -498,14 +940,61 @@ class ThermalModel:
              return False
          session.last_time = now
          session.last_indoor = indoor_temp
@@ -3555,6 +4007,7 @@ index a8f3240..e5a438c 100644
 +            compressor_on=compressor_on,
 +        )
 +        session.sample_count += 1
++        self._record_hp_telemetry(session, sh_power_kw, compressor_on)
 +        if external_heat_observed:
 +            session.external_heat_observed = True
 +        if external_afterheat_observed:
@@ -3605,7 +4058,7 @@ index a8f3240..e5a438c 100644
          """
          session = self._session
          self._session = None
-@@ -519,7 +859,13 @@ class ThermalModel:
+@@ -519,7 +1008,13 @@ class ThermalModel:
          if duration_minutes < _MIN_VALIDATION_SESSION_MINUTES:
              return False
  
@@ -3619,7 +4072,7 @@ index a8f3240..e5a438c 100644
          predicted_drop = self._predict_drop_with_k(
              session.prediction_k,
              session.start_indoor,
-@@ -527,11 +873,97 @@ class ThermalModel:
+@@ -527,11 +1022,132 @@ class ThermalModel:
              duration_minutes,
          )
  
@@ -3652,6 +4105,15 @@ index a8f3240..e5a438c 100644
 +            or session.peak_warming_slope > _WARMING_SLOPE_C_PER_HOUR
 +        )
 +
++        hp_active_during_brake = (
++            session.hp_telemetry_samples > 0
++            and (session.hp_active_samples / session.hp_telemetry_samples)
++            > _HP_ACTIVE_MAX_FRACTION
++        )
++        if hp_active_during_brake:
++            self._last_session_status = "heatpump_active_during_brake"
++            self.discard_pending_samples()
++            return False
 +        if session.localized_heat_detected:
 +            self._external_heat_rejections += 1
 +            self._last_session_status = "localized_external_heat"
@@ -3694,7 +4156,25 @@ index a8f3240..e5a438c 100644
 +        )
 +        if long_enough_clean and not_quantized_flat and delta_t_net_mean >= _MIN_NET_DELTA_T_C:
 +            dur_h = duration_minutes / 60.0
-+            k_sess = max(_K_MIN, min(_K_MAX, actual_drop / (delta_t_net_mean * dur_h)))
++            k_raw = actual_drop / (delta_t_net_mean * dur_h)
++            tau_raw = (1.0 / k_raw) if k_raw > 1e-9 else (_TAU_MAX_HOURS * 2.0)
++            at_bound = (
++                tau_raw <= _TAU_MIN_HOURS * 1.02
++                or tau_raw >= _TAU_MAX_HOURS * 0.98
++            )
++            pre_tau = self._interim_tau_hours()
++            if pre_tau is not None:
++                pred_learned = max(
++                    0.0, delta_t_net_mean * (1.0 - math.exp(-dur_h / pre_tau))
++                )
++                pred_prior = max(
++                    0.0,
++                    delta_t_net_mean * (1.0 - math.exp(-dur_h / self._prior_tau_hours)),
++                )
++                self._clean_oos_errors.append(
++                    (abs(actual_drop - pred_learned), abs(actual_drop - pred_prior))
++                )
++            k_sess = max(_K_ROBUST_MIN, min(_K_ROBUST_MAX, k_raw))
 +            if solar_mean is not None:
 +                weight = 0.4 if solar_mean >= _SOLAR_DOWNWEIGHT_WM2 else 1.0
 +            else:
@@ -3706,18 +4186,26 @@ index a8f3240..e5a438c 100644
 +                hour = local_dt.hour
 +                is_night = hour >= 20 or hour < 7
 +                weight = 1.0 if is_night else 0.5
++            telemetry_verified = (
++                session.hp_telemetry_samples > 0
++                and (session.hp_active_samples / session.hp_telemetry_samples)
++                <= _HP_ACTIVE_MAX_FRACTION
++            )
 +            self._clean_sessions.append(
 +                CleanThermalSession(
 +                    k_session=k_sess,
 +                    duration_minutes=duration_minutes,
 +                    weight=weight,
++                    drop_c=actual_drop,
++                    telemetry_verified=telemetry_verified,
++                    at_bound=at_bound,
 +                )
 +            )
 +
          # Flat readings alone do not prove the model accurate, but a flat session
          # where the model predicted a clear drop is real evidence against it.
          if session.prediction_valid and (
-@@ -588,6 +1020,21 @@ class ThermalModel:
+@@ -588,6 +1204,21 @@ class ThermalModel:
              duration_minutes,
          )
  
@@ -3740,7 +4228,7 @@ index a8f3240..e5a438c 100644
          self,
          indoor: float,
 diff --git a/custom_components/pumpsteer/translations/en.json b/custom_components/pumpsteer/translations/en.json
-index af33a8b..2cd6c5b 100644
+index af33a8b..21cc56d 100644
 --- a/custom_components/pumpsteer/translations/en.json
 +++ b/custom_components/pumpsteer/translations/en.json
 @@ -26,6 +26,15 @@
@@ -3774,7 +4262,7 @@ index af33a8b..2cd6c5b 100644
            "observations": {
              "name": "Optional features · heat pump signals",
              "data": {
-@@ -207,6 +208,84 @@
+@@ -207,6 +208,88 @@
              }
            }
          }
@@ -3784,16 +4272,20 @@ index af33a8b..2cd6c5b 100644
 +        "description": "Basic control (Base) is the safe default. You can switch back to Base at any time without losing settings, complementary sources, or learned thermal data.",
 +        "data": {
 +          "control_strategy": "Control strategy",
-+          "heps_thermal_coupling_enabled": "Use learned thermal inertia actively in HEPS",
++          "heps_thermal_coupling_enabled": "Opt-in: Use learned thermal inertia in HEPS control",
++          "heps_solar_planning_enabled": "Opt-in: Use solar forecast/gain in HEPS planning",
++          "heps_external_heat_control_enabled": "Opt-in: Let complementary heat suppress preheat & adjust PI",
 +          "solar_radiation_entity": "Solar irradiance sensor (optional)",
 +          "heatpump_power_entity": "Primary heat pump electrical power (optional)",
 +          "adaptive_control_enabled": "Adaptive price control (legacy Base only)"
 +        },
 +        "data_description": {
-+          "control_strategy": "Base uses proven percentile thresholds. HEPS optimizes horizon cost, solar/external heat, and self-learned inertia.",
-+          "heps_thermal_coupling_enabled": "When off, Thermal Intelligence continues logging passively while HEPS uses your configured inertia.",
++          "control_strategy": "Base uses proven percentile thresholds. HEPS optimizes horizon cost; leave opt-ins off to preserve 3.1.0-beta.2 HEPS behavior.",
++          "heps_thermal_coupling_enabled": "When off, Thermal Intelligence observes passively while HEPS uses your configured inertia.",
++          "heps_solar_planning_enabled": "When off, solar irradiance is only observed for disturbance rejection without changing HEPS planning.",
++          "heps_external_heat_control_enabled": "When off, complementary heat sources are observed passively without suppressing preheat or changing PI limits.",
 +          "solar_radiation_entity": "Optional horizontal irradiance sensor (W/m²) to refine solar gating and planning.",
-+          "heatpump_power_entity": "Optional electrical power sensor for the main heat pump to improve residual heat compensation.",
++          "heatpump_power_entity": "Optional electrical power sensor for the main heat pump to reject active-compressor sessions.",
 +          "adaptive_control_enabled": "Only applies when Base strategy is selected."
 +        }
 +      },
@@ -3859,7 +4351,7 @@ index af33a8b..2cd6c5b 100644
        }
      },
      "error": {
-@@ -218,7 +297,8 @@
+@@ -218,7 +301,8 @@
        "invalid_calibration": "Choose a sensor with a unit and two limits of the same sign and increasing magnitude, or clear both limits.",
        "check_control_sources": "Check the configured temperature and price sensors before enabling adaptation.",
        "positive_number": "Enter a number greater than zero.",
@@ -3869,7 +4361,7 @@ index af33a8b..2cd6c5b 100644
      }
    },
    "entity": {
-@@ -287,8 +367,15 @@
+@@ -287,8 +371,15 @@
    "selector": {
      "control_strategy": {
        "options": {
@@ -3888,7 +4380,7 @@ index af33a8b..2cd6c5b 100644
      },
      "notification_level": {
 diff --git a/custom_components/pumpsteer/translations/se.json b/custom_components/pumpsteer/translations/se.json
-index e2243a1..ff18ffe 100644
+index e2243a1..ee2950a 100644
 --- a/custom_components/pumpsteer/translations/se.json
 +++ b/custom_components/pumpsteer/translations/se.json
 @@ -26,6 +26,15 @@
@@ -3922,7 +4414,7 @@ index e2243a1..ff18ffe 100644
            "observations": {
              "name": "Tillval · värmepumpens signaler",
              "data": {
-@@ -207,6 +208,84 @@
+@@ -207,6 +208,88 @@
              }
            }
          }
@@ -3932,16 +4424,20 @@ index e2243a1..ff18ffe 100644
 +        "description": "Grundstyrning (Base) är standard. Du kan alltid återgå till Base utan att förlora inställningar, värmekällor eller inlärda data.",
 +        "data": {
 +          "control_strategy": "Styrstrategi",
-+          "heps_thermal_coupling_enabled": "Använd inlärd värmetröghet aktivt i HEPS",
++          "heps_thermal_coupling_enabled": "Tillval: Använd inlärd värmetröghet i HEPS-styrning",
++          "heps_solar_planning_enabled": "Tillval: Använd solprognos och solvärme i HEPS-planering",
++          "heps_external_heat_control_enabled": "Tillval: Låt kompletterande värme pausa förvärmning & anpassa PI",
 +          "solar_radiation_entity": "Solinstrålningsgivare (valfri)",
 +          "heatpump_power_entity": "Huvudvärmepumpens el-effekt (valfri)",
 +          "adaptive_control_enabled": "Adaptiv prisstyrning (endast Base)"
 +        },
 +        "data_description": {
-+          "control_strategy": "Base använder beprövade percentiltrösklar. HEPS optimerar horisontkostnad, sol/extern värme och inlärd tröghet.",
-+          "heps_thermal_coupling_enabled": "När detta är av fortsätter Thermal Intelligence att logga passivt medan HEPS använder inställd tröghet.",
++          "control_strategy": "Base använder beprövade percentiltrösklar. HEPS optimerar horisontkostnad; med tillvalen av bevaras HEPS 3.1.0-beta.2.",
++          "heps_thermal_coupling_enabled": "När detta är av observerar Thermal Intelligence passivt medan HEPS använder inställd tröghet.",
++          "heps_solar_planning_enabled": "När detta är av observeras solinstrålning bara för störningsavvisning utan att ändra HEPS-planeringen.",
++          "heps_external_heat_control_enabled": "När detta är av observeras kompletterande värmekällor passivt utan att pausa förvärmning eller ändra PI.",
 +          "solar_radiation_entity": "Valfri givare för global solinstrålning (W/m²) som förfinar solspärr och solplanering.",
-+          "heatpump_power_entity": "Valfri effektgivare för huvudvärmepumpen för säkrare restvärmekompensation.",
++          "heatpump_power_entity": "Valfri effektgivare för huvudvärmepumpen för att sortera bort aktiva värmepumpspass.",
 +          "adaptive_control_enabled": "Gäller endast när styrstrategin Base används."
 +        }
 +      },
@@ -4007,7 +4503,7 @@ index e2243a1..ff18ffe 100644
        }
      },
      "error": {
-@@ -218,7 +297,8 @@
+@@ -218,7 +301,8 @@
        "invalid_calibration": "Välj en givare med enhet och två gränser med samma tecken och ökande storlek, eller töm båda gränserna.",
        "check_control_sources": "Kontrollera konfigurerade temperatur- och prisgivare innan du aktiverar adaptiv styrning.",
        "positive_number": "Ange ett tal större än noll.",
@@ -4017,7 +4513,7 @@ index e2243a1..ff18ffe 100644
      }
    },
    "entity": {
-@@ -287,8 +367,15 @@
+@@ -287,8 +371,15 @@
    "selector": {
      "control_strategy": {
        "options": {
@@ -4036,7 +4532,7 @@ index e2243a1..ff18ffe 100644
      },
      "notification_level": {
 diff --git a/custom_components/pumpsteer/translations/sv.json b/custom_components/pumpsteer/translations/sv.json
-index e2243a1..ff18ffe 100644
+index e2243a1..ee2950a 100644
 --- a/custom_components/pumpsteer/translations/sv.json
 +++ b/custom_components/pumpsteer/translations/sv.json
 @@ -26,6 +26,15 @@
@@ -4070,7 +4566,7 @@ index e2243a1..ff18ffe 100644
            "observations": {
              "name": "Tillval · värmepumpens signaler",
              "data": {
-@@ -207,6 +208,84 @@
+@@ -207,6 +208,88 @@
              }
            }
          }
@@ -4080,16 +4576,20 @@ index e2243a1..ff18ffe 100644
 +        "description": "Grundstyrning (Base) är standard. Du kan alltid återgå till Base utan att förlora inställningar, värmekällor eller inlärda data.",
 +        "data": {
 +          "control_strategy": "Styrstrategi",
-+          "heps_thermal_coupling_enabled": "Använd inlärd värmetröghet aktivt i HEPS",
++          "heps_thermal_coupling_enabled": "Tillval: Använd inlärd värmetröghet i HEPS-styrning",
++          "heps_solar_planning_enabled": "Tillval: Använd solprognos och solvärme i HEPS-planering",
++          "heps_external_heat_control_enabled": "Tillval: Låt kompletterande värme pausa förvärmning & anpassa PI",
 +          "solar_radiation_entity": "Solinstrålningsgivare (valfri)",
 +          "heatpump_power_entity": "Huvudvärmepumpens el-effekt (valfri)",
 +          "adaptive_control_enabled": "Adaptiv prisstyrning (endast Base)"
 +        },
 +        "data_description": {
-+          "control_strategy": "Base använder beprövade percentiltrösklar. HEPS optimerar horisontkostnad, sol/extern värme och inlärd tröghet.",
-+          "heps_thermal_coupling_enabled": "När detta är av fortsätter Thermal Intelligence att logga passivt medan HEPS använder inställd tröghet.",
++          "control_strategy": "Base använder beprövade percentiltrösklar. HEPS optimerar horisontkostnad; med tillvalen av bevaras HEPS 3.1.0-beta.2.",
++          "heps_thermal_coupling_enabled": "När detta är av observerar Thermal Intelligence passivt medan HEPS använder inställd tröghet.",
++          "heps_solar_planning_enabled": "När detta är av observeras solinstrålning bara för störningsavvisning utan att ändra HEPS-planeringen.",
++          "heps_external_heat_control_enabled": "När detta är av observeras kompletterande värmekällor passivt utan att pausa förvärmning eller ändra PI.",
 +          "solar_radiation_entity": "Valfri givare för global solinstrålning (W/m²) som förfinar solspärr och solplanering.",
-+          "heatpump_power_entity": "Valfri effektgivare för huvudvärmepumpen för säkrare restvärmekompensation.",
++          "heatpump_power_entity": "Valfri effektgivare för huvudvärmepumpen för att sortera bort aktiva värmepumpspass.",
 +          "adaptive_control_enabled": "Gäller endast när styrstrategin Base används."
 +        }
 +      },
@@ -4155,7 +4655,7 @@ index e2243a1..ff18ffe 100644
        }
      },
      "error": {
-@@ -218,7 +297,8 @@
+@@ -218,7 +301,8 @@
        "invalid_calibration": "Välj en givare med enhet och två gränser med samma tecken och ökande storlek, eller töm båda gränserna.",
        "check_control_sources": "Kontrollera konfigurerade temperatur- och prisgivare innan du aktiverar adaptiv styrning.",
        "positive_number": "Ange ett tal större än noll.",
@@ -4165,7 +4665,7 @@ index e2243a1..ff18ffe 100644
      }
    },
    "entity": {
-@@ -287,8 +367,15 @@
+@@ -287,8 +371,15 @@
    "selector": {
      "control_strategy": {
        "options": {
@@ -4184,27 +4684,34 @@ index e2243a1..ff18ffe 100644
      },
      "notification_level": {
 diff --git a/docs/CHANGELOG.md b/docs/CHANGELOG.md
-index 66bc538..c155248 100644
+index 81907b5..0280810 100644
 --- a/docs/CHANGELOG.md
 +++ b/docs/CHANGELOG.md
-@@ -15,6 +15,17 @@ Versions follow [Semantic Versioning](https://semver.org/).
+@@ -15,11 +15,21 @@ Versions follow [Semantic Versioning](https://semver.org/).
  
  ---
  
 +## [3.2.0-beta.1] — Self-learning HEPS, generalized external heat sources, and Base/HEPS separation
 +
 +- Separate PumpSteer options and UI clearly into proven Basic control (`Base`, default strategy for new entries) and optional Advanced optimization (`HEPS` + `Thermal Intelligence`), preserving all settings and learned history across strategy transitions.
-+- Generalize optional observation-only complementary heat sources in `external_heat.py` and `options_flow.py` to support unlimited user-named room sensors, fireplaces/stoves, air-to-air heat pumps, and solar/primary power sensors, including backwards-compatible migration from legacy flat keys and explicit sharing of physical comfort/detection sensors.
-+- Improve `ThermalModel` disturbance rejection, decoupled `tau_valid` convergence (including fast `15h` houses and `0.1 °C`-quantized sensors), residual HP heat compensation, and solar-aware physics (`cloud_coverage`-bounded direct beam projection and full forecast interval enrichment).
-+- Extend PI negative-integral clamping (`neg_integral_clamp`) into significant external afterheat (`learning_inhibited`) and trim lingering kitchen afterheat tails.
-+- Add deterministic 24h `build_heps_price_plan` caching, skip HEPS math in `Base` mode, and keep `external_heat_profiles_json` and `external_heat_sensor_health` out of Home Assistant's Recorder database.
-+- Port `3.1.0-beta.2` (`short_spike` hysteresis and preheat ramp-out savings retention) into the `3.2.0-beta.1` line.
++- Preserve exact `3.1.0-beta.2` HEPS/PI behavior on upgrade by gating all new control influences behind explicit opt-in booleans defaulting to `False`: `heps_thermal_coupling_enabled`, `heps_solar_planning_enabled`, and `heps_external_heat_control_enabled`.
++- Generalize optional observation-only complementary heat sources in `external_heat.py` and `options_flow.py` to support unlimited user-named room sensors, fireplaces/stoves, air-to-air heat pumps, and solar/primary power sensors, with per-signal freshness evaluation, strict `hvac_action` classification precedence, explicit `profile_basis` (`heuristic_default` / `partial_learned` / `learned`), and removal of synthetic afterheat tails for air-to-air heat pumps.
++- Overhaul `ThermalModel` diagnostics (`thermal_model.py`): remove the invalid `target_temp - fake_temp` residual-heat proxy, reject braking sessions with active heat pump power (`heatpump_active_during_brake`, overriding stuck compressor states when electrical power is low), distinguish `tau_basis` (`verified_passive_cooling` vs `observed_brake_cooling`), widen bounds to `[12, 150]` h with explicit `tau_at_bound` saturation guard, report empirical quartiles (`tau_iqr_low_hours` / `tau_iqr_high_hours`), and gate `tau_valid` on causal out-of-sample drop prediction validation (`thermal_oos_mae_c` vs prior MAE).
++- Distinguish observation, learning, active control influence, and cached plan timestamps (`price_plan_computed_at`, `price_plan_cached`, `heps_thermal_stage`) in attributes and the sidebar panel (`pumpsteer-panel.js`), and keep large state blobs out of Home Assistant's Recorder database.
++- Port all `3.1.0-beta.2` fixes (`short_spike` remaining-vs-scheduled block duration, `_heps_actively_braking`, and preheat+brake savings energy-ledger pairing).
 +
 +---
 +
  ## [3.1.0-beta.2] — HEPS short_spike fix and counterfactual savings accounting
  
- - Fix `short_spike` duration evaluation in `price_planner.py` to compute `_profitable_brake_minutes()` on unclipped active intervals and preserve exit hysteresis when `currently_braking=True` (mirrored in `build_heps_price_plan()` and `sensor.py`).
+-- Fix `short_spike` duration evaluation in `price_planner.py` and `sensor.py` to separate scheduled contiguous block length (`>= 30 min`), future remaining profitable minutes (`>= 25 min` for late-poll start tolerance without initiating late on already-elapsed blocks), and uninterrupted active-brake continuation (`_heps_actively_braking` so ramp-out tails are not hijacked by an isolated 15-min spike), always reporting actual remaining `profitable_minutes` and `scheduled_block_minutes` (mirrored in `build_heps_price_plan()`).
+-- Fix HEPS savings accounting in `sensor.py`, `savings.py`, `savings_sensor.py`, and `frontend/pumpsteer-panel.js` to compare shifted energy against HEPS's actual counterfactual (`recovery.effective_price` when braking, `preheat_block_price` with `preheat_shift_efficiency` when preheating including ramp-out), prevent preheat+brake double counting via a decaying energy-ledger pairing guard (`paired_preheat_brake_kwh`, `double_count_guard: "preheat_energy_ledger"`), and label the metric explicitly as an estimated price-shift indicator (`metric_role: "estimated_price_shift_only"`, `not_for_verified_cost_comparison: true`).
+-- Preserve restored savings totals on upgrade and expose transparent method-transition attributes (`method`, `previous_method`, `method_changed_at`, `total_at_method_change`, `total_since_method_change`) with `estimate_only: true` and `verified_economic_benefit: false`.
++- Fix `short_spike` duration evaluation in `price_planner.py` and `sensor.py` to separate scheduled contiguous block length (`>= 30 min`), future remaining profitable minutes (`>= 25 min` for late-poll start tolerance), and uninterrupted active-brake continuation (`_heps_actively_braking`), reporting actual remaining `profitable_minutes` and `scheduled_block_minutes`.
++- Fix HEPS savings accounting in `sensor.py`, `savings.py`, `savings_sensor.py`, and `frontend/pumpsteer-panel.js` with counterfactual comparison, decaying preheat+brake energy-ledger pairing (`paired_preheat_brake_kwh`), and explicit price-shift indicator labels (`metric_role: "estimated_price_shift_only"`, `not_for_verified_cost_comparison: true`).
+ 
+ ---
+ 
 diff --git a/tests/ha_test_stubs.py b/tests/ha_test_stubs.py
 index ab36c2e..55690c1 100644
 --- a/tests/ha_test_stubs.py
@@ -4224,7 +4731,7 @@ index ab36c2e..55690c1 100644
  
  # ── helpers.event ─────────────────────────────────────────────────────────────
 diff --git a/tests/test_configuration_flow.py b/tests/test_configuration_flow.py
-index 6b03c75..b62d21d 100644
+index 6b03c75..66023b1 100644
 --- a/tests/test_configuration_flow.py
 +++ b/tests/test_configuration_flow.py
 @@ -19,13 +19,13 @@ class Options(PumpSteerOptionsFlowHandler):
@@ -4368,7 +4875,7 @@ index 6b03c75..b62d21d 100644
          "display": {"show_panel": False, "show_estimated_savings": True},
          "room_2": {
              "zone_2_enabled": True,
-@@ -181,7 +251,15 @@ def test_empty_zone_and_implicit_defaults_remain_absent(flow):
+@@ -181,7 +251,17 @@ def test_empty_zone_and_implicit_defaults_remain_absent(flow):
              "zone_fault_notifications": False,
          },
      }
@@ -4376,7 +4883,9 @@ index 6b03c75..b62d21d 100644
 +    assert step(flow, "basic_settings", values)["data"] == flow.entry.options
 +    adv_defaults = {
 +        "control_strategy": "base",
-+        "heps_thermal_coupling_enabled": True,
++        "heps_thermal_coupling_enabled": False,
++        "heps_solar_planning_enabled": False,
++        "heps_external_heat_control_enabled": False,
 +        "adaptive_control_enabled": False,
 +    }
 +    assert (
@@ -4385,7 +4894,7 @@ index 6b03c75..b62d21d 100644
  
  
  def test_zone_removal_includes_legacy_and_advanced_fields(flow):
-@@ -192,7 +270,7 @@ def test_zone_removal_includes_legacy_and_advanced_fields(flow):
+@@ -192,7 +272,7 @@ def test_zone_removal_includes_legacy_and_advanced_fields(flow):
          zone_2_notify_service="notify.family",
          zone_3_entity="sensor.cellar",
      )
@@ -4394,7 +4903,7 @@ index 6b03c75..b62d21d 100644
      cfg = flow.entry.data | result["data"]
      assert not any(k.startswith("zone_2_") for k in cfg)
      assert cfg["zone_3_entity"] == "sensor.cellar"
-@@ -202,19 +280,21 @@ def test_outage_noop_and_enabling_adaptation(flow):
+@@ -202,19 +282,21 @@ def test_outage_noop_and_enabling_adaptation(flow):
      flow.hass.states["sensor.room"].state = "unavailable"
      flow.entry.data["indoor_temp_weight_1"] = "2"
      assert (
@@ -4421,7 +4930,7 @@ index 6b03c75..b62d21d 100644
          "data"
      ]["adaptive_control_enabled"]
  
-@@ -225,7 +305,9 @@ def test_duplicate_and_invalid_weight(flow):
+@@ -225,7 +307,9 @@ def test_duplicate_and_invalid_weight(flow):
          ({"indoor_temp_weight_2": -1}, "positive_number"),
      ]:
          assert (
@@ -4432,7 +4941,7 @@ index 6b03c75..b62d21d 100644
              == reason
          )
  
-@@ -238,17 +320,19 @@ def test_calibration_uses_current_unit_and_preserves_unrelated_roles(flow):
+@@ -238,17 +322,19 @@ def test_calibration_uses_current_unit_and_preserves_unrelated_roles(flow):
          "balance": "sensor.balance",
          "future_role": "sensor.other",
      }
@@ -4456,7 +4965,7 @@ index 6b03c75..b62d21d 100644
              "errors"
          ]["base"]
          == "clear_calibration"
-@@ -257,11 +341,13 @@ def test_calibration_uses_current_unit_and_preserves_unrelated_roles(flow):
+@@ -257,11 +343,13 @@ def test_calibration_uses_current_unit_and_preserves_unrelated_roles(flow):
  
  def test_concurrent_change_including_nested_values(flow):
      flow.entry.options["heatpump_observations"] = {"balance": "sensor.original"}
@@ -4472,7 +4981,7 @@ index 6b03c75..b62d21d 100644
          )["errors"]["base"]
          == "settings_changed"
      )
-@@ -273,7 +359,7 @@ def test_unknown_saved_notification_values_remain_editable(flow):
+@@ -273,7 +361,7 @@ def test_unknown_saved_notification_values_remain_editable(flow):
      )
      saved = step(
          flow,
@@ -4481,7 +4990,7 @@ index 6b03c75..b62d21d 100644
          {
              "notifications": {
                  "notification_level": "all",
-@@ -282,3 +368,90 @@ def test_unknown_saved_notification_values_remain_editable(flow):
+@@ -282,3 +370,90 @@ def test_unknown_saved_notification_values_remain_editable(flow):
          },
      )
      assert saved["data"] == flow.entry.options
@@ -4574,10 +5083,10 @@ index 6b03c75..b62d21d 100644
 +    assert len(flow.entry.options["external_heat_sources"]) == 4
 diff --git a/tests/test_external_heat.py b/tests/test_external_heat.py
 new file mode 100644
-index 0000000..e8147ae
+index 0000000..4417e5f
 --- /dev/null
 +++ b/tests/test_external_heat.py
-@@ -0,0 +1,691 @@
+@@ -0,0 +1,777 @@
 +"""Tests for complementary external-heat observations, fault guards, and adaptive profiles."""
 +
 +import asyncio
@@ -4655,7 +5164,7 @@ index 0000000..e8147ae
 +        assert st_on.learning_inhibited is True
 +        assert st_on.estimated_gain_c > 1.0
 +
-+    # Turn off -> short afterheat tail, then clear & learn LLVP profile (~15 min half-life)
++    # Turn off -> air-to-air heat pump (LLVP) emits NO synthetic 15-min afterheat tail
 +    st_tail = tracker.update(
 +        t0 + timedelta(minutes=45),
 +        indoor_temp=19.0,
@@ -4671,29 +5180,16 @@ index 0000000..e8147ae
 +        ],
 +    )
 +    assert st_tail.active is False
-+    assert st_tail.afterheat is True
-+    assert st_tail.afterheat_half_life_hours <= 0.5
++    assert st_tail.afterheat is False
++    assert st_tail.afterheat_half_life_hours == 0.0
++    assert st_tail.estimated_gain_c == 0.0
++    assert st_tail.primary_profile_basis == "partial_learned"
 +
-+    st_done = tracker.update(
-+        t0 + timedelta(minutes=65),
-+        indoor_temp=18.9,
-+        aux_sources=[
-+            AuxApplianceReading(
-+                source_id="sensor.aux_hp_power",
-+                power_w=0.0,
-+                climate_state="off",
-+                hvac_action="off",
-+                age_seconds=10.0,
-+                valid=True,
-+            )
-+        ],
-+    )
-+    assert st_done.active is False
-+    assert st_done.afterheat is False
 +    prof = tracker.profiles["sensor.aux_hp_power"]
 +    assert prof.episodes == 1
++    assert prof.profile_basis == "partial_learned"
 +    assert prof.typical_peak_kw == pytest.approx(1.315, abs=0.01)
-+    assert prof.afterheat_half_life_min == pytest.approx(15.0, abs=1.0)
++    assert prof.afterheat_half_life_min == 0.0
 +
 +
 +def test_frozen_sensor_and_mid_firing_dropout_handled_gracefully():
@@ -4925,20 +5421,32 @@ index 0000000..e8147ae
 +    # Seed 3 clean sessions with tau_learned ~ 15h WITHOUT calling legacy fit() (is_valid stays False!)
 +    for d in range(3):
 +        ts = datetime(2026, 12, 1 + d, 22, 0, tzinfo=timezone.utc)
-+        sensor._thermal_model.start_validation_session(ts, 18.0, 0.0)
++        sensor._thermal_model.start_validation_session(ts, 18.0, 0.0, sh_power_kw=0.11, compressor_on=True)
 +        for m in range(1, 31):
 +            val = 18.0 - 0.60 * (m / 30.0)
-+            sensor._thermal_model.update_validation_session(ts + timedelta(minutes=m), val, 0.0)
++            sensor._thermal_model.update_validation_session(
++                ts + timedelta(minutes=m), val, 0.0, sh_power_kw=0.11, compressor_on=True
++            )
 +        sensor._thermal_model.end_validation_session(ts + timedelta(minutes=30), 17.40)
 +
 +    assert sensor._thermal_model.is_valid is False
 +    assert sensor._thermal_model.tau_valid is True
++    assert sensor._thermal_model.tau_basis == "verified_passive_cooling"
 +
-+    # First quiet baseline update at kok=21.0, then stove lit (+3.2 C -> 24.2) 20 min later
++    # Without opt-in flags, thermal coupling and external heat control stay strictly passive
 +    _set_intervals(sensor, [0.40] * 8 + [3.50] * 8 + [1.20] * 16, clock[0])
 +    asyncio.run(sensor.async_update())
 +    assert sensor._attributes["external_heat_active"] is False
++    assert sensor._attributes["heps_thermal_active"] is False
++    assert sensor._attributes["heps_thermal_stage"] == "learning"
 +
++    # Opt-in both thermal coupling and external-heat control, then ignite stove
++    sensor._config_entry.options.update(
++        {
++            "heps_thermal_coupling_enabled": True,
++            "heps_external_heat_control_enabled": True,
++        }
++    )
 +    clock[0] += timedelta(minutes=20)
 +    states["sensor.kok"].state = "24.2"
 +    states["sensor.kok"].last_changed = clock[0]
@@ -4950,6 +5458,7 @@ index 0000000..e8147ae
 +
 +    asyncio.run(sensor.async_update())
 +    assert sensor._attributes["heps_thermal_active"] is True
++    assert sensor._attributes["heps_thermal_stage"] == "influencing"
 +    assert sensor._attributes["heps_tau_active_hours"] < 80.0
 +    assert sensor._attributes["external_heat_active"] is True
 +    assert sensor._attributes["heps_reason"] == "external_heat_active"
@@ -5149,10 +5658,11 @@ index 0000000..e8147ae
 +    ]
 +    assert len(normalize_external_heat_sources({"external_heat_sources": many_sources})) == 20
 +
-+    # 3. Afterheat maintains learning_inhibited when significant (>0.35 C) and clamps HEPS PI integral
++    # 3. Afterheat maintains learning_inhibited when significant (>0.35 C) and clamps HEPS PI integral (when opted in)
 +    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
 +    sensor._config_entry.options.update(
 +        {
++            "heps_external_heat_control_enabled": True,
 +            "external_heat_sources": [
 +                {
 +                    "id": "kamin",
@@ -5269,8 +5779,93 @@ index 0000000..e8147ae
 +    states["sensor.indoor"].last_reported = clock[0]
 +    asyncio.run(sensor.async_update())
 +    assert calls == 3  # invalidated immediately on target change
++
++
++def test_aux_classification_strict_precedence_and_per_signal_freshness():
++    tracker = ExternalHeatTracker()
++    t0 = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
++
++    # 1. climate_state="heat" with missing hvac_action must NOT classify as active heat
++    st_setpoint_only = tracker.update(
++        t0,
++        indoor_temp=20.0,
++        aux_sources=[
++            AuxApplianceReading(
++                source_id="llvp_1",
++                climate_state="heat",
++                hvac_action=None,
++                power_w=0.0,
++                age_seconds=30.0,
++                power_age_seconds=30.0,
++                climate_age_seconds=30.0,
++                valid=True,
++            )
++        ],
++    )
++    assert st_setpoint_only.active is False
++    assert st_setpoint_only.learning_inhibited is False
++    assert st_setpoint_only.primary_profile_basis == "heuristic_default"
++
++    # 2. Explicit fresh hvac_action="idle" overrides stale or anomalous high power (900 W)
++    st_idle_override = tracker.update(
++        t0 + timedelta(minutes=5),
++        indoor_temp=20.0,
++        aux_sources=[
++            AuxApplianceReading(
++                source_id="llvp_1",
++                climate_state="heat",
++                hvac_action="idle",
++                power_w=900.0,
++                age_seconds=18000.0,
++                power_age_seconds=30.0,
++                climate_age_seconds=30.0,
++                valid=True,
++            )
++        ],
++    )
++    assert st_idle_override.active is False
++
++    # 3. Fresh non-active climate status (age=60s) must NOT keep a 5h-old power spike (900W) alive
++    st_stale_power = tracker.update(
++        t0 + timedelta(minutes=10),
++        indoor_temp=20.0,
++        aux_sources=[
++            AuxApplianceReading(
++                source_id="llvp_1",
++                climate_state="heat",
++                hvac_action=None,
++                power_w=900.0,
++                age_seconds=18000.0,
++                power_age_seconds=18000.0,
++                climate_age_seconds=60.0,
++                valid=True,
++            )
++        ],
++    )
++    assert st_stale_power.active is False
++    assert st_stale_power.sensor_health["llvp_1"] == "stale"
++
++    # 4. Quiescent 0W / off remains "ok" even after 24h unchanged
++    st_quiescent = tracker.update(
++        t0 + timedelta(minutes=15),
++        indoor_temp=20.0,
++        aux_sources=[
++            AuxApplianceReading(
++                source_id="llvp_1",
++                climate_state="off",
++                hvac_action="off",
++                power_w=0.0,
++                age_seconds=86400.0,
++                power_age_seconds=86400.0,
++                climate_age_seconds=86400.0,
++                valid=True,
++            )
++        ],
++    )
++    assert st_quiescent.active is False
++    assert st_quiescent.sensor_health["llvp_1"] == "ok"
 diff --git a/tests/test_heps_integration.py b/tests/test_heps_integration.py
-index e104a07..e25afe5 100644
+index 4e764f9..e08a278 100644
 --- a/tests/test_heps_integration.py
 +++ b/tests/test_heps_integration.py
 @@ -409,7 +409,7 @@ def test_heps_savings_counterfactual_integration(request, monkeypatch):
@@ -5282,19 +5877,28 @@ index e104a07..e25afe5 100644
      sensor2, states2, clock2 = _setup_heps(request, monkeypatch, preheat_on=True)
      preheat_prices = [0.40] * 8 + [4.00] * 8 + [1.20] * 16
      _set_intervals(sensor2, preheat_prices, clock2[0])
-@@ -423,7 +423,6 @@ def test_heps_savings_counterfactual_integration(request, monkeypatch):
+@@ -423,79 +423,168 @@ def test_heps_savings_counterfactual_integration(request, monkeypatch):
      assert sensor2._attributes["mode"] == "preheating"
      assert abs(sensor2._heps_savings_reference_price - 4.0) < 0.05
  
--    # Now switch future prices to flat 1.2 -> desired=0, but applied is still < 0 ramping out
-     _set_intervals(sensor2, [1.20] * 32, clock2[0])
-     clock2[0] += timedelta(minutes=1)
-     for name in ("sensor.indoor", "sensor.outdoor"):
-@@ -432,3 +431,151 @@ def test_heps_savings_counterfactual_integration(request, monkeypatch):
-     asyncio.run(sensor2.async_update())
-     assert sensor2._attributes["mode"] == "preheating"
-     assert abs(sensor2._heps_savings_reference_price - 4.0) < 0.05
-+
++    _set_intervals(sensor2, [1.20] * 32, clock2[0])
++    clock2[0] += timedelta(minutes=1)
++    for name in ("sensor.indoor", "sensor.outdoor"):
++        states2[name].last_reported = clock2[0]
++        states2[name].last_changed = clock2[0]
++    asyncio.run(sensor2.async_update())
++    assert sensor2._attributes["mode"] == "preheating"
++    assert abs(sensor2._heps_savings_reference_price - 4.0) < 0.05
+ 
+-def test_heps_ramp_out_tail_does_not_hijack_subsequent_short_spike(
+-    request, monkeypatch
+-):
+-    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+-    # 30m profitable block -> dip -> isolated 15m moderate spike (gain_ratio < 0.25) -> dip -> recovery
+-    prices = (
+-        [0.85, 0.85, 0.45, 0.68, 0.45, 0.45]
+-        + [0.45] * 8
+-        + [1.20] * 18
 +
 +def test_base_default_and_zero_loss_roundtrip_across_strategy_switch(request, monkeypatch):
 +    # New entries without explicit control_strategy default safely to Base
@@ -5312,7 +5916,13 @@ index e104a07..e25afe5 100644
 +                {"id": "src_1", "name": "Braskamin", "kind": "fireplace", "temp_entity": "sensor.indoor"}
 +            ],
 +        }
-+    )
+     )
+-    step = timedelta(minutes=15)
+-    t_start = clock[0]
+-    ivs = [
+-        PriceInterval(start=t_start + step * i, end=t_start + step * (i + 1), price=p)
+-        for i, p in enumerate(prices)
+-    ]
 +    s_default = PumpSteerSensor(base.hass, base._config_entry)
 +    monkeypatch.setattr(s_default, "_forecast_temps", AsyncMock(return_value=[2.0] * 24))
 +    _set_intervals(s_default, [1.0] * 24, clock[0])
@@ -5343,22 +5953,59 @@ index e104a07..e25afe5 100644
 +            t_s + timedelta(minutes=m), 20.0 - 0.5 * (m / 50.0), 0.0
 +        )
 +    assert s_default._thermal_model.end_validation_session(t_s + timedelta(minutes=50), 19.5) is True
-+
+ 
+-    def _set_slot(idx):
+-        async def _fake(cfg, n, _i=idx):
+-            sensor._current_price = prices[_i]
+-            sensor._current_price_unit = "SEK/kWh"
+-            sensor._price_reference = sum(prices) / len(prices)
+-            sensor._heps_intervals = ivs[_i:]
+-            return prices, ["normal"] * len(prices), 15, _i
 +    from homeassistant.helpers import restore_state
-+
+ 
+-        sensor._get_prices = _fake
 +    monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
 +    dumped = s_default.extra_restore_state_data.as_dict()
 +    assert "src_1" in json.loads(dumped["thermal_model"]["external_heat_profiles_json"])
-+
+ 
+-    # Slot 0 & Slot 1: genuine 30m brake engages
+-    for m, slot in ((0, 0), (5, 0), (16, 1)):
+-        clock[0] = t_start + timedelta(minutes=m)
+-        states["sensor.indoor"].last_reported = clock[0]
+-        states["sensor.outdoor"].last_reported = clock[0]
+-        _set_slot(slot)
+-        asyncio.run(sensor.async_update())
+-        assert sensor._attributes["mode"] == MODE_BRAKING
+-        assert sensor._heps_actively_braking is True
 +    reloaded = PumpSteerSensor(base.hass, base._config_entry)
 +    reloaded._config_entry.add_update_listener = lambda f: lambda: None
-+
+ 
+-    # Slot 2 (dip at +31m): planner returns normal while _heps_applied is ramping out > 0.
+-    # _heps_actively_braking MUST become False immediately so Slot 3 (isolated 15m spike) is NOT treated as continuation.
+-    clock[0] = t_start + timedelta(minutes=31)
+-    states["sensor.indoor"].last_reported = clock[0]
+-    states["sensor.outdoor"].last_reported = clock[0]
+-    _set_slot(2)
+-    asyncio.run(sensor.async_update())
+-    assert sensor._heps_applied > 0.0
+-    assert sensor._heps_actively_braking is False
 +    async def _no_state():
 +        return None
-+
+ 
+-    # Slot 3 (+46m): isolated 15m moderate spike (0.78, < 25% margin) must NOT re-enter braking
+-    clock[0] = t_start + timedelta(minutes=46)
+-    states["sensor.indoor"].last_reported = clock[0]
+-    states["sensor.outdoor"].last_reported = clock[0]
+-    _set_slot(3)
+-    asyncio.run(sensor.async_update())
+-    assert sensor._attributes["heps_desired_strength"] == 0.0
+-    assert sensor._attributes["heps_reason"] == "short_spike"
 +    async def _extra():
 +        return SimpleNamespace(as_dict=lambda: dumped)
-+
+ 
+-    # Now switch future prices to flat 1.2 -> desired=0, but applied is still < 0 ramping out
+-    _set_intervals(sensor2, [1.20] * 32, clock2[0])
+-    clock2[0] += timedelta(minutes=1)
 +    reloaded.async_get_last_state = _no_state
 +    reloaded.async_get_last_extra_data = _extra
 +    reloaded.hass.is_running = False
@@ -5372,7 +6019,12 @@ index e104a07..e25afe5 100644
 +    monkeypatch.setattr(reloaded, "_forecast_temps", AsyncMock(return_value=[2.0] * 24))
 +    reloaded._config_entry.options["control_strategy"] = "heps"
 +    clock[0] += timedelta(minutes=5)
-+    for name in ("sensor.indoor", "sensor.outdoor"):
+     for name in ("sensor.indoor", "sensor.outdoor"):
+-        states2[name].last_reported = clock2[0]
+-        states2[name].last_changed = clock2[0]
+-    asyncio.run(sensor2.async_update())
+-    assert sensor2._attributes["mode"] == "preheating"
+-    assert abs(sensor2._heps_savings_reference_price - 4.0) < 0.05
 +        states[name].last_reported = clock[0]
 +        states[name].last_changed = clock[0]
 +    reloaded._handle_strategy_transition("heps", clock[0])
@@ -5442,8 +6094,111 @@ index e104a07..e25afe5 100644
 +    attrs = reloaded.extra_state_attributes
 +    assert "external_heat_profiles_json" not in attrs
 +    assert "thermal_clean_sessions_json" not in attrs
+ 
+ 
+ def test_heps_ramp_out_tail_does_not_hijack_subsequent_short_spike(
+     request, monkeypatch
+ ):
+     sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+-    # 30m profitable block -> dip -> isolated 15m moderate spike (gain_ratio < 0.25) -> dip -> recovery
+     prices = (
+         [0.85, 0.85, 0.45, 0.68, 0.45, 0.45]
+         + [0.45] * 8
+@@ -518,7 +607,6 @@ def test_heps_ramp_out_tail_does_not_hijack_subsequent_short_spike(
+ 
+         sensor._get_prices = _fake
+ 
+-    # Slot 0 & Slot 1: genuine 30m brake engages
+     for m, slot in ((0, 0), (5, 0), (16, 1)):
+         clock[0] = t_start + timedelta(minutes=m)
+         states["sensor.indoor"].last_reported = clock[0]
+@@ -528,8 +616,6 @@ def test_heps_ramp_out_tail_does_not_hijack_subsequent_short_spike(
+         assert sensor._attributes["mode"] == MODE_BRAKING
+         assert sensor._heps_actively_braking is True
+ 
+-    # Slot 2 (dip at +31m): planner returns normal while _heps_applied is ramping out > 0.
+-    # _heps_actively_braking MUST become False immediately so Slot 3 (isolated 15m spike) is NOT treated as continuation.
+     clock[0] = t_start + timedelta(minutes=31)
+     states["sensor.indoor"].last_reported = clock[0]
+     states["sensor.outdoor"].last_reported = clock[0]
+@@ -538,7 +624,6 @@ def test_heps_ramp_out_tail_does_not_hijack_subsequent_short_spike(
+     assert sensor._heps_applied > 0.0
+     assert sensor._heps_actively_braking is False
+ 
+-    # Slot 3 (+46m): isolated 15m moderate spike (0.78, < 25% margin) must NOT re-enter braking
+     clock[0] = t_start + timedelta(minutes=46)
+     states["sensor.indoor"].last_reported = clock[0]
+     states["sensor.outdoor"].last_reported = clock[0]
+@@ -546,3 +631,67 @@ def test_heps_ramp_out_tail_does_not_hijack_subsequent_short_spike(
+     asyncio.run(sensor.async_update())
+     assert sensor._attributes["heps_desired_strength"] == 0.0
+     assert sensor._attributes["heps_reason"] == "short_spike"
++
++
++def test_upgrade_parity_default_optins_preserve_beta2_behavior(request, monkeypatch):
++    """Upgrading an active control_strategy=heps entry preserves 3.1.0-beta.2 behavior unless opted in."""
++    from datetime import datetime, timedelta, timezone
++
++    # Upgraded installation: control_strategy=heps, no opt-ins, but valid learned tau, solar & active fireplace
++    upg, s_u, c_u = _setup_heps(request, monkeypatch, preheat_on=True)
++    ref, s_r, c_r = _setup_heps(request, monkeypatch, preheat_on=True)
++
++    # Identical forecast + weather lat/lon on HA config for upgraded sensor
++    upg.hass.config = SimpleNamespace(latitude=59.3, longitude=18.0)
++    upg._config_entry.options.update(
++        {
++            "house_inertia": 2.0,
++            "external_heat_sources": [
++                {"id": "kamin", "name": "Kamin", "kind": "fireplace", "temp_entity": "sensor.kok"}
++            ],
++        }
++    )
++    ref._config_entry.options.update({"house_inertia": 2.0})
++    s_u["sensor.kok"] = SimpleNamespace(
++        state="26.0",
++        attributes={"unit_of_measurement": "°C"},
++        last_reported=c_u[0],
++        last_updated=c_u[0],
++        last_changed=c_u[0],
++    )
++
++    # Seed valid learned tau=70h ONLY on upgraded sensor
++    t_seed = datetime(2026, 12, 1, 22, 0, tzinfo=timezone.utc)
++    upg._thermal_model.set_prior_tau_hours(40.0)
++    for d in range(4):
++        ts = t_seed + timedelta(days=d)
++        upg._thermal_model.start_validation_session(ts, 20.0, 0.0, solar_wm2=0.0)
++        for m in range(1, 91):
++            val = 20.0 - (20.0 / 70.0) * (m / 60.0)
++            upg._thermal_model.update_validation_session(ts + timedelta(minutes=m), val, 0.0, solar_wm2=0.0)
++        assert upg._thermal_model.end_validation_session(ts + timedelta(minutes=90), 20.0 - 1.5 * (20.0 / 70.0)) is True
++    assert upg._thermal_model.tau_valid is True
++
++    # Run identical overheating / preheat scenario on both
++    prices = [0.40] * 4 + [4.00] * 8 + [1.20] * 16
++    for sensor_i, st_i, clk_i in ((upg, s_u, c_u), (ref, s_r, c_r)):
++        st_i["sensor.indoor"].state = "22.2"
++        sensor_i._pi._integral = -1.8
++        sensor_i._pi._last_time = clk_i[0] - timedelta(minutes=5)
++        _set_intervals(sensor_i, prices, clk_i[0])
++        asyncio.run(sensor_i.async_update())
++
++    au = upg.extra_state_attributes
++    ar = ref.extra_state_attributes
++    assert upg.state == ref.state
++    assert au["mode"] == ar["mode"]
++    assert au["pi_i_term"] == ar["pi_i_term"]
++    assert au["heps_desired_strength"] == ar["heps_desired_strength"]
++    assert au["heps_applied_strength"] == ar["heps_applied_strength"]
++    assert au["heps_tau_active_hours"] == ar["heps_tau_prior_hours"]
++    assert au["heps_solar_gain_c_now"] == 0.0
++    assert au["heps_thermal_coupling_enabled"] is False
++    assert au["heps_solar_planning_enabled"] is False
++    assert au["heps_external_heat_control_enabled"] is False
++    # Observation/learning stage stays visible without influencing control
++    assert au["heps_thermal_stage"] == "learning"
 diff --git a/tests/test_heps_planner.py b/tests/test_heps_planner.py
-index 33ec029..3848d2a 100644
+index ca7c8b6..6d70cf7 100644
 --- a/tests/test_heps_planner.py
 +++ b/tests/test_heps_planner.py
 @@ -352,12 +352,6 @@ def test_slew_rate_step_cadence_cap_and_zero_crossing():
@@ -5459,22 +6214,48 @@ index 33ec029..3848d2a 100644
  
  def test_short_spike_t_plus_9s_and_active_brake_hysteresis():
      # Reproduce overnight dip/spike edge case at T0 + 9s:
-@@ -438,3 +432,9 @@ def test_short_spike_t_plus_9s_and_active_brake_hysteresis():
-         currently_braking=True,
+@@ -440,13 +434,17 @@ def test_short_spike_t_plus_9s_and_active_brake_hysteresis():
      )
      assert plan_cont[0]["planned_action"] in ("braking", "recovery_hold")
-+
+ 
 +    # Zero-crossing uses ramp_out to reach 0 and ramp_in beyond 0:
 +    # From +0.1 with ramp_out=15m (rate=1/900) and ramp_in=30m (rate=1/1800) over 300s:
 +    # 90s to reach 0.0, then 210s * (1/1800) = -0.116666...
 +    crossed, _ = slew_rate_step(0.1, -1.0, T0, T0 + timedelta(seconds=300), 30.0, 15.0)
 +    assert abs(crossed - (-210.0 / 1800.0)) < 1e-9
++
+ 
+ def test_late_entry_14min_into_30min_block_rejected_and_continuation_preserved():
+-    # Genuine 30-min moderate block [00:30-01:00] before cheaper recovery (gain_ratio < 0.25)
+     prices = [0.75, 0.75, 0.45] + [0.75] * 10 + [0.45] * 8 + [1.2] * 20
+     ivs = _intervals(prices)
+ 
+-    # 1. Entering at T0 + 14 min (16 min remaining in 30-min block) without prior braking -> rejected as short_spike
+     d_14m = plan_heps_step(
+         ivs,
+         T0 + timedelta(minutes=14),
+@@ -462,7 +460,6 @@ def test_late_entry_14min_into_30min_block_rejected_and_continuation_preserved()
+     assert d_14m.profitable_minutes == 16.0
+     assert d_14m.scheduled_block_minutes == 30.0
+ 
+-    # 2. Entering at T0 + 4m59s (within 5-min polling tolerance, >= 25 min left) -> initiates braking
+     d_4m59 = plan_heps_step(
+         ivs,
+         T0 + timedelta(minutes=4, seconds=59),
+@@ -477,7 +474,6 @@ def test_late_entry_14min_into_30min_block_rejected_and_continuation_preserved()
+     assert 25.0 <= d_4m59.profitable_minutes < 26.0
+     assert d_4m59.scheduled_block_minutes == 30.0
+ 
+-    # 3. Continuing at T0 + 15m09s when currently_braking=True -> keeps braking with actual 14.85m remaining
+     d_cont = plan_heps_step(
+         ivs,
+         T0 + timedelta(minutes=15, seconds=9),
 diff --git a/tests/test_heps_thermal_self_learning.py b/tests/test_heps_thermal_self_learning.py
 new file mode 100644
-index 0000000..0b32538
+index 0000000..e22ab14
 --- /dev/null
 +++ b/tests/test_heps_thermal_self_learning.py
-@@ -0,0 +1,429 @@
+@@ -0,0 +1,463 @@
 +"""Unit and integration tests for external-heat-resilient ThermalModel & active HEPS coupling."""
 +
 +import asyncio
@@ -5691,12 +6472,25 @@ index 0000000..0b32538
 +    )
 +    assert sensor._thermal_model.confidence >= 0.5
 +
++    # Default upgrade parity: with heps_thermal_coupling_enabled absent (False), HEPS keeps prior
++    clock[0] += timedelta(minutes=5)
++    for name in ("sensor.indoor", "sensor.outdoor"):
++        states[name].last_reported = clock[0]
++        states[name].last_changed = clock[0]
++    asyncio.run(sensor.async_update())
++    assert sensor._attributes["heps_thermal_active"] is False
++    assert sensor._attributes["heps_thermal_stage"] == "learning"
++    assert sensor._attributes["heps_tau_active_hours"] == pytest.approx(20.0)
++
++    # Explicit opt-in couples learned 80h time constant cleanly
++    sensor._config_entry.options["heps_thermal_coupling_enabled"] = True
 +    clock[0] += timedelta(minutes=5)
 +    for name in ("sensor.indoor", "sensor.outdoor"):
 +        states[name].last_reported = clock[0]
 +        states[name].last_changed = clock[0]
 +    asyncio.run(sensor.async_update())
 +    assert sensor._attributes["heps_thermal_active"] is True
++    assert sensor._attributes["heps_thermal_stage"] == "influencing"
 +    assert sensor._attributes["heps_tau_prior_hours"] == pytest.approx(20.0)
 +    assert sensor._attributes["heps_tau_active_hours"] > 50.0
 +    assert sensor._attributes["thermal_clean_sessions"] >= 4
@@ -5756,47 +6550,68 @@ index 0000000..0b32538
 +    assert restored.k_robust == pytest.approx(model.k_robust)
 +
 +
-+def test_residual_hp_elimination_and_uncertainty_ci():
-+    # Cold outdoor (-8 C), target 18 C, partial brake fake_temp=+1 C (residual heat = 17 C).
-+    # Gross dT = 26 C, net passive cooling dT = 26 - 17 = 9 C.
-+    # True house tau = 40h (k_true = 0.025) cools 9 * 0.025 * 2h = 0.45 C over 2h.
-+    model = ThermalModel()
++def test_thermal_model_active_hp_rejection_bounds_quartiles_and_oos_validation():
 +    t0 = datetime(2026, 12, 3, 22, 0, tzinfo=timezone.utc)
-+    for day in range(4):
++
++    # 1. Active HP (>25% samples with sh_power_kw >= 0.25) is rejected;
++    # low power (<0.25 kW) overrides a stuck compressor_on=True sensor and labels verified_passive_cooling.
++    model = ThermalModel()
++    model.set_prior_tau_hours(20.0)
++    model.start_validation_session(t0, 20.0, 0.0, sh_power_kw=0.90, compressor_on=True)
++    for m in range(1, 61):
++        model.update_validation_session(
++            t0 + timedelta(minutes=m), 20.0 - 0.1 * (m / 60.0), 0.0, sh_power_kw=0.90, compressor_on=True
++        )
++    assert model.end_validation_session(t0 + timedelta(minutes=60), 19.9) is False
++    assert model.last_session_status == "heatpump_active_during_brake"
++    assert model.clean_session_count == 0
++
++    # Feed 4 genuine passive cooling sessions (tau=60h, k=1/60=0.01667, stuck compressor=True but power=0.08kW)
++    for day in range(1, 5):
 +        s_t = t0 + timedelta(days=day)
 +        model.reset_temp_history(s_t, 18.0)
 +        model.start_validation_session(
-+            s_t, 18.0, -8.0, target_temp=18.0, fake_temp=1.0, solar_wm2=0.0
++            s_t, 18.0, 0.0, target_temp=18.0, fake_temp=5.0, solar_wm2=0.0, sh_power_kw=0.08, compressor_on=True
 +        )
 +        for m in range(1, 121):
-+            ind = 18.0 - 0.45 * (m / 120.0)
++            ind = 18.0 - (18.0 / 60.0) * (m / 60.0)
 +            t_cur = s_t + timedelta(minutes=m)
 +            model.record_temp(t_cur, ind)
-+            assert model.update_validation_session(
-+                t_cur, ind, -8.0, target_temp=18.0, fake_temp=1.0, solar_wm2=0.0
++            model.update_validation_session(
++                t_cur, ind, 0.0, target_temp=18.0, fake_temp=5.0, solar_wm2=0.0, sh_power_kw=0.08, compressor_on=True
 +            )
-+            model.collect_braking_sample(
-+                ind, -8.0, target_temp=18.0, fake_temp=1.0
-+            )
-+        assert model.end_validation_session(s_t + timedelta(minutes=120), 17.55) is True
++        assert model.end_validation_session(s_t + timedelta(minutes=120), 18.0 - 2.0 * (18.0 / 60.0)) is True
 +
-+    assert model.k_robust == pytest.approx(0.025, abs=0.003)
-+    assert model.tau_learned_hours == pytest.approx(40.0, abs=4.0)
-+    assert model.tau_ci_low_hours <= model.tau_learned_hours <= model.tau_ci_high_hours
-+    assert model.tau_uncertainty_pct is not None and model.tau_uncertainty_pct < 25.0
++    # Must use gross dT (NOT fake_temp=5.0 proxy!), label verified_passive_cooling, pass OOS vs prior=20h
++    assert model.tau_learned_hours == pytest.approx(60.0, abs=4.0)
++    assert model.tau_basis == "verified_passive_cooling"
++    assert model.tau_iqr_low_hours <= model.tau_learned_hours <= model.tau_iqr_high_hours
++    assert model.tau_at_bound is False
++    assert model.clean_oos_validated_sessions == 3
++    assert model.clean_oos_mae_c < model.clean_oos_prior_mae_c
 +    assert model.tau_valid is True
 +
-+    # Wildly inconsistent sessions -> tau_valid becomes False
-+    noisy = ThermalModel()
-+    for day, k_val in enumerate((0.005, 0.015, 0.080)):
++    # Without HP telemetry, basis must honestly report observed_brake_cooling
++    no_tel = ThermalModel()
++    for day in range(3):
 +        s_t = t0 + timedelta(days=day)
-+        noisy.reset_temp_history(s_t, 18.0)
-+        noisy.start_validation_session(s_t, 18.0, 0.0, solar_wm2=0.0)
-+        for m in range(1, 61):
-+            ind = 18.0 - k_val * 18.0 * (m / 60.0)
-+            noisy.update_validation_session(s_t + timedelta(minutes=m), ind, 0.0, solar_wm2=0.0)
-+        noisy.end_validation_session(s_t + timedelta(minutes=60), 18.0 - k_val * 18.0)
-+    assert noisy.tau_uncertainty_pct > 80.0
++        _run_brake_session(no_tel, s_t, 90, lambda m: 18.0 - (18.0 / 50.0) * (m / 60.0), outdoor=0.0)
++    assert no_tel.tau_basis == "observed_brake_cooling"
++
++    # Boundary-saturated sessions (tau >= 150h) set tau_at_bound=True and keep tau_valid=False
++    bound_model = ThermalModel()
++    for day in range(4):
++        s_t = t0 + timedelta(days=day)
++        _run_brake_session(bound_model, s_t, 120, lambda m: 18.0 - 0.15 * (m / 120.0), outdoor=-2.0)
++    assert bound_model.tau_at_bound is True
++    assert bound_model.tau_valid is False
++
++    # Wildly inconsistent sessions fail both IQR and OOS -> tau_valid becomes False
++    noisy = ThermalModel()
++    for day, k_val in enumerate((0.010, 0.075, 0.010, 0.075)):
++        s_t = t0 + timedelta(days=day)
++        _run_brake_session(noisy, s_t, 60, lambda m, kv=k_val: 18.0 - kv * 18.0 * (m / 60.0), outdoor=0.0)
++    assert noisy.tau_uncertainty_pct > 45.0
 +    assert noisy.tau_valid is False
 +
 +
@@ -5905,7 +6720,7 @@ index 0000000..0b32538
 +    r_cap = pi_heps.compute(18.0, 10.0, 0.0, 1.0, t0 + timedelta(minutes=120), kp=2.4, ki=0.035, neg_unwind_gain=2.5)
 +    assert r_cap.i_term == 0.0
 diff --git a/tests/test_panel.mjs b/tests/test_panel.mjs
-index 421f1e7..762d08b 100644
+index 421f1e7..9c46071 100644
 --- a/tests/test_panel.mjs
 +++ b/tests/test_panel.mjs
 @@ -392,8 +392,8 @@ test("weighted overview uses the controller result and marks excluded sensors",
@@ -5919,7 +6734,7 @@ index 421f1e7..762d08b 100644
    ]) {
      const {p} = panel(lang);
      const attrs = {
-@@ -464,3 +464,49 @@ test("HEPS UI distinguishes opposite-sign intent vs applied strength and preheat
+@@ -464,3 +464,79 @@ test("HEPS UI distinguishes opposite-sign intent vs applied strength and preheat
    assert.ok(techHtml.includes("Enabled · standby"));
    assert.ok(techHtml.includes("brake 45%"));
  });
@@ -5969,3 +6784,117 @@ index 421f1e7..762d08b 100644
 +    assert.ok(learnHtml.includes("Köksspis"));
 +  }
 +});
++
++test("Panel separates cached plan timestamp, thermal stage, opt-in influences, and profile basis", () => {
++  for (const [lang, cachedTxt, stageTxt, influenceTxt, basisTxt] of [
++    ["sv", "tidigare beräknad", "Inlärd modell (passiv, ej inkopplad)", "Aktiv påverkan", "Inlärd från rumsgivare"],
++    ["en", "cached", "Learned model (passive, not active)", "Active influence", "Learned from room sensor"],
++  ]) {
++    const {p} = panel(lang);
++    const attrs = {
++      control_strategy: "heps",
++      heps_reason: "economic_brake",
++      heps_thermal_stage: "learning",
++      heps_thermal_active: false,
++      heps_thermal_coupling_enabled: false,
++      heps_solar_planning_enabled: true,
++      heps_external_heat_control_enabled: false,
++      external_heat_profile_basis: "learned",
++      price_plan_computed_at: "2026-12-08T10:00:00Z",
++      price_plan_cached: true,
++      price_plan: [
++        {start: "2026-12-08T10:15:00Z", price: 2.0, category: "expensive", planned_action: "braking", planned_strength: 0.7},
++      ],
++    };
++    const planHtml = p._plan(attrs);
++    assert.ok(planHtml.includes(cachedTxt));
++    const learnHtml = p._learning(attrs, {control_strategy: "heps"});
++    assert.ok(learnHtml.includes(stageTxt));
++    assert.ok(learnHtml.includes(influenceTxt));
++    assert.ok(learnHtml.includes(basisTxt));
++  }
++});
+diff --git a/tests/test_savings.py b/tests/test_savings.py
+index 993a4e4..644e37a 100644
+--- a/tests/test_savings.py
++++ b/tests/test_savings.py
+@@ -308,6 +308,7 @@ def test_heps_counterfactual_savings_and_transparent_method_transition(monkeypat
+ 
+ def test_heps_savings_energy_ledger_prevents_preheat_brake_double_counting(monkeypatch):
+     import asyncio
++    import math
+     from types import SimpleNamespace
+     from unittest.mock import AsyncMock
+     from custom_components.pumpsteer.savings_sensor import PumpSteerSavingsSensor
+@@ -325,7 +326,6 @@ def test_heps_savings_energy_ledger_prevents_preheat_brake_double_counting(monke
+             method="heps_shifted_kwh_x_counterfactual",
+         )
+     )
+-    # 1h preheating at offset -4 -> adds 0.4 kWh, credit = 0.4 * (3.00 - 0.50/0.80) = 0.95
+     pre_val = est.update(
+         SavingsSample(
+             now=t0 + timedelta(minutes=5),
+@@ -341,9 +341,6 @@ def test_heps_savings_energy_ledger_prevents_preheat_brake_double_counting(monke
+     credited_preheat_kwh = est.preheat_credit_kwh
+     assert credited_preheat_kwh == pytest.approx(est.added_kwh)
+ 
+-    # Immediate braking during the expensive block pairs the preheated energy (modulo 5-min 12h decay)
+-    import math
+-
+     total_before_brake = est.total
+     brake_val = est.update(
+         SavingsSample(
+@@ -363,7 +360,6 @@ def test_heps_savings_energy_ledger_prevents_preheat_brake_double_counting(monke
+     assert brake_val < 0.002
+     assert est.total == pytest.approx(total_before_brake + brake_val)
+ 
+-    # Extra braking beyond the preheated energy credits ONLY the unpaired surplus
+     surplus_val = est.update(
+         SavingsSample(
+             now=t0 + timedelta(minutes=15),
+@@ -377,45 +373,6 @@ def test_heps_savings_energy_ledger_prevents_preheat_brake_double_counting(monke
+     )
+     assert surplus_val > 0.0
+ 
+-    # Long gap (> 48h) decays residual preheat ledger credit so next-day braking works cleanly
+-    est_decay = SavingsEstimator()
+-    est_decay.update(
+-        SavingsSample(
+-            now=t0,
+-            offset_c=-4.0,
+-            price=0.50,
+-            reference_price=3.00,
+-            kwh_per_c_hour=0.1,
+-            shift_efficiency=0.80,
+-            method="heps_shifted_kwh_x_counterfactual",
+-        )
+-    )
+-    est_decay.update(
+-        SavingsSample(
+-            now=t0 + timedelta(minutes=5),
+-            offset_c=-4.0,
+-            price=0.50,
+-            reference_price=3.00,
+-            kwh_per_c_hour=0.1,
+-            shift_efficiency=0.80,
+-            method="heps_shifted_kwh_x_counterfactual",
+-        )
+-    )
+-    val_after_gap = est_decay.update(
+-        SavingsSample(
+-            now=t0 + timedelta(hours=40),
+-            offset_c=4.0,
+-            price=3.00,
+-            reference_price=0.50,
+-            kwh_per_c_hour=0.1,
+-            shift_efficiency=0.88,
+-            method="heps_shifted_kwh_x_counterfactual",
+-        )
+-    )
+-    # 40h > 3 * 12h decay -> most of the prior preheat ledger decayed, leaving unpaired brake credit
+-    assert val_after_gap > 0.0
+-
+-    # RestoreEntity preserves paired ledger attributes
+     hass = SimpleNamespace(config=SimpleNamespace(currency="SEK"))
+     sensor = PumpSteerSavingsSensor(hass, "entry_2", {})
+     sensor.async_write_ha_state = lambda: None

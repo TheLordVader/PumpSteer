@@ -1,184 +1,146 @@
 # PumpSteer `3.2.0-beta.1` — Verification & Resource Report
 
-**Commit:** [`4979ac5a164006e707233e21b133718efda58de7`](https://github.com/TheLordVader/PumpSteer/commit/4979ac5a164006e707233e21b133718efda58de7) (`feat/v3.2.0-beta.1`, identical `custom_components/pumpsteer/*` & `docs/CHANGELOG.md` to verified pre-sanitization commit)  
-**Comparison Baselines:** `fix/heps-v3.1.0-beta.2` ([`ec906fa6fbc0e7a7e858b635b25b924bd9a7e112`](https://github.com/TheLordVader/PumpSteer/commit/ec906fa6fbc0e7a7e858b635b25b924bd9a7e112)), Base PI (`STRATEGY_BASE`), and `active_only` clamp variant in BM 6  
+**Commit:** [`a1ab115bc551748f211f73d2fde67a430fef2871`](https://github.com/TheLordVader/PumpSteer/commit/a1ab115bc551748f211f73d2fde67a430fef2871) (`feat/v3.2.0-beta.1`)  
+**Comparison Baselines:** `fix/heps-v3.1.0-beta.2` ([`6b77bdbe09af31603bc12695bc6bc92bbd4d1828`](https://github.com/TheLordVader/PumpSteer/commit/6b77bdbe09af31603bc12695bc6bc92bbd4d1828)), Base PI (`STRATEGY_BASE`), and `active_only` clamp variant in BM 6  
 **Machine-Readable Results (Sanitized):** [v320_verification_results.json](./v320_verification_results.json)  
 **Verification Script (Sanitized):** [run_v320_verification.py](./run_v320_verification.py)
 
 ---
 
-## 0. Automated Test Suite Summary (Run on Sanitized `4979ac5`)
+## 0. Automated Test Suite Summary (Run on Commit `a1ab115`)
 
-- `pytest -q` (`tests/`): **`1111 passed in 6.83s`** (`0` failed, `0` skipped)
-- `node --test tests/test_panel.mjs`: **`18/18 passed`** (`0` failed)
+- `pytest -q` (`tests/`): **`1116 passed in 6.70s`** (`0` failed, `0` skipped)
+- `node --test tests/test_panel.mjs`: **`19/19 passed`** (`0` failed)
 - `python3 scripts/check_version.py --tag v3.2.0-beta.1`: **`PumpSteer version validation passed: 3.2.0-beta.1`** (`manifest.json`, `settings.py`, `docs/CHANGELOG.md` matched `3.2.0-beta.1`)
 
 ---
 
-## 1. BM 1 — Anonymized 30-Day Reference-House Telemetry Audit & `22 -> 29 -> 40` GT Reconciliation
+## 1. BM 0 — Review Fixes, Full 30-Day Upgrade Parity & Aux Counterexamples
 
-Anonymized historical telemetry (`u_cal = 0.2037 kW/K`, `61` brake segments >= 20 min; raw source telemetry excluded from public git).
+- **BM 0a (`beta.2` planner late-entry & savings ledger):**
+  - `t+14m` entry: `action=normal`, `reason=short_spike`, `profitable_minutes=16.0`, `scheduled_block_minutes=30.0` (rejected correctly — does not trigger on elapsed time).
+  - `t+4m59s` entry: `action=braking`, `profitable_minutes=25.02` (accepted as part of >= 30m scheduled block with >= 25m remaining).
+  - `t+15m09s` continuation (`currently_braking=True`): `action=braking`, `profitable_minutes=14.85`.
+  - `SavingsEstimator` ledger: `paired_kwh = 0.0331 kWh`, `brake_value_during_paired_discharge = 0.000561 SEK` (preheated kWh debited before new braking gain credited).
+- **BM 0b (Real `PumpSteerSensor` 30-day upgrade parity: `3.1.0-beta.2` vs `3.2.0-beta.1` with default opt-ins `False`):**
+  - `preheat_off` (`8,735` ticks): `max_abs_fake_temp_diff = 0.0`, `max_abs_pi_i_diff = 0.0`, `mode_mismatches = 0`, `heps_reason_mismatches = 0`.
+  - `preheat_on` (`8,735` ticks): `max_abs_fake_temp_diff = 0.0`, `max_abs_pi_i_diff = 0.0`, `mode_mismatches = 0`, `heps_reason_mismatches = 0`.
+- **BM 0c (Aux classification & per-signal freshness counterexamples):**
+  - `climate_state="heat"`, `hvac_action=None`, `0 W`: `active = False`.
+  - `hvac_action="idle"`, `900 W`: `active = False`.
+  - Stale `900 W` (`18,000 s`) + fresh `climate_state="heat"`, `hvac_action=None` (`60 s`): `active = False`, `sensor_health = "stale"`.
+  - LLVP stop transition (`1200 W` -> `0 W` / `off`): `afterheat = False`, `afterheat_half_life_h = 0.0`, `profile_basis = "partial_learned"`.
 
-### 1.1 Ground-Truth Definition Reconciliation (`61` Sessions)
+---
+
+## 2. BM 1 — Anonymized 30-Day Reference-House Telemetry Audit (`8,735` Slots)
+
+Historical measured telemetry (`u_cal = 0.2037 kW/K`, `61` brake segments >= 20 min; raw telemetry excluded from git).
+
+### 2.1 Ground-Truth Definition Reconciliation (`61` Sessions)
 
 - **Original comfort + solar/PV GT (`gt_22`):** `22` disturbed / `39` clean
-- **Active auxiliary room rises (`aux room sensors >= +0.4 °C`, added):** `+7` -> **`29` active disturbed (`gt_29`)**
-- **Static elevated stove-room excess (`stove_room - indoor >= 2.0 °C` without active rise, added):** `+11` -> **`40` extended disturbed (`gt_40`)**
-  - Note: **`6` of those `11` sessions were cooling** (`delta_stove_room <= 0`) rather than active firing.
-- **Measured `stove_room - indoor` distribution (`n = 8,632` 5-min slots):**
-  - `p10 = +0.13 °C`, `p25 = +0.41 °C`, `p50 = +0.86 °C`, `p75 = +1.91 °C`, `p90 = +2.99 °C`, `max = +5.71 °C`
+- **Active auxiliary room rises (`aux room sensors >= +0.4 °C` or aux HP on, added):** `+7` -> **`29` active disturbed (`gt_29`)**
+- **Active heat pump (`hp_power_kw >= 0.25 kW` > 25% of session):** **`35` HP-active sessions** (`47` HP-active or disturbed)
+- **Static elevated stove-room excess (`aux_room1_temp - indoor >= 2.0 °C` without active rise, added):** `+11` -> **`40` extended disturbed (`gt_40`)** (`6` were cooling)
+- **Measured `aux_room1_temp - indoor` distribution (`n = 8,632` 5-min slots):** `p10 = +0.13 °C`, `p25 = +0.41 °C`, `p50 = +0.86 °C`, `p75 = +1.91 °C`, `p90 = +2.99 °C`, `max = +5.71 °C`
 
-### 1.2 Tier 0 / Tier 1 / Tier 2 Classifier & `ThermalModel` Metrics
+### 2.2 Tier 0 / Tier 1 / Tier 2 Classifier & `ThermalModel` Metrics
 
 | Metric | `tier0_basic` (Single Indoor) | `tier1_comfort_sensors` | `tier2_full_complementary` |
 |---|---:|---:|---:|
-| Clean sessions retained (`tau_valid`) | `24` (`True`) | `19` (`True`) | `8` (`True`) |
-| External heat rejections | `11` | `19` | `46` |
-| `tau_learned_h` (`CI`) | `94.8 h` (`[81.3, 100.0]`) | `83.1 h` (`[71.8, 100.0]`) | `100.0 h` (`[87.8, 100.0]`) |
-| `tau_unc_pct` | `41.6 %` | `42.4 %` | `42.4 %` |
-| **GT22 Precision / Recall** | `63.6% / 31.8%` | `73.7% / 63.6%` | `45.7% / 95.5%` (`tp=21, fp=25, tn=14, fn=1`) |
-| **GT29 Precision / Recall** | `72.7% / 27.6%` | `78.9% / 51.7%` | `58.7% / 93.1%` (`tp=27, fp=19, tn=13, fn=2`) |
-| **GT40 Precision / Recall** | `100.0% / 27.5%` | `94.7% / 45.0%` | `82.6% / 95.0%` (`tp=38, fp=8, tn=13, fn=2`) |
-| Solar events caught (`[6, 18, 19, 21, 51]`) | `[51]` (missed `6, 18, 19, 21`) | `[51]` (missed `6, 18, 19, 21`) | `[6, 19, 21, 51]` (missed early `18`) |
+| Clean sessions retained (`tau_valid`) | `1` (`False`) | `1` (`False`) | `5` (`False`) |
+| `tau_basis` | `verified_passive_cooling` | `verified_passive_cooling` | `verified_passive_cooling` |
+| `tau_learned_h` (`IQR`, `unc%`) | `None` | `None` | `91.6 h` (`[69.0, 125.9]`, `72.6 %`) |
+| `tau_at_bound` | `False` | `False` | `False` |
+| External heat rejections | `1` | `1` | `18` |
+| **GT22 Precision / Recall** | `35.6% / 95.5%` | `35.6% / 95.5%` | `41.5% / 100.0%` |
+| **GT29 Precision / Recall** | `47.5% / 96.6%` | `47.5% / 96.6%` | `52.8% / 96.6%` |
+| **GT40 Precision / Recall** | `64.4% / 95.0%` | `64.4% / 95.0%` | `73.6% / 97.5%` |
+| Solar events caught (`[6, 18, 19, 21, 51]`) | `[6, 18, 19, 21, 51]` | `[6, 18, 19, 21, 51]` | `[6, 18, 19, 21, 51]` |
 | Winter overcast solar false alarms | `27` | `27` | **`0`** |
-| Frozen living-room sensor slots flagged | `0` | `0` | **`1,574`** |
-| Aux HP crankcase-heater false alarms | `0` | `0` | **`0`** |
 
-- **`tier2_full_complementary` status breakdown (`61` sessions):** `external_heat_observed=18`, `clean=15`, `external_afterheat_observed=13`, `localized_external_heat=13`, `solar_gain_suspected=2`.
-- **`tier2` learned anonymized external profiles (`ext_profiles`):**
-  - `kitchen_stove` (`fireplace`): `23` episodes, `peak=+3.048 °C`, `dur=256.2 min`, `spread=0.204`, `half_life=235.2 min`
-  - `aux_hp_hall` (`aux_heatpump`): `6` episodes, `peak=1.655 kW`, `dur=55.3 min`, `spread=0.45`, `half_life=15.0 min`
-  - `salon_aux` (`fireplace`): `6` episodes, `peak=+1.85 °C`, `dur=146.0 min`, `spread=0.405`, `half_life=214.9 min`
-  - `salon_trv` (`fireplace`): `6` episodes, `peak=+1.483 °C`, `dur=253.8 min`, `spread=0.231`, `half_life=242.0 min`
-  - `salon_frozen` (`fireplace`): `13` episodes, `peak=+4.934 °C`, `dur=233.4 min`, `spread=0.15`, `half_life=252.5 min`
+- **`tier2` status breakdown (`61` sessions):** `heatpump_active_during_brake=35`, `external_heat_observed=9`, `clean=8`, `localized_external_heat=5`, `external_afterheat_observed=3`, `solar_gain_suspected=1`.
+- **Why `tau_valid = False` under real HP filtering:** Because `35 / 61` brake segments actually had active HP power (`>= 0.25 kW`), only `5` truly passive clean sessions survived (`72.6%` empirical IQR dispersion and insufficient clean OOS holdouts). `3.2.0-beta.1` therefore conservatively withheld self-learned influence (`tau_valid=False`) rather than overfitting.
+- **Learned external profiles (`tier2`):**
+  - `aux_room1` (`fireplace`, `learned`): `23 ep`, `peak=+3.048 °C`, `dur=256.2 min`, `spread=0.204`, `hl=235.2 min`
+  - `llvp_hall` (`aux_heatpump`, `partial_learned`): `2 ep`, `peak=1.565 kW`, `dur=55.0 min`, `spread=0.45`, `hl=0.0 min`
+  - `aux_room2_trv` (`fireplace`, `learned`): `6 ep`, `peak=+1.483 °C`, `dur=253.8 min`, `spread=0.231`, `hl=242.0 min`
+  - `aux_room2_frozen` (`fireplace`, `learned`): `13 ep`, `peak=+4.934 °C`, `dur=233.4 min`, `spread=0.15`, `hl=252.5 min`
+  - `aux_room2_secondary` (`fireplace`, `learned`): `6 ep`, `peak=+1.85 °C`, `dur=146.0 min`, `spread=0.405`, `hl=214.9 min`
 
 ---
 
-## 2. BM 2 — Causal Out-of-Sample Splits (`0.1 °C` Quantized, Closed-Loop Simulation)
+## 3. BM 2 & BM 2b — Causal Splits & Staged Opt-In Ablation (`0.1 °C` Quantized)
 
-Train phase learns `ThermalModel` / `ExternalHeatTracker` from scratch; test phase freezes thermal model & evaluates out-of-sample against `PI` and `3.1.0-beta.2` (`0.0h` below comfort floor across all scenarios/variants).
+All scenarios maintained `0.0h` below comfort floor and beat Base PI by `+0.41%` to `+4.89%`. Because `0.1 °C`-quantized half-period windows yielded `c = 0..1` OOS-validated clean passive sessions, `tau_valid` remained `False` (`None`) and `3.2.0-beta.1` safely kept the configured prior:
 
-| Split | Scenario | PI (SEK) | `beta.2` (SEK) | T0 (SEK / `vs b2` / `tau`, `c`) | T2 (SEK / `vs PI` / `vs b2` / `tau`, `c`) |
+| Split | Scenario | PI (SEK) | `beta.2` (SEK) | T0 (SEK, `c`) | T2 (SEK, `vs b2`, `c`) |
 |---|---|---:|---:|---|---|
-| `splitA` (D1-15->D16-30) | `45h_clean` `pre_off` | `946.80` | `920.27` | `917.87` (`+2.40`, `50.2h`, `c=7`) | `917.70` (`+3.07%`, `+2.57`, `51.1h`, `c=7`, `v=True`) |
-| `splitA` (D1-15->D16-30) | `45h_clean` `pre_on` | `946.80` | `914.76` | `914.11` (`+0.65`, `51.2h`, `c=7`) | `914.11` (`+3.45%`, `+0.65`, `51.1h`, `c=7`, `v=True`) |
-| `splitA` (D1-15->D16-30) | `60h_p20h_dist` `pre_off` | `777.27` | `756.66` | `746.05` (`+10.61`, `74.7h`, `c=7`) | `745.41` (`+4.10%`, `+11.25`, `74.2h`, `c=7`, `v=True`) |
-| `splitA` (D1-15->D16-30) | `60h_p20h_dist` `pre_on` | `777.27` | `757.39` | `743.66` (`+13.73`, `72.6h`, `c=7`) | `742.59` (`+4.46%`, `+14.80`, `72.1h`, `c=7`, `v=True`) |
-| `splitB` (D16-30->D1-15) | `45h_clean` `pre_off` | `788.69` | `752.97` | `751.20` (`+1.77`, `54.1h`, `c=5`) | `751.20` (`+4.75%`, `+1.77`, `54.1h`, `c=5`, `v=True`) |
-| `splitB` (D16-30->D1-15) | `45h_clean` `pre_on` | `788.69` | `750.48` | `749.90` (`+0.58`, `49.5h`, `c=4`) | `749.90` (`+4.92%`, `+0.58`, `49.5h`, `c=4`, `v=True`) |
-| `splitB` (D16-30->D1-15) | `60h_p20h_dist` `pre_off` | `708.36` | `682.95` | `685.34` (`-2.39`, `None`, `c=2`) | `686.21` (`+3.13%`, `-3.26`, `None`, `c=1`, `v=False`) |
-| `splitB` (D16-30->D1-15) | `60h_p20h_dist` `pre_on` | `708.36` | `681.52` | `684.88` (`-3.36`, `None`, `c=2`) | `685.62` (`+3.21%`, `-4.10`, `None`, `c=1`, `v=False`) |
-| `roll` (D1-10->D11-20) | `45h_clean` `pre_off` | `698.54` | `687.45` | `685.67` (`+1.78`, `49.7h`, `c=6`) | `685.48` (`+1.87%`, `+1.97`, `50.7h`, `c=6`, `v=True`) |
-| `roll` (D1-10->D11-20) | `45h_clean` `pre_on` | `698.54` | `682.57` | `681.98` (`+0.59`, `51.1h`, `c=6`) | `681.98` (`+2.37%`, `+0.59`, `51.1h`, `c=6`, `v=True`) |
-| `roll` (D1-10->D11-20) | `60h_p20h_dist` `pre_off` | `602.23` | `596.46` | `592.40` (`+4.06`, `72.4h`, `c=5`) | `592.27` (`+1.65%`, `+4.19`, `74.3h`, `c=5`, `v=True`) |
-| `roll` (D1-10->D11-20) | `60h_p20h_dist` `pre_on` | `602.23` | `593.96` | `588.84` (`+5.12`, `71.1h`, `c=5`) | `588.68` (`+2.25%`, `+5.28`, `72.2h`, `c=5`, `v=True`) |
-| `roll` (D11-20->D21-30) | `45h_clean` `pre_off` | `495.54` | `474.85` | `474.49` (`+0.36`, `None`, `c=2`) | `474.49` (`+4.25%`, `+0.36`, `None`, `c=2`, `v=False`) |
-| `roll` (D11-20->D21-30) | `45h_clean` `pre_on` | `495.54` | `472.63` | `472.84` (`-0.21`, `None`, `c=2`) | `472.84` (`+4.58%`, `-0.21`, `None`, `c=2`, `v=False`) |
-| `roll` (D11-20->D21-30) | `60h_p20h_dist` `pre_off` | `402.08` | `383.88` | `393.99` (`-10.11`, `None`, `c=1`) | `393.92` (`+2.03%`, `-10.04`, `None`, `c=1`, `v=False`) |
-| `roll` (D11-20->D21-30) | `60h_p20h_dist` `pre_on` | `402.08` | `386.84` | `392.20` (`-5.36`, `None`, `c=1`) | `392.30` (`+2.43%`, `-5.46`, `None`, `c=1`, `v=False`) |
+| `splitA` | `45h_matched_clean` `pre_off` | `946.80` | `920.26` | `918.45` (`c=0`) | `918.45` (`+1.81`, `c=0`) |
+| `splitA` | `45h_matched_clean` `pre_on` | `946.80` | `914.77` | `914.71` (`c=1`) | `914.71` (`+0.06`, `c=1`) |
+| `splitA` | `60h_prior20h_ref_dist` `pre_off` | `777.27` | `756.66` | `767.34` (`c=0`) | `767.45` (`-10.79`, `c=1`) |
+| `splitA` | `60h_prior20h_ref_dist` `pre_on` | `777.27` | `757.39` | `764.38` (`c=0`) | `764.80` (`-7.41`, `c=0`) |
+| `splitB` | `45h_matched_clean` `pre_off` | `788.69` | `752.85` | `751.64` (`c=0`) | `751.64` (`+1.21`, `c=0`) |
+| `splitB` | `45h_matched_clean` `pre_on` | `788.69` | `750.42` | `750.15` (`c=0`) | `750.15` (`+0.27`, `c=0`) |
+| `splitB` | `60h_prior20h_ref_dist` `pre_off` | `708.36` | `682.98` | `685.36` (`c=1`) | `686.26` (`-3.28`, `c=1`) |
+| `splitB` | `60h_prior20h_ref_dist` `pre_on` | `708.36` | `681.54` | `684.84` (`c=1`) | `685.59` (`-4.05`, `c=1`) |
+| `roll D1-10->11-20` | `45h_matched_clean` `pre_off` | `698.54` | `687.28` | `686.31` (`c=0`) | `686.31` (`+0.97`, `c=0`) |
+| `roll D1-10->11-20` | `45h_matched_clean` `pre_on` | `698.54` | `682.54` | `682.61` (`c=1`) | `682.61` (`-0.07`, `c=1`) |
+| `roll D1-10->11-20` | `60h_prior20h_ref_dist` `pre_off` | `602.23` | `596.47` | `599.47` (`c=0`) | `599.74` (`-3.27`, `c=1`) |
+| `roll D1-10->11-20` | `60h_prior20h_ref_dist` `pre_on` | `602.23` | `593.97` | `598.15` (`c=0`) | `598.66` (`-4.69`, `c=0`) |
+| `roll D11-20->21-30` | `45h_matched_clean` `pre_off` | `495.54` | `474.85` | `474.48` (`c=0`) | `474.48` (`+0.37`, `c=0`) |
+| `roll D11-20->21-30` | `45h_matched_clean` `pre_on` | `495.54` | `472.63` | `472.84` (`c=0`) | `472.84` (`-0.21`, `c=0`) |
+| `roll D11-20->21-30` | `60h_prior20h_ref_dist` `pre_off` | `402.08` | `383.88` | `393.99` (`c=0`) | `393.92` (`-10.04`, `c=0`) |
+| `roll D11-20->21-30` | `60h_prior20h_ref_dist` `pre_on` | `402.08` | `386.84` | `392.20` (`c=0`) | `392.30` (`-5.46`, `c=0`) |
 
-*Finding:* In D16–30 (`splitB`) under `ref_house_dist`, `9` brake sessions occurred and `7` were genuinely disturbed by active cooking/aux-HP heat or localized spread (`c=1` clean retained vs `c=0` deadlock previously), leaving `tau_valid=False` so control safely retained the user's prior (`20h`). All scenarios still beat Base PI by `+1.65%` to `+4.92%` with `0.0h` below comfort floor.
+### 3.1 BM 2b — Staged Opt-In Ablation (`splitA`, `60h_prior20h_ref_dist`)
 
----
-
-## 3. BM 3 — Buildings (`15h`/`45h`/`90h`, Continuous vs `0.1 °C`) & Multi-Source Profiles (30d)
-
-### 3.1 BM 3a: Generalizability Across Building Thermal Inertia (`below_floor_h = 0.0h` in all rows)
-
-| Scenario | `beta.2` (SEK) | `v3.2` Cont. (SEK / `vs b2` / `tau`, `c`) | `v3.2` `0.1 °C` (SEK / `vs b2` / `tau`, `CI`, `unc%`, `c`) |
-|---|---:|---|---|
-| `15h_matched_preheat_off` | `1707.24` | `1709.89` (`-2.65`, `None`, `c=2`, `v=False`) | `1709.52` (`-2.28`, `None`, `v=False`, `c=2`) |
-| `15h_prior_80h_preheat_off` | `1671.80` | `1674.30` (`-2.50`, `None`, `c=2`, `v=False`) | `1674.67` (`-2.87`, `None`, `v=False`, `c=2`) |
-| `15h_prior_80h_preheat_on` | `1676.56` | `1677.77` (`-1.21`, `16.4h`, `c=3`, `v=True`) | `1677.60` (`-1.04`, `17.1h`, `[16.1, 19.3]`, `18.3%`, `c=3`, `v=True`) |
-| `45h_prior_15h_preheat_on` | `1694.14` | `1670.56` (`+23.58`, `45.1h`, `c=12`, `v=True`) | `1670.35` (`+23.79`, `49.0h`, `[45.9, 57.0]`, `21.6%`, `c=12`, `v=True`) |
-| `45h_matched_preheat_off` | `1673.10` | `1670.63` (`+2.47`, `48.7h`, `c=11`, `v=True`) | `1669.68` (`+3.42`, `51.2h`, `[50.0, 55.0]`, `9.7%`, `c=11`, `v=True`) |
-| `45h_prior_90h_preheat_off` | `1667.57` | `1668.40` (`-0.83`, `48.4h`, `c=13`, `v=True`) | `1667.65` (`-0.08`, `49.5h`, `[47.6, 54.2]`, `12.9%`, `c=13`, `v=True`) |
-| `90h_prior_20h_preheat_on` | `1691.11` | `1665.73` (`+25.38`, `93.3h`, `c=18`, `v=True`) | `1665.88` (`+25.23`, `100.0h`, `[98.8, 100.0]`, `15.0%`, `c=18`, `v=True`) |
-| `90h_matched_preheat_on` | `1661.82` | `1661.66` (`+0.16`, `90.6h`, `c=18`, `v=True`) | `1661.60` (`+0.22`, `100.0h`, `[94.7, 100.0]`, `15.3%`, `c=18`, `v=True`) |
-
-### 3.2 BM 3b: Complementary Heat Sources & 5x Simultaneous Multi-Source (30d, `tau_actual = 45h`)
-
-| Scenario | `beta.2` (SEK / `minT` / `ovh`) | `v3.2` (SEK / `vs b2` / `minT` / `ovh` / `tau` (`CI`)) | Profiles |
-|---|---|---|---|
-| `braskamin_preheat_off` | `1608.62` (`16.96 °C`, `8.17h`) | `1609.50` (`-0.88`, `17.02 °C`, `8.17h`, `45.8h`) | `1` |
-| `braskamin_preheat_on` | `1603.49` (`16.99 °C`, `5.58h`) | `1604.07` (`-0.58`, `17.03 °C`, `6.83h`, `46.2h`, `[44.7, 49.7]`) | `1` (`10 ep`, `peak +6.806 °C`, `hl=45.0m`) |
-| `kakelugn_preheat_off` | `1610.71` (`16.93 °C`, `3.08h`) | `1609.14` (`+1.57`, `17.00 °C`, `3.08h`, `47.0h`) | `1` |
-| `kakelugn_preheat_on` | `1606.08` (`16.96 °C`, `3.08h`) | `1605.11` (`+0.97`, `17.00 °C`, `3.08h`, `45.5h`, `[45.1, 50.7]`) | `1` (`10 ep`, `peak +4.932 °C`, `hl=105.0m`) |
-| `llvp_preheat_off` | `1561.14` (`17.04 °C`, `12.25h`) | `1563.64` (`-2.50`, `17.05 °C`, `10.08h`, `46.7h`) | `1` |
-| `llvp_preheat_on` | `1554.61` (`17.04 °C`, `10.08h`) | `1557.84` (`-3.23`, `17.05 °C`, `9.67h`, `45.9h`, `[44.8, 48.9]`) | `1` (`15 ep`, `peak 1.3 kW`, `hl=15.0m`) |
-| `multi_5x_preheat_off` | `1549.13` (`16.97 °C`, `3.67h`) | `1553.01` (`-3.88`, `17.05 °C`, `5.08h`, `44.8h`) | `5` |
-| `multi_5x_preheat_on` | `1544.33` (`17.06 °C`, `2.67h`) | `1547.86` (`-3.53`, `17.06 °C`, `2.83h`, `45.6h`, `[45.1, 48.5]`) | `5` |
-
-- **`multi_5x_preheat_on` learned independent profiles:**
-  - `src_braskamin`: `8 ep`, `peak=+5.774 °C`, `dur=175.0 min`, `hl=45.0 min`
-  - `src_kakelugn`: `7 ep`, `peak=+4.465 °C`, `dur=125.0 min`, `hl=115.0 min`
-  - `src_solrum`: `20 ep`, `peak=+1.316 °C`, `dur=101.9 min`, `hl=74.4 min`
-  - `src_llvp_1`: `6 ep`, `peak=1.25 kW`, `dur=120.0 min`, `hl=15.0 min`
-  - `src_llvp_2`: `5 ep`, `peak=0.95 kW`, `dur=120.0 min`, `hl=15.0 min`
+| Stage | `preheat_off` (`adj_sek` / `vs_b2` / `vs_pi` / `deg_h_below_03`) | `preheat_on` (`adj_sek` / `vs_b2` / `vs_pi`) |
+|---|---|---|
+| `stage0_defaults_all_off` | `756.66` (`+0.00` / `+2.65%` / `3.312`) | `757.39` (`+0.00` / `+2.56%`) |
+| `stage1_thermal_only` | `756.66` (`+0.00` / `+2.65%` / `3.312`) | `757.39` (`+0.00` / `+2.56%`) |
+| `stage2_solar_only` | `756.66` (`+0.00` / `+2.65%` / `3.317`) | `757.31` (`+0.08` / `+2.57%`) |
+| `stage3_ext_heat_only` | `767.17` (`-10.51` / `+1.30%` / **`2.462`**) | `764.95` (`-7.56` / `+1.59%`) |
+| `stage4_all_optins` | `767.45` (`-10.79` / `+1.26%`) | `764.80` (`-7.41` / `+1.60%`) |
 
 ---
 
-## 4. BM 4 — Sensor & Telemetry Fault Stress Tests (`30d`)
+## 4. BM 3, BM 4, BM 5 & BM 6 Summary (`30d` / `7d` Simulations)
 
-| Fault Scenario | `adj_sek` | `below_floor_h` | `min_t` | `overheat_h` | `tau_learned` (`CI`, `valid`, `c`) | `frozen_flagged_slots` |
-|---|---:|---:|---:|---:|---|---:|
-| `healthy_tier2_stove` | `1604.07` | `0.0 h` | `17.03 °C` | `6.83 h` | `46.2 h` (`[44.7, 49.7]`, `True`, `8`) | `0` |
-| `mid_firing_dropout` | `1604.07` | `0.0 h` | `17.03 °C` | `6.83 h` | `46.2 h` (`[44.7, 49.7]`, `True`, `8`) | `0` |
-| `frozen_22_5C_living_room_sensor` | `1664.84` | `0.0 h` | `16.97 °C` | `3.17 h` | `47.2 h` (`[45.1, 51.5]`, `True`, `11`) | `8,735` |
-| `sparse_6h_trv_stove` | `1664.84` | `0.0 h` | `16.97 °C` | `3.17 h` | `47.2 h` (`[45.1, 51.5]`, `True`, `11`) | `0` |
-| `stuck_compressor_without_power` | `1672.11` | `0.0 h` | `16.97 °C` | `3.08 h` | `44.7 h` (`[44.5, 44.8]`, `True`, `11`) | `0` |
-| `stuck_compressor_with_sh_power` | `1671.80` | `0.0 h` | `16.96 °C` | `3.08 h` | `48.0 h` (`[44.8, 51.1]`, `True`, `11`) | `0` |
-
----
-
-## 5. BM 5 — Sunny Spring Midday Peak (`7d` Closed-Loop, `tau_actual = 40h`)
-
-| Mode | `beta.2` (SEK / `ph` / `min_t` / `mean_t` / `minI`) | `v3.2` (SEK / `vs b2` / `ph` / `min_t` / `tau` (`CI`) / `minI`) | `below_floor_h` / `overheat_h` |
-|---|---|---|---|
-| `preheat_off` | `22.84` (`0.0h`, `17.36 °C`, `18.07 °C`, `-1.45`) | `22.72` (`+0.12 SEK / +0.53%`, `0.0h`, `17.21 °C`, `40.5h [40.3, 40.6]`, `-1.45`) | `0.0h / 0.0h` |
-| `preheat_on` | `22.41` (`21.25h`, `17.34 °C`, `18.11 °C`, `-2.81`) | `22.68` (`-0.27 SEK / -1.20%`, **`8.08h`**, `17.20 °C`, `40.5h [40.4, 40.6]`, `-1.59`) | `0.0h / 0.0h` |
-
-*Solar awareness cut morning preheat hours by `62%` (`21.25h -> 8.08h`) on sunny spring days with zero overheating (`0.0h`) and `tau` converged to `40.5h` (`0.4–0.7%` uncertainty).*
-
----
-
-## 6. BM 6 — Post-External-Heat PI Recovery (`45h`, `preheat_off`, `30d`)
-
-Diagnostic instrument (`PIController.compute`) confirmed `neg_integral_clamp=-1.5` actively held `i_term` bounded during `learning_inhibited` ticks:
-- `braskamin`: `533` clamped ticks, `minI_during_clamp = -2.37` (`minI_when_unclamped = -6.0`)
-- `kakelugn`: `707` clamped ticks, `minI_during_clamp = -2.45` (`minI_when_unclamped = -6.0`)
-- `llvp`: `585` clamped ticks, `minI_during_clamp = -3.39` (`minI_when_unclamped = -6.0`)
-
-Note: Values between `-2.37` and `-3.39` during clamped ticks occur when `prev_integral` was already negative when an episode began (`lower_bound = min(prev_integral, target_floor)` avoids jarring jumps). `-6.00` occurs hours after `learning_inhibited` expires if house mass remains above setpoint.
-
-| Source | Variant | SEK | `ovh` | `fl` | `mean_unwind_min` | `mean_recovery_min` | `min_t_after` | `deg_h_below_03` |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| `none` | `beta2_u1_noclamp` | `1673.10` | `3.08h` | `0.0h` | `–` | `–` | `–` | `–` |
-| `none` | `v320_u2_5_learning_inhibited` | `1670.63` | `3.08h` | `0.0h` | `–` | `–` | `–` | `–` |
-| `braskamin` | `beta2_u1_noclamp` | `1608.62` | `8.17h` | `0.0h` | `183.0` | `317.5` | `17.72 °C` | `1.767` |
-| `braskamin` | `active_only_u2_5` | `1609.62` | `7.25h` | `0.0h` | `197.5` | `402.5` | `17.72 °C` | `1.569` |
-| `braskamin` | `v320_u2_5_learning_inhibited` | `1609.50` | `8.17h` | `0.0h` | `197.5` | `395.0` | `17.72 °C` | **`1.519`** |
-| `kakelugn` | `beta2_u1_noclamp` | `1610.71` | `3.08h` | `0.0h` | `92.5` | `346.7` | `17.47 °C` | `3.568` |
-| `kakelugn` | `active_only_u2_5` | `1609.91` | `3.08h` | `0.0h` | `225.0` | `351.7` | `17.42 °C` | `3.881` |
-| `kakelugn` | `v320_u2_5_learning_inhibited` | `1609.14` | `3.08h` | `0.0h` | `225.0` | `351.7` | `17.42 °C` | `3.902` |
-| `llvp` | `beta2_u1_noclamp` | `1561.14` | `12.25h` | `0.0h` | `175.0` | `473.3` | `17.54 °C` | `4.696` |
-| `llvp` | `active_only_u2_5` | `1563.65` | `10.00h` | `0.0h` | `143.6` | `461.7` | `17.63 °C` | `2.941` |
-| `llvp` | `v320_u2_5_learning_inhibited` | `1563.64` | `10.08h` | `0.0h` | `143.6` | `461.7` | `17.63 °C` | **`2.939`** |
+- **BM 3a Buildings (`0.0h` below comfort floor across all scenarios):**
+  - `90h_matched_preheat_on` passed causal OOS validation cleanly without hitting the `150h` upper bound: continuous `1661.73 SEK` (`+0.09` vs `beta.2`), `tau = 114.4 h` (`IQR [111.4, 125.2]`, `11.5%`, `oos_sessions=2`, `oos_mae=0.037 °C < 0.177 °C` prior, `v=True`, `c=3`); `0.1 °C` quantized `1661.69 SEK` (`+0.13`), `tau = 119.7 h` (`IQR [115.4, 133.4]`, `14.3%`, `oos_sessions=2`, `oos_mae=0.051 °C < 0.209 °C` prior, `v=True`, `c=3`).
+  - Under aggressive `v3.2` active-HP rejection on `15h`/`45h` simulated scenarios (`sh_power_kw` often > `0.25 kW` even during low ramp-out/offset), only `c = 0..2` clean sessions survived, leaving `tau_valid = False` while still matching `beta.2` (`-2.87` to `+2.54 SEK`).
+- **BM 3b Multi-Source Profiles:** `braskamin` (`10 ep`, `hl=45.0m`, `learned`), `kakelugn` (`10 ep`, `hl=105.0m`, `learned`), `llvp` (`15 ep`, `peak=1.3 kW`, `hl=0.0m`, `partial_learned`), and `multi_5x` (`5` simultaneous independent profiles) all stayed `0.0h` below floor (`-3.86` to `+0.44 SEK` vs `beta.2`).
+- **BM 4 Fault Stress Tests (`0.0h` below floor):**
+  - `healthy_tier2_stove`: `1604.82 SEK`, `minT=17.03 °C`, `frozenSlots=0`
+  - `mid_firing_dropout`: `1604.82 SEK`, `minT=17.03 °C`, `frozenSlots=0`
+  - `frozen_22_5C_room2_sensor`: `1664.87 SEK`, `minT=16.97 °C`, `frozenSlots=8,735`
+  - `sparse_6h_trv_stove`: `1664.87 SEK`, `minT=16.97 °C`, `frozenSlots=0`
+  - `stuck_compressor_without_power` & `stuck_compressor_with_sh_power`: `1672.22 SEK`, `minT=16.97 °C`
+- **BM 5 Spring Midday Solar (`7d`, `40h`):**
+  - `preheat_off`: `22.72 SEK` (`+0.12 SEK / +0.53%` vs `beta.2`).
+  - `preheat_on`: `22.68 SEK` (`-0.27 SEK / -1.20%`, preheat cut `62%` from `21.25h -> 8.08h`, `ovh=0.0h`, `tau = 40.5 h` `IQR [40.4, 40.6]`, `0.4%` unc, `oos_sessions=5`, `oos_mae=0.026 °C`, `v=True`).
+- **BM 6 Post-External-Heat PI Recovery (`45h`, `preheat_off`, `0.0h` below floor):**
+  - `none`: `1671.11 SEK` (`beta.2`: `1672.96`)
+  - `braskamin`: `deg_h_below_03 = 1.45` vs `beta.2` `1.744` (`-16.9%`), `1610.05 SEK`
+  - `kakelugn`: `deg_h_below_03 = 3.704` vs `beta.2` `3.564`, `1610.18 SEK` (`mean_recovery_min`: `343.3` vs `346.7`)
+  - `llvp`: `deg_h_below_03 = 2.902` vs `beta.2` `4.697` (**`-38.2%`**), `1563.81 SEK`
 
 ---
 
-## 7. BM 7 — Real `PumpSteerSensor` CPU, RAM & HA Recorder Benchmark (`0 / 5 / 20` Sources)
+## 5. BM 7 — Real `PumpSteerSensor` CPU, RAM & HA Recorder Benchmark
 
-Measured directly on `PumpSteerSensor.async_update()` with Phase A (`tracemalloc` off for true tick latency) and Phase B (`288`-tick steady-state `tracemalloc` RAM pass). Every profile satisfies `has_profiles_in_attrs == False` and `health_is_unrecorded == True`.
+Phase A measures `async_update()` latency (`tracemalloc` off); Phase B runs 288 steady-state ticks under `tracemalloc`. Every profile maintains `has_profiles_in_attrs == False` and `health_is_unrecorded == True`:
 
-| Profile | Ticks | Mean ms/tick | p95 ms | p99 ms | RAM Delta (288t) | Peak RAM | Rec Bytes (`keys`) | Total Attrs | Restore Bytes |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `base_0_sources_5min_30d` | `8,732` | `0.401` | `0.436` | `0.463` | `+57.8 KiB` | `77.2 KiB` | `1,923 B` (`59`) | `9,418 B` | `608 B` |
-| `heps_tier0_0_sources_5min_30d` | `8,732` | `2.140` | `13.702` | `15.877` | `+11.1 KiB` | `22.7 KiB` | `2,688 B` (`81`) | `18,699 B` | `851 B` |
-| `heps_tier0_0_sources_1min_24h` | `1,425` | `0.774` | `0.461` | `14.710` | `+66.8 KiB` | `114.3 KiB` | `2,638 B` (`81`) | `25,752 B` | `585 B` |
-| `heps_tier2_5_sources_5min_30d` | `8,732` | `3.504` | `15.282` | `16.393` | `+10.7 KiB` | `22.1 KiB` | `2,693 B` (`82`) | `18,802 B` | `1,740 B` |
-| `heps_heavy_20_sources_5min_30d` | `8,732` | `3.647` | `15.366` | `16.541` | `+11.5 KiB` | `23.0 KiB` | `2,694 B` (`82`) | `19,001 B` | `5,157 B` |
-| `heps_heavy_20_sources_1min_24h` | `1,425` | `1.445` | `8.450` | `15.797` | `+86.9 KiB` | `130.5 KiB` | `2,674 B` (`82`) | `26,084 B` | `5,135 B` |
+| Profile | Opt-ins | Ticks | Mean ms/tick | p95 ms | p99 ms | RAM Delta (288t) | Peak RAM | Rec Bytes (`keys`) | Total Attrs | Restore Bytes |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `base_0_sources_5min_30d` | `False` | `8,732` | `0.410` | `0.446` | `0.477` | `+60.7 KiB` | `80.2 KiB` | `2,247 B` (`68`) | `9,742 B` | `641 B` |
+| `heps_tier0_default_optins_5min_30d` | `False` | `8,732` | `2.223` | `14.089` | `16.371` | `+10.6 KiB` | `25.4 KiB` | `3,180 B` (`94`) | `19,191 B` | `931 B` |
+| `heps_tier0_optins_on_5min_30d` | `True` | `8,732` | `2.252` | `14.219` | `16.485` | `+10.2 KiB` | `25.2 KiB` | `3,177 B` (`94`) | `19,188 B` | `931 B` |
+| `heps_tier0_optins_on_1min_24h` | `True` | `1,425` | `0.798` | `0.470` | `15.176` | `+70.1 KiB` | `119.5 KiB` | `3,116 B` (`94`) | `26,230 B` | `618 B` |
+| `heps_tier2_5_sources_5min_30d` | `True` | `8,732` | `3.341` | `15.813` | `17.029` | `+11.2 KiB` | `26.1 KiB` | `3,213 B` (`96`) | `19,322 B` | `1,970 B` |
+| `heps_heavy_20_sources_5min_30d` | `True` | `8,732` | `3.502` | `15.950` | `17.270` | `+12.6 KiB` | `27.9 KiB` | `3,214 B` (`96`) | `19,521 B` | `6,010 B` |
+| `heps_heavy_20_sources_1min_24h` | `True` | `1,425` | `1.200` | `0.866` | `16.616` | `+86.1 KiB` | `131.1 KiB` | `3,194 B` (`96`) | `26,604 B` | `5,988 B` |
 
-- **Recorder scalability:** From `0` to `20` external sources on 5-min cadence, HA Recorder JSON bytes grow by only **`+6 B`** (`2,688 B -> 2,694 B`) because per-source profiles live in `RestoreEntity` (`851 B -> 5,157 B`) and `external_heat_sensor_health` is in `_unrecorded_attributes`.
-- **Event-loop safety:** Base mode averages `0.401 ms/tick` (`p99 = 0.463 ms`); worst-case 20-source HEPS averages `3.647 ms/tick` (`5 min`) and `1.445 ms/tick` (`1 min`), with steady-state 30d-loaded RAM drift `< 12 KiB / 24h`.
+- **Recorder scalability:** From `0` to `20` external sources (`5 min` cadence), HA Recorder serialized JSON grows by `+37 B` (`3,177 B -> 3,214 B`) while per-source history stays isolated in `RestoreEntity` (`931 B -> 6,010 B`).
