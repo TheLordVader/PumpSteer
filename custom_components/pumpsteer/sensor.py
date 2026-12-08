@@ -218,6 +218,7 @@ class PumpSteerSensor(RestoreEntity):
         self._brake_last_t: Optional[datetime] = None
         self._brake_last_expensive_t: Optional[datetime] = None
         self._heps_applied: float = 0.0
+        self._heps_actively_braking: bool = False
         self._heps_last_t: Optional[datetime] = None
         self._heps_intervals: List[PriceInterval] = []
         self._heps_preheat_block_start: Optional[datetime] = None
@@ -809,6 +810,7 @@ class PumpSteerSensor(RestoreEntity):
 
     def _clear_heps_state(self, *, clear_budget: bool = False) -> None:
         self._heps_applied = 0.0
+        self._heps_actively_braking = False
         self._heps_last_t = None
         self._heps_preheat_budget_last_t = None
         self._heps_savings_reference_price = None
@@ -2806,7 +2808,7 @@ class PumpSteerSensor(RestoreEntity):
             weather_available=weather_available,
             preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
             preheat_used=preheat_used,
-            currently_braking=(self._heps_applied > 0.0),
+            currently_braking=self._heps_actively_braking,
         )
         self._price_reference = decision.reference_price
         self._price_plan = build_heps_price_plan(
@@ -2822,7 +2824,7 @@ class PumpSteerSensor(RestoreEntity):
             weather_available=weather_available,
             preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
             preheat_used=preheat_used,
-            currently_braking=(self._heps_applied > 0.0),
+            currently_braking=self._heps_actively_braking,
         )
 
         band = max(0.1, target - comfort_floor)
@@ -2933,6 +2935,12 @@ class PumpSteerSensor(RestoreEntity):
             mode = MODE_PREHEAT
         else:
             mode = MODE_PI
+
+        self._heps_actively_braking = (
+            decision.action == "braking"
+            and mode == MODE_BRAKING
+            and self._heps_applied > 0.0
+        )
 
         if mode == MODE_PREHEAT:
             self._heps_had_preheat = True

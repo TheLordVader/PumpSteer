@@ -17,8 +17,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [3.1.0-beta.2] — HEPS short_spike fix and counterfactual savings accounting
 
-- Fix `short_spike` duration evaluation in `price_planner.py` to compute `_profitable_brake_minutes()` on unclipped active intervals and preserve exit hysteresis when `currently_braking=True` (mirrored in `build_heps_price_plan()` and `sensor.py`).
-- Fix HEPS savings accounting in `sensor.py`, `savings.py`, and `savings_sensor.py` to compare shifted energy against HEPS's actual counterfactual (`recovery.effective_price` when braking, `preheat_block_price` with `preheat_shift_efficiency` when preheating including ramp-out).
+- Fix `short_spike` duration evaluation in `price_planner.py` and `sensor.py` to separate scheduled contiguous block length (`>= 30 min`), future remaining profitable minutes (`>= 25 min` for late-poll start tolerance without initiating late on already-elapsed blocks), and uninterrupted active-brake continuation (`_heps_actively_braking` so ramp-out tails are not hijacked by an isolated 15-min spike), always reporting actual remaining `profitable_minutes` and `scheduled_block_minutes` (mirrored in `build_heps_price_plan()`).
+- Fix HEPS savings accounting in `sensor.py`, `savings.py`, `savings_sensor.py`, and `frontend/pumpsteer-panel.js` to compare shifted energy against HEPS's actual counterfactual (`recovery.effective_price` when braking, `preheat_block_price` with `preheat_shift_efficiency` when preheating including ramp-out), prevent preheat+brake double counting via a decaying energy-ledger pairing guard (`paired_preheat_brake_kwh`, `double_count_guard: "preheat_energy_ledger"`), and label the metric explicitly as an estimated price-shift indicator (`metric_role: "estimated_price_shift_only"`, `not_for_verified_cost_comparison: true`).
 - Preserve restored savings totals on upgrade and expose transparent method-transition attributes (`method`, `previous_method`, `method_changed_at`, `total_at_method_change`, `total_since_method_change`) with `estimate_only: true` and `verified_economic_benefit: false`.
 
 ---

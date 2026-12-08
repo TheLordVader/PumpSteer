@@ -24,6 +24,7 @@ HEPS_RECOVERY_WINDOW_MINUTES: float = 120.0
 HEPS_RECOVERY_HORIZON_MINUTES: float = 480.0
 HEPS_REFERENCE_HORIZON_MINUTES: float = 1440.0
 HEPS_MIN_BLOCK_MINUTES: float = 30.0
+HEPS_MIN_START_REMAINING_MINUTES: float = 25.0
 HEPS_PREHEAT_MAX_MINUTES: float = 180.0
 HEPS_PREHEAT_HORIZON_MIN_MINUTES: float = 240.0
 HEPS_PREHEAT_HORIZON_MAX_MINUTES: float = 600.0
@@ -68,6 +69,7 @@ class HEPSDecision:
     reference_price: float
     recovery_window: Optional[RecoveryWindow]
     profitable_minutes: float
+    scheduled_block_minutes: float = 0.0
     preheat_block_price: Optional[float] = None
     preheat_block_minutes: float = 0.0
     preheat_block_start: Optional[datetime] = None
@@ -411,13 +413,21 @@ def plan_heps_step(
             unclipped_from_now = [
                 iv for iv in intervals if iv.end > now and iv.start < horizon_end
             ]
-            prof_min = _profitable_brake_minutes(unclipped_from_now, rec_cost)
+            remaining_prof_min = _profitable_brake_minutes(clipped, rec_cost)
+            scheduled_prof_min = _profitable_brake_minutes(
+                unclipped_from_now, rec_cost
+            )
             gain_ratio = brake_save / scale
-            if (
-                currently_braking
-                or prof_min >= HEPS_MIN_BLOCK_MINUTES
+            can_start = (
+                remaining_prof_min >= HEPS_MIN_BLOCK_MINUTES
+                or (
+                    scheduled_prof_min >= HEPS_MIN_BLOCK_MINUTES
+                    and remaining_prof_min >= HEPS_MIN_START_REMAINING_MINUTES
+                )
                 or gain_ratio >= HEPS_SPIKE_OVERRIDE_RATIO
-            ):
+            )
+            can_continue = currently_braking and remaining_prof_min > 0.0
+            if can_start or can_continue:
                 strength = min(1.0, (gain_ratio / HEPS_BRAKE_SPAN) * agg_gain)
                 reason = "recovery_hold" if c0 <= c_ref_future else "economic_brake"
                 return HEPSDecision(
@@ -426,11 +436,19 @@ def plan_heps_step(
                     reason=reason,
                     reference_price=c_ref_future,
                     recovery_window=recovery,
-                    profitable_minutes=prof_min,
+                    profitable_minutes=round(remaining_prof_min, 2),
+                    scheduled_block_minutes=round(scheduled_prof_min, 2),
                 )
             reason_if_normal = "short_spike"
+            prof_min_if_normal = round(remaining_prof_min, 2)
+            sched_min_if_normal = round(scheduled_prof_min, 2)
         else:
             reason_if_normal = "below_margin"
+            prof_min_if_normal = 0.0
+            sched_min_if_normal = 0.0
+    if c0 <= 0.0 or recovery is None:
+        prof_min_if_normal = 0.0
+        sched_min_if_normal = 0.0
 
     allow_preheat = (
         preheat_enabled
@@ -475,7 +493,8 @@ def plan_heps_step(
         reason=reason_if_normal,
         reference_price=c_ref_future,
         recovery_window=recovery,
-        profitable_minutes=0.0,
+        profitable_minutes=prof_min_if_normal,
+        scheduled_block_minutes=sched_min_if_normal,
     )
 
 

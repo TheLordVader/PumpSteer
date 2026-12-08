@@ -58,6 +58,11 @@ class PumpSteerSavingsSensor(SensorEntity, RestoreEntity):
         return {
             "reduced_kwh": round(self._estimator.reduced_kwh, 3),
             "added_kwh": round(self._estimator.added_kwh, 3),
+            "paired_preheat_brake_kwh": round(self._estimator.paired_kwh, 3),
+            "pending_preheat_credit_kwh": round(self._estimator.preheat_credit_kwh, 3),
+            "double_count_guard": "preheat_energy_ledger",
+            "metric_role": "estimated_price_shift_only",
+            "not_for_verified_cost_comparison": True,
             "kwh_per_c_hour": self._last_kwh_per_c_hour,
             "method": self._method,
             "previous_method": self._previous_method,
@@ -88,6 +93,12 @@ class PumpSteerSavingsSensor(SensorEntity, RestoreEntity):
             )
             self._estimator.added_kwh = (
                 safe_float(last.attributes.get("added_kwh")) or 0.0
+            )
+            self._estimator.paired_kwh = (
+                safe_float(last.attributes.get("paired_preheat_brake_kwh")) or 0.0
+            )
+            self._estimator.preheat_credit_kwh = (
+                safe_float(last.attributes.get("pending_preheat_credit_kwh")) or 0.0
             )
             restored_method = last.attributes.get("method")
             if isinstance(restored_method, str) and restored_method:

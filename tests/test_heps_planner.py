@@ -382,7 +382,8 @@ def test_short_spike_t_plus_9s_and_active_brake_hysteresis():
         currently_braking=False,
     )
     assert d_9s.action == "braking"
-    assert d_9s.profitable_minutes >= 30.0
+    assert 29.5 <= d_9s.profitable_minutes < 30.0
+    assert d_9s.scheduled_block_minutes >= 30.0
 
     # At 00:45:09 (second 15-min slot of the 30-min block), currently_braking=True keeps braking
     d_cont = plan_heps_step(
@@ -438,3 +439,54 @@ def test_short_spike_t_plus_9s_and_active_brake_hysteresis():
         currently_braking=True,
     )
     assert plan_cont[0]["planned_action"] in ("braking", "recovery_hold")
+
+
+def test_late_entry_14min_into_30min_block_rejected_and_continuation_preserved():
+    # Genuine 30-min moderate block [00:30-01:00] before cheaper recovery (gain_ratio < 0.25)
+    prices = [0.75, 0.75, 0.45] + [0.75] * 10 + [0.45] * 8 + [1.2] * 20
+    ivs = _intervals(prices)
+
+    # 1. Entering at T0 + 14 min (16 min remaining in 30-min block) without prior braking -> rejected as short_spike
+    d_14m = plan_heps_step(
+        ivs,
+        T0 + timedelta(minutes=14),
+        target_temp=18.0,
+        outdoor_now=0.0,
+        summer_threshold=15.0,
+        house_inertia=4.0,
+        aggressiveness=3,
+        currently_braking=False,
+    )
+    assert d_14m.action == "normal"
+    assert d_14m.reason == "short_spike"
+    assert d_14m.profitable_minutes == 16.0
+    assert d_14m.scheduled_block_minutes == 30.0
+
+    # 2. Entering at T0 + 4m59s (within 5-min polling tolerance, >= 25 min left) -> initiates braking
+    d_4m59 = plan_heps_step(
+        ivs,
+        T0 + timedelta(minutes=4, seconds=59),
+        target_temp=18.0,
+        outdoor_now=0.0,
+        summer_threshold=15.0,
+        house_inertia=4.0,
+        aggressiveness=3,
+        currently_braking=False,
+    )
+    assert d_4m59.action == "braking"
+    assert 25.0 <= d_4m59.profitable_minutes < 26.0
+    assert d_4m59.scheduled_block_minutes == 30.0
+
+    # 3. Continuing at T0 + 15m09s when currently_braking=True -> keeps braking with actual 14.85m remaining
+    d_cont = plan_heps_step(
+        ivs,
+        T0 + timedelta(minutes=15, seconds=9),
+        target_temp=18.0,
+        outdoor_now=0.0,
+        summer_threshold=15.0,
+        house_inertia=4.0,
+        aggressiveness=3,
+        currently_braking=True,
+    )
+    assert d_cont.action == "braking"
+    assert d_cont.profitable_minutes == 14.85

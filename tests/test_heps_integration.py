@@ -423,6 +423,63 @@ def test_heps_savings_counterfactual_integration(request, monkeypatch):
     assert sensor2._attributes["mode"] == "preheating"
     assert abs(sensor2._heps_savings_reference_price - 4.0) < 0.05
 
+
+def test_heps_ramp_out_tail_does_not_hijack_subsequent_short_spike(
+    request, monkeypatch
+):
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+    # 30m profitable block -> dip -> isolated 15m moderate spike (gain_ratio < 0.25) -> dip -> recovery
+    prices = (
+        [0.85, 0.85, 0.45, 0.68, 0.45, 0.45]
+        + [0.45] * 8
+        + [1.20] * 18
+    )
+    step = timedelta(minutes=15)
+    t_start = clock[0]
+    ivs = [
+        PriceInterval(start=t_start + step * i, end=t_start + step * (i + 1), price=p)
+        for i, p in enumerate(prices)
+    ]
+
+    def _set_slot(idx):
+        async def _fake(cfg, n, _i=idx):
+            sensor._current_price = prices[_i]
+            sensor._current_price_unit = "SEK/kWh"
+            sensor._price_reference = sum(prices) / len(prices)
+            sensor._heps_intervals = ivs[_i:]
+            return prices, ["normal"] * len(prices), 15, _i
+
+        sensor._get_prices = _fake
+
+    # Slot 0 & Slot 1: genuine 30m brake engages
+    for m, slot in ((0, 0), (5, 0), (16, 1)):
+        clock[0] = t_start + timedelta(minutes=m)
+        states["sensor.indoor"].last_reported = clock[0]
+        states["sensor.outdoor"].last_reported = clock[0]
+        _set_slot(slot)
+        asyncio.run(sensor.async_update())
+        assert sensor._attributes["mode"] == MODE_BRAKING
+        assert sensor._heps_actively_braking is True
+
+    # Slot 2 (dip at +31m): planner returns normal while _heps_applied is ramping out > 0.
+    # _heps_actively_braking MUST become False immediately so Slot 3 (isolated 15m spike) is NOT treated as continuation.
+    clock[0] = t_start + timedelta(minutes=31)
+    states["sensor.indoor"].last_reported = clock[0]
+    states["sensor.outdoor"].last_reported = clock[0]
+    _set_slot(2)
+    asyncio.run(sensor.async_update())
+    assert sensor._heps_applied > 0.0
+    assert sensor._heps_actively_braking is False
+
+    # Slot 3 (+46m): isolated 15m moderate spike (0.78, < 25% margin) must NOT re-enter braking
+    clock[0] = t_start + timedelta(minutes=46)
+    states["sensor.indoor"].last_reported = clock[0]
+    states["sensor.outdoor"].last_reported = clock[0]
+    _set_slot(3)
+    asyncio.run(sensor.async_update())
+    assert sensor._attributes["heps_desired_strength"] == 0.0
+    assert sensor._attributes["heps_reason"] == "short_spike"
+
     # Now switch future prices to flat 1.2 -> desired=0, but applied is still < 0 ramping out
     _set_intervals(sensor2, [1.20] * 32, clock2[0])
     clock2[0] += timedelta(minutes=1)
@@ -432,3 +489,60 @@ def test_heps_savings_counterfactual_integration(request, monkeypatch):
     asyncio.run(sensor2.async_update())
     assert sensor2._attributes["mode"] == "preheating"
     assert abs(sensor2._heps_savings_reference_price - 4.0) < 0.05
+
+
+def test_heps_ramp_out_tail_does_not_hijack_subsequent_short_spike(
+    request, monkeypatch
+):
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+    # 30m profitable block -> dip -> isolated 15m moderate spike (gain_ratio < 0.25) -> dip -> recovery
+    prices = (
+        [0.85, 0.85, 0.45, 0.68, 0.45, 0.45]
+        + [0.45] * 8
+        + [1.20] * 18
+    )
+    step = timedelta(minutes=15)
+    t_start = clock[0]
+    ivs = [
+        PriceInterval(start=t_start + step * i, end=t_start + step * (i + 1), price=p)
+        for i, p in enumerate(prices)
+    ]
+
+    def _set_slot(idx):
+        async def _fake(cfg, n, _i=idx):
+            sensor._current_price = prices[_i]
+            sensor._current_price_unit = "SEK/kWh"
+            sensor._price_reference = sum(prices) / len(prices)
+            sensor._heps_intervals = ivs[_i:]
+            return prices, ["normal"] * len(prices), 15, _i
+
+        sensor._get_prices = _fake
+
+    # Slot 0 & Slot 1: genuine 30m brake engages
+    for m, slot in ((0, 0), (5, 0), (16, 1)):
+        clock[0] = t_start + timedelta(minutes=m)
+        states["sensor.indoor"].last_reported = clock[0]
+        states["sensor.outdoor"].last_reported = clock[0]
+        _set_slot(slot)
+        asyncio.run(sensor.async_update())
+        assert sensor._attributes["mode"] == MODE_BRAKING
+        assert sensor._heps_actively_braking is True
+
+    # Slot 2 (dip at +31m): planner returns normal while _heps_applied is ramping out > 0.
+    # _heps_actively_braking MUST become False immediately so Slot 3 (isolated 15m spike) is NOT treated as continuation.
+    clock[0] = t_start + timedelta(minutes=31)
+    states["sensor.indoor"].last_reported = clock[0]
+    states["sensor.outdoor"].last_reported = clock[0]
+    _set_slot(2)
+    asyncio.run(sensor.async_update())
+    assert sensor._heps_applied > 0.0
+    assert sensor._heps_actively_braking is False
+
+    # Slot 3 (+46m): isolated 15m moderate spike (0.78, < 25% margin) must NOT re-enter braking
+    clock[0] = t_start + timedelta(minutes=46)
+    states["sensor.indoor"].last_reported = clock[0]
+    states["sensor.outdoor"].last_reported = clock[0]
+    _set_slot(3)
+    asyncio.run(sensor.async_update())
+    assert sensor._attributes["heps_desired_strength"] == 0.0
+    assert sensor._attributes["heps_reason"] == "short_spike"

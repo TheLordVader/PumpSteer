@@ -35,6 +35,8 @@ MAX_SAMPLE_SECONDS: float = 300.0
 DEFAULT_KWH_PER_C_HOUR: float = 0.07
 MIN_KWH_PER_C_HOUR: float = 0.0
 MAX_KWH_PER_C_HOUR: float = 1.0
+METHOD_HEPS_COUNTERFACTUAL: str = "heps_shifted_kwh_x_counterfactual"
+_PREHEAT_LEDGER_DECAY_HOURS: float = 12.0
 
 
 def savings_signal(entry_id: str) -> str:
@@ -69,6 +71,8 @@ class SavingsEstimator:
     last_accounting_basis: str = "none"
     unconfirmed_seconds: float = 0.0
     last_method: str | None = None
+    preheat_credit_kwh: float = 0.0
+    paired_kwh: float = 0.0
 
     def update(self, sample: SavingsSample) -> float:
         """Integrate one sample and return the value added by it."""
@@ -80,10 +84,17 @@ class SavingsEstimator:
         if previous is None:
             return 0.0
 
-        dt_s = (sample.now - previous).total_seconds()
-        if dt_s <= 0:
+        raw_dt_s = (sample.now - previous).total_seconds()
+        if raw_dt_s <= 0:
             return 0.0
-        dt_s = min(dt_s, MAX_SAMPLE_SECONDS)
+        wall_dt_hours = raw_dt_s / 3600.0
+        if self.preheat_credit_kwh > 0.0:
+            self.preheat_credit_kwh *= math.exp(
+                -min(wall_dt_hours, 48.0) / _PREHEAT_LEDGER_DECAY_HOURS
+            )
+            if self.preheat_credit_kwh < 1e-6:
+                self.preheat_credit_kwh = 0.0
+        dt_s = min(raw_dt_s, MAX_SAMPLE_SECONDS)
 
         if not sample.action_confirmed:
             self.unconfirmed_seconds += dt_s
@@ -110,12 +121,24 @@ class SavingsEstimator:
             shifted_ref = sample.reference_price + ((1.0 / eff) - 1.0) * max(
                 0.0, sample.reference_price
             )
-            value = delta_kwh * (sample.price - shifted_ref)
+            if sample.method == METHOD_HEPS_COUNTERFACTUAL:
+                # Discharge preheat ledger before crediting additional brake shifts
+                # so the same thermal shift is never credited twice across preheat + brake.
+                paired = min(delta_kwh, self.preheat_credit_kwh)
+                self.preheat_credit_kwh -= paired
+                self.paired_kwh += paired
+                unpaired_kwh = max(0.0, delta_kwh - paired)
+            else:
+                unpaired_kwh = delta_kwh
+            value = unpaired_kwh * (sample.price - shifted_ref)
         else:
-            self.added_kwh += -delta_kwh
+            added = -delta_kwh
+            self.added_kwh += added
             # Preheating pays eff-adjusted cost now against reference_price later
             shifted_now = sample.price + ((1.0 / eff) - 1.0) * max(0.0, sample.price)
-            value = (-delta_kwh) * (sample.reference_price - shifted_now)
+            value = added * (sample.reference_price - shifted_now)
+            if sample.method == METHOD_HEPS_COUNTERFACTUAL and value > 0.0:
+                self.preheat_credit_kwh += added
 
         self.total += value
         return value
