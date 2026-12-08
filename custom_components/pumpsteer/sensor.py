@@ -25,17 +25,30 @@ from .adaptive import RecoveryExperience, bounded_price_signal, cheaper_window
 from .heatpump_advice import ROLES, PumpInputs, advice, read_observations
 from .extra_zones import ExtraZones, zone_notification_message, zone_restore_data
 from .preheat_experience import PreheatExperience
+from .external_heat import (
+    AuxApplianceReading,
+    ExternalHeatState,
+    ExternalHeatTracker,
+    RoomSourceReading,
+)
 from .temperature_inputs import read_inputs, report_cutoff
 from .thermal_model import ThermalModel, VALIDATION_BASIS
 
 from .const import (
+    AUX_HEAT_CLIMATE_ENTITY,
+    AUX_HEAT_POWER_ENTITY,
+    AUX_HEAT_STATUS_ENTITY,
+    AUX_TEMP_ENTITY_1,
+    AUX_TEMP_ENTITY_2,
     CONTROL_STRATEGY_OPTION,
+    HEATPUMP_POWER_ENTITY,
     NAME_OPTIONS,
     NOTIFICATION_COOLDOWN_OPTION,
     NOTIFICATION_LEVEL_OPTION,
     SAVINGS_KWH_OPTION,
     SHOW_ESTIMATED_SAVINGS_OPTION,
     SHOW_PANEL_OPTION,
+    SOLAR_RADIATION_ENTITY,
     STRATEGY_BASE,
     STRATEGY_HEPS,
 )
@@ -212,6 +225,8 @@ class PumpSteerSensor(RestoreEntity):
         self._pi = PIController()
         self._pi_precool_paused: bool = False
         self._thermal_model = ThermalModel()
+        self._external_heat = ExternalHeatTracker()
+        self._last_external_heat_state: Optional[ExternalHeatState] = None
         # Thermal Learning is observational and cannot change control output.
         self._thermal_learning_active: bool = False
         self._thermal_learning_reason: str = "not_evaluated"
@@ -370,6 +385,9 @@ class PumpSteerSensor(RestoreEntity):
             "thermal_clean_sessions_json": json.dumps(model.export_clean_sessions()),
             "thermal_external_heat_rejections": model.external_heat_rejections,
             "thermal_last_session_status": model.last_session_status,
+            "external_heat_profiles_json": json.dumps(
+                self._external_heat.export_profiles()
+            ),
         }
 
     @property
@@ -534,18 +552,34 @@ class PumpSteerSensor(RestoreEntity):
         saved_k = safe_float(
             self._attributes.get("thermal_k_restore", self._attributes.get("thermal_k"))
         )
-        if saved_k is not None and self._attributes.get("thermal_k_valid") is True:
+        try:
+            raw_ext = self._attributes.get("external_heat_profiles_json")
+            if isinstance(raw_ext, str) and raw_ext:
+                self._external_heat.restore_profiles(json.loads(raw_ext))
+        except Exception:
+            self._external_heat = ExternalHeatTracker()
+            _LOGGER.warning("Discarded unreadable external heat profiles", exc_info=True)
+
+        try:
+            raw_clean = self._attributes.get("thermal_clean_sessions_json")
+            clean_sessions = (
+                json.loads(raw_clean)
+                if isinstance(raw_clean, str) and raw_clean
+                else None
+            )
+        except Exception:
+            clean_sessions = None
+
+        has_k = saved_k is not None and self._attributes.get("thermal_k_valid") is True
+        has_diag = bool(
+            clean_sessions
+            or self._attributes.get("thermal_external_heat_rejections")
+            or self._attributes.get("thermal_last_session_status")
+        )
+        if has_k or has_diag:
             try:
-                raw_clean = self._attributes.get("thermal_clean_sessions_json")
-                clean_sessions = (
-                    json.loads(raw_clean)
-                    if isinstance(raw_clean, str) and raw_clean
-                    else None
-                )
-            except Exception:
-                clean_sessions = None
-            try:
-                self._thermal_model.restore_k(saved_k)
+                if has_k and saved_k is not None:
+                    self._thermal_model.restore_k(saved_k)
                 self._thermal_model.restore_diagnostics(
                     sample_count=self._attributes.get("thermal_k_samples", 0),
                     fit_rmse=self._attributes.get("thermal_fit_rmse_c_per_hour"),
@@ -1277,6 +1311,8 @@ class PumpSteerSensor(RestoreEntity):
         solar_wm2: Optional[float] = None,
         sh_power_kw: Optional[float] = None,
         compressor_on: Optional[bool] = None,
+        external_heat_observed: bool = False,
+        external_afterheat_observed: bool = False,
     ) -> None:
         """Observe stable braking and feed external-heat-resilient ThermalModel."""
         was_active = self._thermal_learning_active
@@ -1303,6 +1339,8 @@ class PumpSteerSensor(RestoreEntity):
                 solar_wm2=solar_wm2,
                 sh_power_kw=sh_power_kw,
                 compressor_on=compressor_on,
+                external_heat_observed=external_heat_observed,
+                external_afterheat_observed=external_afterheat_observed,
             )
         elif not self._thermal_model.update_validation_session(
             now,
@@ -1314,6 +1352,8 @@ class PumpSteerSensor(RestoreEntity):
             solar_wm2=solar_wm2,
             sh_power_kw=sh_power_kw,
             compressor_on=compressor_on,
+            external_heat_observed=external_heat_observed,
+            external_afterheat_observed=external_afterheat_observed,
         ):
             # An interrupted session is discarded, then restarted next cycle.
             self._thermal_learning_reason = "observation_gap"
@@ -1631,6 +1671,7 @@ class PumpSteerSensor(RestoreEntity):
         now: datetime,
         cfg: Dict[str, Any],
         freeze_integral: bool = False,
+        neg_integral_clamp: Optional[float] = None,
     ) -> float:
         """Compute heating demand from the PI controller."""
         kp = float(cfg.get("pid_kp", PID_KP))
@@ -1657,6 +1698,7 @@ class PumpSteerSensor(RestoreEntity):
             brake_behavior="freeze",
             decay_per_minute_on_brake=0.98,
             neg_unwind_gain=(2.5 if self._control_strategy == STRATEGY_HEPS else 1.0),
+            neg_integral_clamp=neg_integral_clamp,
         )
 
         self._pi_precool_paused = False
@@ -2879,15 +2921,12 @@ class PumpSteerSensor(RestoreEntity):
         coupling_enabled = cfg.get("heps_thermal_coupling_enabled", True) is not False
         tau_learned = model.tau_learned_hours
         heps_thermal_active = bool(
-            coupling_enabled
-            and model.is_valid
-            and model.tau_valid
-            and model.confidence >= 0.5
-            and tau_learned is not None
+            coupling_enabled and model.tau_valid and tau_learned is not None
         )
         if heps_thermal_active and tau_learned is not None:
             unc = model.tau_uncertainty_pct or 0.0
-            w = min(0.85, model.confidence * max(0.3, 1.0 - unc / 150.0))
+            sess_frac = min(1.0, model.clean_session_count / 6.0)
+            w = min(0.85, max(0.20, sess_frac * max(0.25, 1.0 - unc / 120.0)))
             tau_active = (1.0 - w) * tau_prior + w * tau_learned
             ramp_in = max(
                 RAMP_MIN_MINUTES,
@@ -2902,6 +2941,9 @@ class PumpSteerSensor(RestoreEntity):
         )
         if solar_gain_coeff is None:
             solar_gain_coeff = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2
+
+        ext_state = self._read_external_heat_state(cfg, now, indoor)
+        self._last_external_heat_state = ext_state
 
         decision = plan_heps_step(
             self._heps_intervals,
@@ -2919,6 +2961,9 @@ class PumpSteerSensor(RestoreEntity):
             currently_braking=(self._heps_applied > 0.0),
             tau_hours_override=(tau_active if heps_thermal_active else None),
             solar_gain_c_per_100wm2=solar_gain_coeff,
+            external_heat_active=ext_state.active,
+            external_heat_gain_c=ext_state.estimated_gain_c,
+            external_heat_remaining_hours=ext_state.estimated_remaining_hours,
         )
         self._price_reference = decision.reference_price
         self._price_plan = build_heps_price_plan(
@@ -2937,6 +2982,9 @@ class PumpSteerSensor(RestoreEntity):
             tau_hours_override=(tau_active if heps_thermal_active else None),
             currently_braking=(self._heps_applied > 0.0),
             solar_gain_c_per_100wm2=solar_gain_coeff,
+            external_heat_active=ext_state.active,
+            external_heat_gain_c=ext_state.estimated_gain_c,
+            external_heat_remaining_hours=ext_state.estimated_remaining_hours,
         )
 
         band = max(0.1, target - comfort_floor)
@@ -3031,7 +3079,13 @@ class PumpSteerSensor(RestoreEntity):
         will_offset = abs(preview_fake - preview_pi_fake) > 1e-4
 
         pi_demand = self._pi_output(
-            target, indoor, outdoor, now, cfg, freeze_integral=will_offset
+            target,
+            indoor,
+            outdoor,
+            now,
+            cfg,
+            freeze_integral=will_offset,
+            neg_integral_clamp=(-1.5 if ext_state.active else None),
         )
         pi_fake = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - pi_demand))
         fake_temp, preheat_boost_c = self._apply_heps_overlay(
@@ -3107,23 +3161,13 @@ class PumpSteerSensor(RestoreEntity):
             if self._temperature_cycle is not None
             else None
         )
-        solar_now_wm2 = self._current_solar_wm2(cfg, now)
+        solar_now_wm2, solar_reliable = self._current_solar_wm2(cfg, now)
         solar_gain_now_c = (
             round(min(8.0, max(0.0, solar_gain_coeff) * (solar_now_wm2 / 100.0)), 2)
             if solar_now_wm2 is not None
             else 0.0
         )
-        comp_entity = cfg.get("heatpump_compressor_entity")
-        comp_state = (
-            self.hass.states.get(comp_entity)
-            if comp_entity and self.hass and self.hass.states
-            else None
-        )
-        compressor_on = (
-            (comp_state.state == "on")
-            if comp_state is not None and comp_state.state in ("on", "off")
-            else None
-        )
+        sh_power_kw, compressor_on = self._read_heatpump_power_and_compressor(cfg)
         self._update_thermal_learning(
             active=learning_active,
             reason=learning_reason,
@@ -3133,8 +3177,11 @@ class PumpSteerSensor(RestoreEntity):
             sensor_temps=sensor_temps,
             target_temp=target,
             fake_temp=fake_temp,
-            solar_wm2=solar_now_wm2,
+            solar_wm2=(solar_now_wm2 if solar_reliable else None),
+            sh_power_kw=sh_power_kw,
             compressor_on=compressor_on,
+            external_heat_observed=ext_state.active,
+            external_afterheat_observed=ext_state.afterheat,
         )
         if mode == MODE_BRAKING:
             self._was_braking_last_cycle = True
@@ -3195,6 +3242,17 @@ class PumpSteerSensor(RestoreEntity):
             "heps_tau_prior_hours": round(tau_prior, 2),
             "heps_solar_wm2_now": solar_now_wm2,
             "heps_solar_gain_c_now": solar_gain_now_c,
+            "external_heat_active": ext_state.active,
+            "external_heat_afterheat": ext_state.afterheat,
+            "external_heat_reason": ext_state.reason,
+            "external_heat_gain_c": ext_state.estimated_gain_c,
+            "external_heat_remaining_hours": ext_state.estimated_remaining_hours,
+            "external_heat_afterheat_half_life_hours": ext_state.afterheat_half_life_hours,
+            "external_heat_source": ext_state.primary_source,
+            "external_heat_sensor_health": ext_state.sensor_health,
+            "external_heat_profiles_json": json.dumps(
+                self._external_heat.export_profiles()
+            ),
         }
         await self._set_state(fake_temp, mode, extra, now)
 
@@ -3243,23 +3301,170 @@ class PumpSteerSensor(RestoreEntity):
         except Exception as err:
             _LOGGER.debug("Savings sample not sent: %s", err)
 
+    def _read_state_timing(
+        self, entity_id: Optional[str], now: datetime
+    ) -> Tuple[Optional[Any], float, float, bool]:
+        """Return (state_obj, age_seconds, unchanged_seconds, is_valid)."""
+        if not entity_id or not self.hass or not self.hass.states:
+            return None, 0.0, 0.0, False
+        st = self.hass.states.get(entity_id)
+        if st is None:
+            return None, 0.0, 0.0, False
+        raw = getattr(st, "state", None)
+        attrs = getattr(st, "attributes", None) or {}
+        valid = raw not in (None, "", "unknown", "unavailable") and not bool(
+            attrs.get("restored")
+        )
+        last_rep = (
+            getattr(st, "last_reported", None)
+            or getattr(st, "last_updated", None)
+            or getattr(st, "last_changed", None)
+        )
+        age_s = (
+            max(0.0, (now - last_rep).total_seconds())
+            if isinstance(last_rep, datetime) and last_rep.utcoffset() is not None
+            else 0.0
+        )
+        last_chg = getattr(st, "last_changed", None)
+        unch_s = (
+            max(0.0, (now - last_chg).total_seconds())
+            if isinstance(last_chg, datetime) and last_chg.utcoffset() is not None
+            else 0.0
+        )
+        return st, age_s, unch_s, valid
+
+    def _read_heatpump_power_and_compressor(
+        self, cfg: Dict[str, Any]
+    ) -> Tuple[Optional[float], Optional[bool]]:
+        """Read optional primary heat pump power (kW) and binary compressor status."""
+        pwr_eid = cfg.get(HEATPUMP_POWER_ENTITY)
+        sh_power_kw: Optional[float] = None
+        if pwr_eid and self.hass and self.hass.states:
+            st = self.hass.states.get(pwr_eid)
+            if st is not None and not (getattr(st, "attributes", None) or {}).get("restored"):
+                val = safe_float(getattr(st, "state", None))
+                if val is not None and math.isfinite(val):
+                    unit = str((getattr(st, "attributes", None) or {}).get("unit_of_measurement", "")).strip().lower()
+                    sh_power_kw = val / 1000.0 if unit == "w" else val
+
+        comp_eid = cfg.get("heatpump_compressor_entity") or (
+            (cfg.get("heatpump_observations") or {}).get("compressor")
+        )
+        comp_state = (
+            self.hass.states.get(comp_eid)
+            if comp_eid and self.hass and self.hass.states
+            else None
+        )
+        compressor_on = (
+            (comp_state.state == "on")
+            if comp_state is not None and getattr(comp_state, "state", None) in ("on", "off")
+            else None
+        )
+        return sh_power_kw, compressor_on
+
+    def _read_external_heat_state(
+        self, cfg: Dict[str, Any], now: datetime, indoor: float
+    ) -> ExternalHeatState:
+        """Read configured complementary heat sources passively (never fails control)."""
+        room_readings: List[RoomSourceReading] = []
+        seen_eids: set[str] = set()
+        for key in (AUX_TEMP_ENTITY_1, AUX_TEMP_ENTITY_2):
+            eid = cfg.get(key)
+            if not eid or eid in seen_eids:
+                continue
+            seen_eids.add(eid)
+            st, age_s, unch_s, valid = self._read_state_timing(eid, now)
+            temp_c = safe_float(getattr(st, "state", None)) if st is not None else None
+            room_readings.append(
+                RoomSourceReading(
+                    source_id=eid,
+                    temp_c=temp_c,
+                    age_seconds=age_s,
+                    unchanged_seconds=unch_s,
+                    valid=valid and temp_c is not None,
+                )
+            )
+
+        aux_readings: List[AuxApplianceReading] = []
+        pwr_eid = cfg.get(AUX_HEAT_POWER_ENTITY)
+        cli_eid = cfg.get(AUX_HEAT_CLIMATE_ENTITY)
+        stat_eid = cfg.get(AUX_HEAT_STATUS_ENTITY)
+        if pwr_eid or cli_eid or stat_eid:
+            power_w: Optional[float] = None
+            climate_state: Optional[str] = None
+            hvac_action: Optional[str] = None
+            active_bin: Optional[bool] = None
+            ages: List[float] = []
+            valid_any = False
+
+            if pwr_eid:
+                pst, p_age, _, p_valid = self._read_state_timing(pwr_eid, now)
+                if p_valid and pst is not None:
+                    pv = safe_float(getattr(pst, "state", None))
+                    if pv is not None and math.isfinite(pv):
+                        unit = str((getattr(pst, "attributes", None) or {}).get("unit_of_measurement", "")).strip().lower()
+                        power_w = pv * 1000.0 if unit == "kw" else pv
+                        ages.append(p_age)
+                        valid_any = True
+
+            if cli_eid:
+                cst, c_age, _, c_valid = self._read_state_timing(cli_eid, now)
+                if c_valid and cst is not None:
+                    climate_state = str(getattr(cst, "state", ""))
+                    ha_act = (getattr(cst, "attributes", None) or {}).get("hvac_action")
+                    hvac_action = str(ha_act) if ha_act is not None else None
+                    ages.append(c_age)
+                    valid_any = True
+
+            if stat_eid:
+                sst, s_age, _, s_valid = self._read_state_timing(stat_eid, now)
+                if s_valid and sst is not None:
+                    s_raw = str(getattr(sst, "state", "")).strip().lower()
+                    if s_raw in ("on", "off", "heat", "heating", "true", "false"):
+                        active_bin = s_raw in ("on", "heat", "heating", "true")
+                    else:
+                        sv = safe_float(s_raw)
+                        active_bin = (sv > 0.0) if sv is not None else None
+                    ages.append(s_age)
+                    valid_any = True
+
+            aux_id = str(pwr_eid or cli_eid or stat_eid)
+            aux_readings.append(
+                AuxApplianceReading(
+                    source_id=aux_id,
+                    power_w=power_w,
+                    climate_state=climate_state,
+                    hvac_action=hvac_action,
+                    active_binary=active_bin,
+                    age_seconds=min(ages) if ages else 0.0,
+                    valid=valid_any,
+                )
+            )
+
+        return self._external_heat.update(
+            now,
+            indoor,
+            room_sources=room_readings,
+            aux_sources=aux_readings,
+        )
+
     def _current_solar_wm2(
         self, cfg: Dict[str, Any], now: datetime
-    ) -> Optional[float]:
-        """Effective south-window solar irradiance (W/m2) from sensor or astronomy+clouds."""
+    ) -> Tuple[Optional[float], bool]:
+        """Return (effective south-window irradiance W/m2, reliable_measurement_basis)."""
         ha_cfg = getattr(self.hass, "config", None) if self.hass else None
         lat = safe_float(getattr(ha_cfg, "latitude", None))
         lon = safe_float(getattr(ha_cfg, "longitude", None))
-        sol_entity = cfg.get("solar_radiation_entity")
+        sol_entity = cfg.get(SOLAR_RADIATION_ENTITY)
         if sol_entity and self.hass and self.hass.states:
             st = self.hass.states.get(sol_entity)
             obs = safe_float(st.state) if st is not None else None
             if obs is not None and obs >= 0.0:
                 if lat is not None and lon is not None:
-                    return effective_window_solar_wm2(obs, now, lat, lon)
-                return obs
+                    return effective_window_solar_wm2(obs, now, lat, lon), True
+                return obs, True
         if lat is None or lon is None:
-            return None
+            return None, False
         cloud = None
         if self._last_forecast_points:
             cur_hr = now.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
@@ -3269,7 +3474,7 @@ class PumpSteerSensor(RestoreEntity):
                     cloud = getattr(fp, "cloud_coverage", None)
                     break
         ghi = estimate_solar_wm2(now, lat, lon, cloud)
-        return effective_window_solar_wm2(ghi, now, lat, lon)
+        return effective_window_solar_wm2(ghi, now, lat, lon), (cloud is not None)
 
     @staticmethod
     def _build_heps_intervals(

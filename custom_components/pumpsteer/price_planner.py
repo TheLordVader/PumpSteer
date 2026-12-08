@@ -86,7 +86,7 @@ def estimate_solar_wm2(
     if cloud_coverage is not None and math.isfinite(cloud_coverage):
         cloud_frac = max(0.0, min(1.0, float(cloud_coverage) / 100.0))
     else:
-        cloud_frac = 0.60
+        cloud_frac = 0.80
     transmittance = max(0.15, 1.0 - 0.75 * (cloud_frac**3.4))
     return round(clear_ghi * transmittance, 1)
 
@@ -107,7 +107,7 @@ def effective_window_solar_wm2(
     kt = max(0.0, min(1.0, float(ghi_wm2) / clear_ghi))
     direct_frac = min(0.85, max(0.0, (kt - 0.15) / 0.70))
     cos_el = math.sqrt(max(0.0, 1.0 - sin_el * sin_el))
-    beam_proj = (cos_el / max(0.18, sin_el)) * south_cos
+    beam_proj = min(2.5, (cos_el / max(0.18, sin_el)) * south_cos)
     direct_win = float(ghi_wm2) * direct_frac * beam_proj
     diffuse_win = float(ghi_wm2) * (1.0 - direct_frac) * 0.6
     return round(min(900.0, max(float(ghi_wm2) * 0.6, direct_win + diffuse_win)), 1)
@@ -289,14 +289,31 @@ def _effective_outdoor(
     solar_wm2: Optional[float],
     fallback_outdoor: Optional[float],
     solar_gain_c_per_100wm2: float,
+    *,
+    external_heat_gain_c: float = 0.0,
 ) -> Optional[float]:
     base_out = outdoor_temp if outdoor_temp is not None else fallback_outdoor
     if base_out is None:
         return None
-    if solar_wm2 is None or not math.isfinite(solar_wm2) or solar_wm2 <= 0.0:
-        return base_out
-    gain = min(8.0, max(0.0, min(2.5, solar_gain_c_per_100wm2)) * (solar_wm2 / 100.0))
-    return base_out + gain
+    solar_c = 0.0
+    if solar_wm2 is not None and math.isfinite(solar_wm2) and solar_wm2 > 0.0:
+        solar_c = min(8.0, max(0.0, min(2.5, solar_gain_c_per_100wm2)) * (solar_wm2 / 100.0))
+    return base_out + min(8.0, solar_c + max(0.0, external_heat_gain_c))
+
+
+def _decaying_external_gain(
+    iv: PriceInterval,
+    now: datetime,
+    external_heat_gain_c: float,
+    external_heat_remaining_hours: float,
+) -> float:
+    if external_heat_gain_c <= 0.0 or external_heat_remaining_hours <= 0.0:
+        return 0.0
+    mid = iv.start + (iv.end - iv.start) / 2
+    dt_h = max(0.0, (mid - now).total_seconds() / 3600.0)
+    if dt_h > 2.5 * external_heat_remaining_hours:
+        return 0.0
+    return external_heat_gain_c * math.exp(-dt_h / max(0.5, external_heat_remaining_hours))
 
 
 def _compute_reference_price(
@@ -304,23 +321,29 @@ def _compute_reference_price(
     target_temp: float,
     use_weather: bool,
     *,
+    now: Optional[datetime] = None,
     fallback_outdoor: Optional[float] = None,
     solar_gain_c_per_100wm2: float = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2,
+    external_heat_gain_c: float = 0.0,
+    external_heat_remaining_hours: float = 0.0,
 ) -> float:
-    """Duration- and solar-adjusted net weather-demand-weighted future reference price."""
+    """Duration- and solar-/external-heat-adjusted net demand-weighted future reference price."""
     if not intervals:
         return 0.0
+    ref_now = now if now is not None else intervals[0].start
     total_w = 0.0
     total_wp = 0.0
     for iv in intervals:
         dur = iv.duration_minutes
         if dur <= 0.0:
             continue
+        ext_g = _decaying_external_gain(iv, ref_now, external_heat_gain_c, external_heat_remaining_hours)
         eff_out = _effective_outdoor(
             iv.outdoor_temp if use_weather else None,
             iv.solar_wm2,
-            fallback_outdoor if iv.solar_wm2 is not None else None,
+            fallback_outdoor if (iv.solar_wm2 is not None or ext_g > 0.0) else None,
             solar_gain_c_per_100wm2,
+            external_heat_gain_c=ext_g,
         )
         demand_w = (
             max(0.5, target_temp - eff_out)
@@ -365,6 +388,8 @@ def _evaluate_preheat(
     use_weather: bool,
     preheat_used: Optional[tuple[datetime, datetime, float]] = None,
     solar_gain_c_per_100wm2: float = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2,
+    external_heat_gain_c: float = 0.0,
+    external_heat_remaining_hours: float = 0.0,
 ) -> Optional[tuple[float, float, float, datetime, datetime, float]]:
     """Return (desired_strength_magnitude, block_mean, block_min, start, end, shift_eff) or None.
 
@@ -395,12 +420,16 @@ def _evaluate_preheat(
             break
         contiguous = prev_end is None or (iv.start - prev_end).total_seconds() <= 1.0
         has_solar_surplus = False
-        if iv.solar_wm2 is not None and iv.solar_wm2 > 0.0:
+        ext_g = _decaying_external_gain(
+            iv, now, external_heat_gain_c, external_heat_remaining_hours
+        )
+        if (iv.solar_wm2 is not None and iv.solar_wm2 > 0.0) or ext_g > 0.0:
             iv_eff_out = _effective_outdoor(
                 iv.outdoor_temp if use_weather else None,
                 iv.solar_wm2,
                 outdoor_now,
                 solar_gain_factor,
+                external_heat_gain_c=ext_g,
             )
             if iv_eff_out is not None and iv_eff_out >= target_temp:
                 has_solar_surplus = True
@@ -436,17 +465,20 @@ def _evaluate_preheat(
     if arb <= 0.0:
         return None
 
-    # Suppress or scale down preheating when forecast solar gain covers heating
-    # demand during the upcoming expensive block.
+    # Suppress or scale down preheating when forecast solar gain or external heat
+    # covers heating demand during the upcoming expensive block.
     block_sol_vals = [iv.solar_wm2 for iv in block if iv.solar_wm2 is not None and iv.solar_wm2 > 0.0]
     block_need_ratio = 1.0
-    if block_sol_vals:
+    if block_sol_vals or (external_heat_gain_c > 0.0 and external_heat_remaining_hours > 0.0):
         eff_outs = [
             _effective_outdoor(
                 iv.outdoor_temp if use_weather else None,
                 iv.solar_wm2,
                 outdoor_now,
                 solar_gain_factor,
+                external_heat_gain_c=_decaying_external_gain(
+                    iv, now, external_heat_gain_c, external_heat_remaining_hours
+                ),
             )
             for iv in block
         ]
@@ -529,6 +561,9 @@ def plan_heps_step(
     currently_braking: bool = False,
     tau_hours_override: Optional[float] = None,
     solar_gain_c_per_100wm2: float = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2,
+    external_heat_active: bool = False,
+    external_heat_gain_c: float = 0.0,
+    external_heat_remaining_hours: float = 0.0,
 ) -> HEPSDecision:
     """Compute one HEPS-v4 economic intent from qualified future intervals."""
     clipped = clip_intervals_from_now(intervals, now)
@@ -540,8 +575,11 @@ def plan_heps_step(
         clipped,
         target_temp,
         weather_available,
+        now=now,
         fallback_outdoor=outdoor_now,
         solar_gain_c_per_100wm2=solar_gain_c_per_100wm2,
+        external_heat_gain_c=external_heat_gain_c,
+        external_heat_remaining_hours=external_heat_remaining_hours,
     )
     if agg <= 0 or outdoor_now >= summer_threshold:
         return HEPSDecision("normal", 0.0, "disabled", c_ref_future, None, 0.0)
@@ -598,10 +636,15 @@ def plan_heps_step(
         else:
             reason_if_normal = "below_margin"
 
+    ext_suppresses_preheat = bool(
+        external_heat_active
+        or (external_heat_gain_c >= 1.5 and external_heat_remaining_hours >= 0.5)
+    )
     allow_preheat = (
         preheat_enabled
         and (weather_available or preheat_on_missing_forecast)
         and outdoor_now < summer_threshold - 2.0
+        and not ext_suppresses_preheat
     )
     if allow_preheat:
         pre = _evaluate_preheat(
@@ -616,6 +659,8 @@ def plan_heps_step(
             use_weather=weather_available,
             preheat_used=preheat_used,
             solar_gain_c_per_100wm2=solar_gain_c_per_100wm2,
+            external_heat_gain_c=external_heat_gain_c,
+            external_heat_remaining_hours=external_heat_remaining_hours,
         )
         if pre is not None:
             strength, block_mean, block_min, block_start, block_end, shift_eff = pre
@@ -635,6 +680,8 @@ def plan_heps_step(
                     preheat_block_end=block_end,
                     preheat_shift_efficiency=shift_eff,
                 )
+    elif preheat_enabled and ext_suppresses_preheat and c0 < c_ref_future:
+        reason_if_normal = "external_heat_active"
 
     return HEPSDecision(
         action="normal",
@@ -664,6 +711,9 @@ def build_heps_price_plan(
     tau_hours_override: Optional[float] = None,
     currently_braking: bool = False,
     solar_gain_c_per_100wm2: float = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2,
+    external_heat_active: bool = False,
+    external_heat_gain_c: float = 0.0,
+    external_heat_remaining_hours: float = 0.0,
 ) -> list[dict[str, Any]]:
     """Build the 24h planned price/heat schedule directly from ``plan_heps_step``."""
     future_all = [iv for iv in intervals if iv.end > now]
@@ -679,6 +729,15 @@ def build_heps_price_plan(
         if tracked is not None and step_now >= tracked[1]:
             tracked = None
         step_outdoor = iv.outdoor_temp if iv.outdoor_temp is not None else outdoor_now
+        dt_h = max(0.0, (step_now - now).total_seconds() / 3600.0)
+        ext_rem = max(0.0, external_heat_remaining_hours - dt_h)
+        ext_act = bool(external_heat_active and dt_h <= min(1.5, external_heat_remaining_hours))
+        ext_gain = (
+            external_heat_gain_c
+            * math.exp(-dt_h / max(0.5, external_heat_remaining_hours))
+            if external_heat_gain_c > 0.0 and ext_rem > 0.0
+            else 0.0
+        )
         decision = plan_heps_step(
             future_all[idx:],
             step_now,
@@ -695,6 +754,9 @@ def build_heps_price_plan(
             currently_braking=prev_braking,
             tau_hours_override=tau_hours_override,
             solar_gain_c_per_100wm2=solar_gain_c_per_100wm2,
+            external_heat_active=ext_act,
+            external_heat_gain_c=ext_gain,
+            external_heat_remaining_hours=ext_rem,
         )
         prev_braking = decision.action == "braking"
         if (

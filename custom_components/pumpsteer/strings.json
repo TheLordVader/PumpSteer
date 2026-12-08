@@ -115,6 +115,27 @@
               "valve_heat_state": "Enter the reported state for space heating, such as on or off for a binary sensor. The signals must distinguish space heating from hot water and defrost."
             }
           },
+          "external_heat_sources": {
+            "name": "Optional features · complementary heat sources & solar",
+            "data": {
+              "aux_temp_entity_1": "Heat source room sensor 1",
+              "aux_temp_entity_2": "Heat source room sensor 2",
+              "aux_heat_power_entity": "Auxiliary heater power sensor",
+              "aux_heat_climate_entity": "Auxiliary heat pump climate entity",
+              "aux_heat_status_entity": "Auxiliary heater active status",
+              "solar_radiation_entity": "Solar irradiance sensor",
+              "heatpump_power_entity": "Primary heat pump electrical power"
+            },
+            "data_description": {
+              "aux_temp_entity_1": "Optional sensor near a stove, fireplace, kitchen or sunny room. Strictly observed, never controlled.",
+              "aux_temp_entity_2": "Second optional room sensor near an additional stove or heat source.",
+              "aux_heat_power_entity": "Power sensor (W or kW) for a complementary air-to-air heat pump or heater (filtered when off).",
+              "aux_heat_climate_entity": "Climate entity for an observed complementary heat pump (mode/hvac_action).",
+              "aux_heat_status_entity": "Optional binary or switch status for an auxiliary heater.",
+              "solar_radiation_entity": "Horizontal irradiance sensor (W/m²) for solar gating and passive planning.",
+              "heatpump_power_entity": "Optional electrical power sensor for the main heat pump to refine residual heat compensation."
+            }
+          },
           "calibration": {
             "name": "Optional features · heat deficit calibration",
             "data": {

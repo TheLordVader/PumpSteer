@@ -148,6 +148,7 @@ class PIController:
         brake_behavior: str = "freeze",
         decay_per_minute_on_brake: float = 0.98,
         neg_unwind_gain: float = 1.0,
+        neg_integral_clamp: Optional[float] = None,
     ) -> PIResult:
         dt_minutes = self._dt_minutes(update_time)
         self._last_time = update_time
@@ -157,12 +158,21 @@ class PIController:
             if brake_behavior == "decay":
                 self._integral *= decay_per_minute_on_brake**dt_minutes
         else:
+            prev_integral = self._integral
             if error > 0.0 and self._integral < 0.0 and neg_unwind_gain > 1.0:
                 delta_i = ki * neg_unwind_gain * error * dt_minutes
                 self._integral = min(0.0, self._integral + delta_i)
             else:
                 self._integral += ki * error * dt_minutes
-            self._integral = max(-integral_clamp, min(integral_clamp, self._integral))
+            lower_bound = -integral_clamp
+            if (
+                neg_integral_clamp is not None
+                and neg_integral_clamp < 0.0
+                and error < 0.0
+            ):
+                target_floor = max(neg_integral_clamp, -integral_clamp)
+                lower_bound = max(-integral_clamp, min(prev_integral, target_floor))
+            self._integral = max(lower_bound, min(integral_clamp, self._integral))
 
         result = self._compute_terms(
             target_temp,

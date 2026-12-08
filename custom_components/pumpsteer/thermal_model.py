@@ -70,7 +70,11 @@ _UNVALIDATED_CONFIDENCE_CAP = 0.5
 
 # External-heat-resilient session estimator parameters.
 _MAX_CLEAN_SESSIONS = 24
-_MIN_CLEAN_SESSION_MINUTES = 20.0
+_MIN_CLEAN_SESSION_MINUTES = 45.0
+_MIN_FAST_DROP_SESSION_MINUTES = 25.0
+_FAST_DROP_MIN_C = 0.20
+_FLAT_QUANTIZATION_MIN_MINUTES = 90.0
+_FLAT_QUANTIZATION_MIN_DROP_C = 0.05
 _MIN_NET_DELTA_T_C = 3.0
 _K_ROBUST_MIN = 0.004
 _K_ROBUST_MAX = 0.15
@@ -172,6 +176,8 @@ class _ValidationSession:
     sensor_starts: Optional[dict[str, float]] = None
     sensor_lasts: Optional[dict[str, float]] = None
     temp_points: Optional[Deque[tuple[datetime, float]]] = None
+    external_heat_observed: bool = False
+    external_afterheat_observed: bool = False
 
 
 class ThermalModel:
@@ -550,6 +556,8 @@ class ThermalModel:
         """
         if self._session is not None and (
             self._session.localized_heat_detected
+            or self._session.external_heat_observed
+            or self._session.external_afterheat_observed
             or self._session.peak_warming_slope > _WARMING_SLOPE_C_PER_HOUR
         ):
             return False
@@ -697,6 +705,8 @@ class ThermalModel:
         solar_wm2: Optional[float] = None,
         sh_power_kw: Optional[float] = None,
         compressor_on: Optional[bool] = None,
+        external_heat_observed: bool = False,
+        external_afterheat_observed: bool = False,
     ) -> None:
         """Start one relevant stable-braking validation session."""
         if self._session is not None:
@@ -745,6 +755,8 @@ class ThermalModel:
             sensor_starts=dict(clean_sensors) if clean_sensors else None,
             sensor_lasts=dict(clean_sensors) if clean_sensors else None,
             temp_points=pts,
+            external_heat_observed=bool(external_heat_observed),
+            external_afterheat_observed=bool(external_afterheat_observed),
         )
 
     def update_validation_session(
@@ -760,6 +772,8 @@ class ThermalModel:
         solar_wm2: Optional[float] = None,
         sh_power_kw: Optional[float] = None,
         compressor_on: Optional[bool] = None,
+        external_heat_observed: bool = False,
+        external_afterheat_observed: bool = False,
     ) -> bool:
         """Update only contiguous observations during stable price braking."""
         session = self._session
@@ -785,6 +799,10 @@ class ThermalModel:
             compressor_on=compressor_on,
         )
         session.sample_count += 1
+        if external_heat_observed:
+            session.external_heat_observed = True
+        if external_afterheat_observed:
+            session.external_afterheat_observed = True
         if solar_high:
             session.solar_high_seen = True
         if solar_wm2 is not None and math.isfinite(float(solar_wm2)):
@@ -886,6 +904,16 @@ class ThermalModel:
             self._last_session_status = "localized_external_heat"
             self.discard_pending_samples()
             return False
+        if session.external_heat_observed:
+            self._external_heat_rejections += 1
+            self._last_session_status = "external_heat_observed"
+            self.discard_pending_samples()
+            return False
+        if session.external_afterheat_observed:
+            self._external_heat_rejections += 1
+            self._last_session_status = "external_afterheat_observed"
+            self.discard_pending_samples()
+            return False
         if single_sensor_warming or anomalous_flat:
             self._external_heat_rejections += 1
             self._last_session_status = "external_heat_suspected"
@@ -903,7 +931,15 @@ class ThermalModel:
         self._last_session_actual_drop = actual_drop
         self._last_session_predicted_drop = predicted_drop
 
-        if duration_minutes >= _MIN_CLEAN_SESSION_MINUTES and delta_t_net_mean >= _MIN_NET_DELTA_T_C:
+        long_enough_clean = duration_minutes >= _MIN_CLEAN_SESSION_MINUTES or (
+            duration_minutes >= _MIN_FAST_DROP_SESSION_MINUTES
+            and actual_drop >= _FAST_DROP_MIN_C
+        )
+        not_quantized_flat = (
+            actual_drop >= _FLAT_QUANTIZATION_MIN_DROP_C
+            or duration_minutes >= _FLAT_QUANTIZATION_MIN_MINUTES
+        )
+        if long_enough_clean and not_quantized_flat and delta_t_net_mean >= _MIN_NET_DELTA_T_C:
             dur_h = duration_minutes / 60.0
             k_sess = max(_K_MIN, min(_K_MAX, actual_drop / (delta_t_net_mean * dur_h)))
             if solar_mean is not None:

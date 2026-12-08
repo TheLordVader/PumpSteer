@@ -8,8 +8,15 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.helpers.selector import selector
 
 from .const import (
+    AUX_HEAT_CLIMATE_ENTITY,
+    AUX_HEAT_POWER_ENTITY,
+    AUX_HEAT_STATUS_ENTITY,
+    AUX_TEMP_ENTITY_1,
+    AUX_TEMP_ENTITY_2,
     CONTROL_STRATEGY_OPTION,
     DEFAULT_CONTROL_STRATEGY,
+    EXTERNAL_HEAT_KEYS,
+    HEATPUMP_POWER_ENTITY,
     NAME_KEYS,
     NAME_OPTIONS,
     NOTIFICATION_COOLDOWN_CHOICES,
@@ -19,6 +26,7 @@ from .const import (
     SAVINGS_KWH_OPTION,
     SHOW_PANEL_OPTION,
     SHOW_ESTIMATED_SAVINGS_OPTION,
+    SOLAR_RADIATION_ENTITY,
     STRATEGY_BASE,
     STRATEGY_HEPS,
 )
@@ -130,6 +138,15 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                 "adaptive_control_enabled": BOOLEAN,
             },
             "observations": roles,
+            "external_heat_sources": {
+                AUX_TEMP_ENTITY_1: TEMPERATURE,
+                AUX_TEMP_ENTITY_2: TEMPERATURE,
+                AUX_HEAT_POWER_ENTITY: SENSOR,
+                AUX_HEAT_CLIMATE_ENTITY: entity("climate"),
+                AUX_HEAT_STATUS_ENTITY: entity(["sensor", "binary_sensor", "switch"]),
+                SOLAR_RADIATION_ENTITY: SENSOR,
+                HEATPUMP_POWER_ENTITY: SENSOR,
+            },
             "calibration": {
                 "deficit_start": number(step="any"),
                 "deficit_full": number(step="any"),
@@ -184,6 +201,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             "weather_entity",
             "ohmigo_entity",
             OHMIGO_RELAY_ENTITY,
+            *EXTERNAL_HEAT_KEYS,
         )
         errors = entity_errors(
             self.hass, cfg, required=required, optional=optional, previous=old

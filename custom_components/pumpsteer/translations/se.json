@@ -115,6 +115,27 @@
               "valve_heat_state": "Ange det rapporterade tillstånd som betyder rumsvärme, exempelvis on eller off för en binär givare. Signalerna måste kunna skilja rumsvärme från varmvatten och avfrostning."
             }
           },
+          "external_heat_sources": {
+            "name": "Tillval · kompletterande värmekällor och sol",
+            "data": {
+              "aux_temp_entity_1": "Rumsgivare vid värmekälla 1",
+              "aux_temp_entity_2": "Rumsgivare vid värmekälla 2",
+              "aux_heat_power_entity": "Effektgivare för kompletterande värmekälla",
+              "aux_heat_climate_entity": "Klimatentitet för luft-luftvärmepump",
+              "aux_heat_status_entity": "Driftstatus för kompletterande värmekälla",
+              "solar_radiation_entity": "Solinstrålningsgivare",
+              "heatpump_power_entity": "Huvudvärmepumpens el-effekt"
+            },
+            "data_description": {
+              "aux_temp_entity_1": "Valfri givare nära kamin, spis, kök eller solrum. Observeras endast och styrs aldrig av PumpSteer.",
+              "aux_temp_entity_2": "Andra valfri rumsgivare vid eldstad eller annan extern värmekälla.",
+              "aux_heat_power_entity": "Effektgivare (W eller kW) för luft-luftvärmepump eller annan kompletterande värmare.",
+              "aux_heat_climate_entity": "Klimatentitet för observerad luft-luftvärmepump (driftläge/hvac_action).",
+              "aux_heat_status_entity": "Valfri binär status eller brytare för kompletterande värmekälla.",
+              "solar_radiation_entity": "Givare för global solinstrålning (W/m²) för inlärningsspärr och solplanering.",
+              "heatpump_power_entity": "Valfri effektgivare för huvudvärmepumpen för att förbättra restvärmekompensation."
+            }
+          },
           "calibration": {
             "name": "Tillval · kalibrera värmeunderskott",
             "data": {

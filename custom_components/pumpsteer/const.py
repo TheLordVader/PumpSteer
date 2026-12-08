@@ -25,6 +25,24 @@ NOTIFICATION_LEVELS = frozenset(
 )
 NOTIFICATION_COOLDOWN_CHOICES = (0, 30, 60, 120)
 
+# Optional complementary heat-source & telemetry entities (strictly observation-only).
+AUX_TEMP_ENTITY_1 = "aux_temp_entity_1"
+AUX_TEMP_ENTITY_2 = "aux_temp_entity_2"
+AUX_HEAT_POWER_ENTITY = "aux_heat_power_entity"
+AUX_HEAT_CLIMATE_ENTITY = "aux_heat_climate_entity"
+AUX_HEAT_STATUS_ENTITY = "aux_heat_status_entity"
+SOLAR_RADIATION_ENTITY = "solar_radiation_entity"
+HEATPUMP_POWER_ENTITY = "heatpump_power_entity"
+EXTERNAL_HEAT_KEYS = (
+    AUX_TEMP_ENTITY_1,
+    AUX_TEMP_ENTITY_2,
+    AUX_HEAT_POWER_ENTITY,
+    AUX_HEAT_CLIMATE_ENTITY,
+    AUX_HEAT_STATUS_ENTITY,
+    SOLAR_RADIATION_ENTITY,
+    HEATPUMP_POWER_ENTITY,
+)
+
 # Display options belong to sensor slots and are excluded from control settings.
 NAME_KEYS = {
     "indoor_temp_entity": "indoor_temp_name_1",
