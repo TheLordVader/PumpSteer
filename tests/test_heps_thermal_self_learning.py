@@ -150,8 +150,8 @@ def test_solar_high_excluded_and_daytime_downweighted():
             outdoor=0.0,
         )
     t_day = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
-    # Moderate solar reduction (k_eff=0.015): passes flatness check, still excluded by solar_high weight=0
-    assert _run_brake_session(
+    # Moderate solar reduction (k_eff=0.015): excluded explicitly as solar_gain_suspected
+    assert not _run_brake_session(
         model,
         t_day,
         60,
@@ -159,6 +159,7 @@ def test_solar_high_excluded_and_daytime_downweighted():
         outdoor=0.0,
         solar_high=True,
     )
+    assert model.last_session_status == "solar_gain_suspected"
     assert model.clean_session_count == 3
     assert model.k_robust == pytest.approx(0.030, abs=0.003)
 
@@ -276,3 +277,153 @@ def test_restore_backwards_compatibility_and_clean_session_persistence():
     assert restored.external_heat_rejections == 1
     assert restored.last_session_status == "external_heat_suspected"
     assert restored.k_robust == pytest.approx(model.k_robust)
+
+
+def test_residual_hp_elimination_and_uncertainty_ci():
+    # Cold outdoor (-8 C), target 18 C, partial brake fake_temp=+1 C (residual heat = 17 C).
+    # Gross dT = 26 C, net passive cooling dT = 26 - 17 = 9 C.
+    # True house tau = 40h (k_true = 0.025) cools 9 * 0.025 * 2h = 0.45 C over 2h.
+    model = ThermalModel()
+    t0 = datetime(2026, 12, 3, 22, 0, tzinfo=timezone.utc)
+    for day in range(4):
+        s_t = t0 + timedelta(days=day)
+        model.reset_temp_history(s_t, 18.0)
+        model.start_validation_session(
+            s_t, 18.0, -8.0, target_temp=18.0, fake_temp=1.0, solar_wm2=0.0
+        )
+        for m in range(1, 121):
+            ind = 18.0 - 0.45 * (m / 120.0)
+            t_cur = s_t + timedelta(minutes=m)
+            model.record_temp(t_cur, ind)
+            assert model.update_validation_session(
+                t_cur, ind, -8.0, target_temp=18.0, fake_temp=1.0, solar_wm2=0.0
+            )
+            model.collect_braking_sample(
+                ind, -8.0, target_temp=18.0, fake_temp=1.0
+            )
+        assert model.end_validation_session(s_t + timedelta(minutes=120), 17.55) is True
+
+    assert model.k_robust == pytest.approx(0.025, abs=0.003)
+    assert model.tau_learned_hours == pytest.approx(40.0, abs=4.0)
+    assert model.tau_ci_low_hours <= model.tau_learned_hours <= model.tau_ci_high_hours
+    assert model.tau_uncertainty_pct is not None and model.tau_uncertainty_pct < 25.0
+    assert model.tau_valid is True
+
+    # Wildly inconsistent sessions -> tau_valid becomes False
+    noisy = ThermalModel()
+    for day, k_val in enumerate((0.005, 0.015, 0.080)):
+        s_t = t0 + timedelta(days=day)
+        noisy.reset_temp_history(s_t, 18.0)
+        noisy.start_validation_session(s_t, 18.0, 0.0, solar_wm2=0.0)
+        for m in range(1, 61):
+            ind = 18.0 - k_val * 18.0 * (m / 60.0)
+            noisy.update_validation_session(s_t + timedelta(minutes=m), ind, 0.0, solar_wm2=0.0)
+        noisy.end_validation_session(s_t + timedelta(minutes=60), 18.0 - k_val * 18.0)
+    assert noisy.tau_uncertainty_pct > 80.0
+    assert noisy.tau_valid is False
+
+
+def test_solar_irradiance_estimator_learning_gate_and_preheat_suppression():
+    from custom_components.pumpsteer.price_planner import (
+        PriceInterval,
+        effective_window_solar_wm2,
+        estimate_solar_wm2,
+        plan_heps_step,
+    )
+
+    # Central Sweden (59.33N, 18.07E): midnight = 0 W/m2, sunny spring noon > cloudy noon
+    t_night = datetime(2026, 4, 15, 0, 0, tzinfo=timezone.utc)
+    t_noon = datetime(2026, 4, 15, 11, 0, tzinfo=timezone.utc)
+    assert estimate_solar_wm2(t_night, 59.33, 18.07, 0.0) == 0.0
+    ghi_clear = estimate_solar_wm2(t_noon, 59.33, 18.07, 0.0)
+    ghi_cloudy = estimate_solar_wm2(t_noon, 59.33, 18.07, 95.0)
+    assert ghi_clear > 400.0
+    assert ghi_cloudy < ghi_clear * 0.4
+    assert effective_window_solar_wm2(ghi_clear, t_noon, 59.33, 18.07) > 250.0
+
+    # Solar-aware ThermalModel rejects high-solar session (>= 150 W/m2) as solar_gain_suspected
+    model = ThermalModel()
+    s_t = datetime(2026, 4, 15, 11, 0, tzinfo=timezone.utc)
+    model.start_validation_session(s_t, 18.0, 6.0, solar_wm2=240.0)
+    for m in range(1, 61):
+        model.update_validation_session(
+            s_t + timedelta(minutes=m), 18.0 - 0.1 * (m / 60.0), 6.0, solar_wm2=240.0
+        )
+    assert model.end_validation_session(s_t + timedelta(minutes=60), 17.9) is False
+    assert model.last_session_status == "solar_gain_suspected"
+    assert model.external_heat_rejections == 1
+
+    # Solar-aware preheat suppression: expensive block 2h ahead has 12 C + 800 W/m2 solar
+    # (eff outdoor = 12 + 6.4 = 18.4 >= target 18.0 -> passive solar covers it -> skip preheat!)
+    t_base = datetime(2026, 4, 15, 8, 0, tzinfo=timezone.utc)
+    prices = [0.40] * 8 + [4.00] * 8 + [0.60] * 16
+    ivs_dark = [
+        PriceInterval(
+            start=t_base + timedelta(minutes=15 * i),
+            end=t_base + timedelta(minutes=15 * (i + 1)),
+            price=p,
+            outdoor_temp=12.0,
+            solar_wm2=0.0,
+        )
+        for i, p in enumerate(prices)
+    ]
+    ivs_sunny = [
+        PriceInterval(
+            start=t_base + timedelta(minutes=15 * i),
+            end=t_base + timedelta(minutes=15 * (i + 1)),
+            price=p,
+            outdoor_temp=12.0,
+            solar_wm2=800.0 if 8 <= i < 16 else 0.0,
+        )
+        for i, p in enumerate(prices)
+    ]
+    d_dark = plan_heps_step(
+        ivs_dark, t_base, target_temp=18.0, outdoor_now=12.0, summer_threshold=15.0,
+        house_inertia=2.0, aggressiveness=3, preheat_enabled=True,
+    )
+    d_sunny = plan_heps_step(
+        ivs_sunny, t_base, target_temp=18.0, outdoor_now=12.0, summer_threshold=15.0,
+        house_inertia=2.0, aggressiveness=3, preheat_enabled=True,
+    )
+    assert d_dark.action == "preheating"
+    assert d_sunny.action == "normal"
+
+    # Also verify sunny zero-demand 4.00 block is NOT merged into adjacent dark 1.20 block
+    prices_mixed = [0.40] * 8 + [4.00] * 8 + [1.20] * 16
+    ivs_mixed = [
+        PriceInterval(
+            start=t_base + timedelta(minutes=15 * i),
+            end=t_base + timedelta(minutes=15 * (i + 1)),
+            price=p,
+            outdoor_temp=12.0,
+            solar_wm2=800.0 if 8 <= i < 16 else 0.0,
+        )
+        for i, p in enumerate(prices_mixed)
+    ]
+    d_mixed = plan_heps_step(
+        ivs_mixed, t_base, target_temp=18.0, outdoor_now=12.0, summer_threshold=15.0,
+        house_inertia=2.0, aggressiveness=3, preheat_enabled=True,
+    )
+    assert d_mixed.preheat_block_price == pytest.approx(1.20)
+
+
+def test_post_stove_negative_pi_unwind_without_overshoot():
+    from custom_components.pumpsteer.control import PIController
+
+    t0 = datetime(2026, 12, 8, 6, 0, tzinfo=timezone.utc)
+    pi_base = PIController()
+    pi_heps = PIController()
+    for ctrl in (pi_base, pi_heps):
+        ctrl._integral = -3.2
+        ctrl._last_time = t0
+
+    # When house cools below target (error = +0.5 C), HEPS unwinds 2.5x faster than Base
+    r_b = pi_base.compute(18.0, 17.5, 0.0, 1.0, t0 + timedelta(minutes=20), kp=2.4, ki=0.035, neg_unwind_gain=1.0)
+    r_h = pi_heps.compute(18.0, 17.5, 0.0, 1.0, t0 + timedelta(minutes=20), kp=2.4, ki=0.035, neg_unwind_gain=2.5)
+    assert r_b.i_term == pytest.approx(-3.2 + 0.035 * 0.5 * 20.0)
+    assert r_h.i_term == pytest.approx(-3.2 + 0.035 * 2.5 * 0.5 * 20.0)
+    assert r_h.i_term > r_b.i_term
+
+    # Single large step never overshoots 0.0 during negative unwind
+    r_cap = pi_heps.compute(18.0, 10.0, 0.0, 1.0, t0 + timedelta(minutes=120), kp=2.4, ki=0.035, neg_unwind_gain=2.5)
+    assert r_cap.i_term == 0.0

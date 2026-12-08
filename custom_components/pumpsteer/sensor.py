@@ -49,10 +49,13 @@ from .control_ramps import (
     slew_rate_step,
 )
 from .price_planner import (
+    HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2,
     HEPS_ETA_COP,
     PriceInterval,
     blocks_overlap,
     build_heps_price_plan,
+    effective_window_solar_wm2,
+    estimate_solar_wm2,
     plan_heps_step,
 )
 from .electricity_price import (
@@ -93,6 +96,10 @@ from .settings import (
     MAX_FAKE_TEMP,
     MIN_FAKE_TEMP,
     PEAK_FILTER_MIN_DURATION_MINUTES,
+    RAMP_MAX_MINUTES,
+    RAMP_MIN_MINUTES,
+    RAMP_OUT_FACTOR,
+    RAMP_SCALE,
     PID_INTEGRAL_CLAMP,
     PID_KD,
     PID_KI,
@@ -1239,6 +1246,18 @@ class PumpSteerSensor(RestoreEntity):
                 if self._thermal_model.tau_learned_hours is not None
                 else None
             ),
+            "thermal_tau_ci_low_hours": (
+                round(self._thermal_model.tau_ci_low_hours, 2)
+                if self._thermal_model.tau_ci_low_hours is not None
+                else None
+            ),
+            "thermal_tau_ci_high_hours": (
+                round(self._thermal_model.tau_ci_high_hours, 2)
+                if self._thermal_model.tau_ci_high_hours is not None
+                else None
+            ),
+            "thermal_tau_uncertainty_pct": self._thermal_model.tau_uncertainty_pct,
+            "thermal_tau_valid": self._thermal_model.tau_valid,
             "thermal_clean_sessions": self._thermal_model.clean_session_count,
             "thermal_external_heat_rejections": self._thermal_model.external_heat_rejections,
             "thermal_last_session_status": self._thermal_model.last_session_status,
@@ -1253,6 +1272,11 @@ class PumpSteerSensor(RestoreEntity):
         indoor: float,
         outdoor: float,
         sensor_temps: Optional[Dict[str, float]] = None,
+        target_temp: Optional[float] = None,
+        fake_temp: Optional[float] = None,
+        solar_wm2: Optional[float] = None,
+        sh_power_kw: Optional[float] = None,
+        compressor_on: Optional[bool] = None,
     ) -> None:
         """Observe stable braking and feed external-heat-resilient ThermalModel."""
         was_active = self._thermal_learning_active
@@ -1270,15 +1294,38 @@ class PumpSteerSensor(RestoreEntity):
 
         if not self._thermal_model.validation_session_active:
             self._thermal_model.start_validation_session(
-                now, indoor, outdoor, sensor_temps=sensor_temps
+                now,
+                indoor,
+                outdoor,
+                sensor_temps=sensor_temps,
+                target_temp=target_temp,
+                fake_temp=fake_temp,
+                solar_wm2=solar_wm2,
+                sh_power_kw=sh_power_kw,
+                compressor_on=compressor_on,
             )
         elif not self._thermal_model.update_validation_session(
-            now, indoor, outdoor, sensor_temps=sensor_temps
+            now,
+            indoor,
+            outdoor,
+            sensor_temps=sensor_temps,
+            target_temp=target_temp,
+            fake_temp=fake_temp,
+            solar_wm2=solar_wm2,
+            sh_power_kw=sh_power_kw,
+            compressor_on=compressor_on,
         ):
             # An interrupted session is discarded, then restarted next cycle.
             self._thermal_learning_reason = "observation_gap"
 
-        self._thermal_model.collect_braking_sample(indoor, outdoor)
+        self._thermal_model.collect_braking_sample(
+            indoor,
+            outdoor,
+            target_temp=target_temp,
+            fake_temp=fake_temp,
+            sh_power_kw=sh_power_kw,
+            compressor_on=compressor_on,
+        )
 
     async def _enter_safe_mode(
         self,
@@ -1609,6 +1656,7 @@ class PumpSteerSensor(RestoreEntity):
             max_fake_temp=MAX_FAKE_TEMP,
             brake_behavior="freeze",
             decay_per_minute_on_brake=0.98,
+            neg_unwind_gain=(2.5 if self._control_strategy == STRATEGY_HEPS else 1.0),
         )
 
         self._pi_precool_paused = False
@@ -2833,15 +2881,27 @@ class PumpSteerSensor(RestoreEntity):
         heps_thermal_active = bool(
             coupling_enabled
             and model.is_valid
-            and model.clean_session_count >= 3
+            and model.tau_valid
             and model.confidence >= 0.5
             and tau_learned is not None
         )
         if heps_thermal_active and tau_learned is not None:
-            w = min(0.85, model.confidence)
+            unc = model.tau_uncertainty_pct or 0.0
+            w = min(0.85, model.confidence * max(0.3, 1.0 - unc / 150.0))
             tau_active = (1.0 - w) * tau_prior + w * tau_learned
+            ramp_in = max(
+                RAMP_MIN_MINUTES,
+                min(RAMP_MAX_MINUTES, (tau_active / 20.0) * RAMP_SCALE),
+            )
+            ramp_out = max(RAMP_MIN_MINUTES, ramp_in * RAMP_OUT_FACTOR)
         else:
             tau_active = tau_prior
+
+        solar_gain_coeff = safe_float(
+            cfg.get("heps_solar_gain_c_per_100wm2", HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2)
+        )
+        if solar_gain_coeff is None:
+            solar_gain_coeff = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2
 
         decision = plan_heps_step(
             self._heps_intervals,
@@ -2858,6 +2918,7 @@ class PumpSteerSensor(RestoreEntity):
             preheat_used=preheat_used,
             currently_braking=(self._heps_applied > 0.0),
             tau_hours_override=(tau_active if heps_thermal_active else None),
+            solar_gain_c_per_100wm2=solar_gain_coeff,
         )
         self._price_reference = decision.reference_price
         self._price_plan = build_heps_price_plan(
@@ -2874,6 +2935,8 @@ class PumpSteerSensor(RestoreEntity):
             preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
             preheat_used=preheat_used,
             tau_hours_override=(tau_active if heps_thermal_active else None),
+            currently_braking=(self._heps_applied > 0.0),
+            solar_gain_c_per_100wm2=solar_gain_coeff,
         )
 
         band = max(0.1, target - comfort_floor)
@@ -3044,6 +3107,23 @@ class PumpSteerSensor(RestoreEntity):
             if self._temperature_cycle is not None
             else None
         )
+        solar_now_wm2 = self._current_solar_wm2(cfg, now)
+        solar_gain_now_c = (
+            round(min(8.0, max(0.0, solar_gain_coeff) * (solar_now_wm2 / 100.0)), 2)
+            if solar_now_wm2 is not None
+            else 0.0
+        )
+        comp_entity = cfg.get("heatpump_compressor_entity")
+        comp_state = (
+            self.hass.states.get(comp_entity)
+            if comp_entity and self.hass and self.hass.states
+            else None
+        )
+        compressor_on = (
+            (comp_state.state == "on")
+            if comp_state is not None and comp_state.state in ("on", "off")
+            else None
+        )
         self._update_thermal_learning(
             active=learning_active,
             reason=learning_reason,
@@ -3051,6 +3131,10 @@ class PumpSteerSensor(RestoreEntity):
             indoor=indoor,
             outdoor=outdoor,
             sensor_temps=sensor_temps,
+            target_temp=target,
+            fake_temp=fake_temp,
+            solar_wm2=solar_now_wm2,
+            compressor_on=compressor_on,
         )
         if mode == MODE_BRAKING:
             self._was_braking_last_cycle = True
@@ -3109,6 +3193,8 @@ class PumpSteerSensor(RestoreEntity):
             "heps_thermal_active": heps_thermal_active,
             "heps_tau_active_hours": round(tau_active, 2),
             "heps_tau_prior_hours": round(tau_prior, 2),
+            "heps_solar_wm2_now": solar_now_wm2,
+            "heps_solar_gain_c_now": solar_gain_now_c,
         }
         await self._set_state(fake_temp, mode, extra, now)
 
@@ -3157,6 +3243,34 @@ class PumpSteerSensor(RestoreEntity):
         except Exception as err:
             _LOGGER.debug("Savings sample not sent: %s", err)
 
+    def _current_solar_wm2(
+        self, cfg: Dict[str, Any], now: datetime
+    ) -> Optional[float]:
+        """Effective south-window solar irradiance (W/m2) from sensor or astronomy+clouds."""
+        ha_cfg = getattr(self.hass, "config", None) if self.hass else None
+        lat = safe_float(getattr(ha_cfg, "latitude", None))
+        lon = safe_float(getattr(ha_cfg, "longitude", None))
+        sol_entity = cfg.get("solar_radiation_entity")
+        if sol_entity and self.hass and self.hass.states:
+            st = self.hass.states.get(sol_entity)
+            obs = safe_float(st.state) if st is not None else None
+            if obs is not None and obs >= 0.0:
+                if lat is not None and lon is not None:
+                    return effective_window_solar_wm2(obs, now, lat, lon)
+                return obs
+        if lat is None or lon is None:
+            return None
+        cloud = None
+        if self._last_forecast_points:
+            cur_hr = now.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+            for fp in self._last_forecast_points:
+                fp_ts = getattr(fp, "timestamp", None)
+                if fp_ts is not None and fp_ts.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0) == cur_hr:
+                    cloud = getattr(fp, "cloud_coverage", None)
+                    break
+        ghi = estimate_solar_wm2(now, lat, lon, cloud)
+        return effective_window_solar_wm2(ghi, now, lat, lon)
+
     @staticmethod
     def _build_heps_intervals(
         raw_today: List[Any],
@@ -3165,10 +3279,35 @@ class PumpSteerSensor(RestoreEntity):
         tomorrow_prices: List[float],
         now: datetime,
         interval_minutes: int,
+        *,
+        latitude: Optional[float] = None,
+        longitude: Optional[float] = None,
+        forecast_points: Optional[List[Any]] = None,
     ) -> List[PriceInterval]:
         """Build qualified UTC PriceInterval objects for today + tomorrow."""
         intervals: List[PriceInterval] = []
         step = timedelta(minutes=max(1, interval_minutes))
+        fp_by_hour: Dict[datetime, Any] = {}
+        if forecast_points:
+            for fp in forecast_points:
+                ts = getattr(fp, "timestamp", None)
+                if isinstance(ts, datetime):
+                    hr = ts.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+                    fp_by_hour[hr] = fp
+
+        def _make_iv(s_utc: datetime, e_utc: datetime, price: float) -> PriceInterval:
+            hr = s_utc.replace(minute=0, second=0, microsecond=0)
+            fp = fp_by_hour.get(hr)
+            out_t = getattr(fp, "outdoor_temp", None) if fp is not None else None
+            cloud = getattr(fp, "cloud_coverage", None) if fp is not None else None
+            sol = None
+            if latitude is not None and longitude is not None:
+                mid = s_utc + (e_utc - s_utc) / 2
+                ghi = estimate_solar_wm2(mid, latitude, longitude, cloud)
+                sol = effective_window_solar_wm2(ghi, mid, latitude, longitude)
+            return PriceInterval(
+                start=s_utc, end=e_utc, price=price, outdoor_temp=out_t, solar_wm2=sol
+            )
 
         def _append_day(
             raw_items: List[Any], parsed_prices: List[float], day_ref: datetime
@@ -3192,19 +3331,17 @@ class PumpSteerSensor(RestoreEntity):
                             and e_dt.utcoffset() is not None
                         ):
                             intervals.append(
-                                PriceInterval(
-                                    start=s_dt.astimezone(timezone.utc),
-                                    end=e_dt.astimezone(timezone.utc),
-                                    price=price,
+                                _make_iv(
+                                    s_dt.astimezone(timezone.utc),
+                                    e_dt.astimezone(timezone.utc),
+                                    price,
                                 )
                             )
                             continue
                     except (KeyError, TypeError, ValueError):
                         pass
                 s_dt = day_start_utc + step * idx
-                intervals.append(
-                    PriceInterval(start=s_dt, end=s_dt + step, price=price)
-                )
+                intervals.append(_make_iv(s_dt, s_dt + step, price))
 
         _append_day(raw_today, today_prices, now)
         _append_day(raw_tomorrow, tomorrow_prices, now + timedelta(days=1))
@@ -3385,6 +3522,7 @@ class PumpSteerSensor(RestoreEntity):
 
         prices = today_prices + (tomorrow_prices or [])
         self._price_reference = sum(today_prices) / len(today_prices)
+        ha_cfg = getattr(self.hass, "config", None) if self.hass else None
         self._heps_intervals = self._build_heps_intervals(
             raw_today,
             today_prices,
@@ -3392,6 +3530,9 @@ class PumpSteerSensor(RestoreEntity):
             tomorrow_prices or [],
             now,
             interval_minutes,
+            latitude=safe_float(getattr(ha_cfg, "latitude", None)),
+            longitude=safe_float(getattr(ha_cfg, "longitude", None)),
+            forecast_points=self._last_forecast_points,
         )
 
         # Cache price thresholds once per calendar day per entity.

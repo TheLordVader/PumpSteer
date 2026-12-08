@@ -71,17 +71,64 @@ _UNVALIDATED_CONFIDENCE_CAP = 0.5
 # External-heat-resilient session estimator parameters.
 _MAX_CLEAN_SESSIONS = 24
 _MIN_CLEAN_SESSION_MINUTES = 20.0
+_MIN_NET_DELTA_T_C = 3.0
 _K_ROBUST_MIN = 0.004
 _K_ROBUST_MAX = 0.15
 _TAU_MIN_HOURS = 15.0
 _TAU_MAX_HOURS = 100.0
-_ROBUST_QUANTILE = 0.75
+_ROBUST_QUANTILE = 0.60
+_MAX_UNCERTAINTY_PCT = 80.0
+_SOLAR_REJECT_WM2 = 150.0
+_SOLAR_DOWNWEIGHT_WM2 = 50.0
 _WARMING_NET_DRIFT_C = 0.05
 _WARMING_SLOPE_C_PER_HOUR = 0.08
 _SPATIAL_SENSOR_RISE_C = 0.4
 _SPATIAL_SENSOR_SPREAD_C = 0.6
 _ANOMALOUS_DROP_RATIO = 0.45
 _ANOMALOUS_MIN_PREDICTED_DROP_C = 0.35
+
+
+def _weighted_quantile(weighted: list[tuple[float, float]], q: float) -> float:
+    """Compute weighted quantile over (value, weight) pairs using midpoint ranks."""
+    ordered = sorted(weighted, key=lambda item: item[0])
+    total_w = sum(w for _, w in ordered)
+    if total_w <= 0.0:
+        return ordered[len(ordered) // 2][0]
+    mids: list[tuple[float, float]] = []
+    acc = 0.0
+    for val, w in ordered:
+        mids.append(((acc + 0.5 * w) / total_w, val))
+        acc += w
+    if q <= mids[0][0]:
+        return mids[0][1]
+    if q >= mids[-1][0]:
+        return mids[-1][1]
+    for (r0, v0), (r1, v1) in zip(mids[:-1], mids[1:]):
+        if r0 <= q <= r1:
+            span = r1 - r0
+            frac = (q - r0) / span if span > 1e-12 else 0.5
+            return v0 + frac * (v1 - v0)
+    return mids[-1][1]
+
+
+def _compute_delta_t_net(
+    indoor_temp: float,
+    outdoor_temp: float,
+    *,
+    target_temp: Optional[float] = None,
+    fake_temp: Optional[float] = None,
+    sh_power_kw: Optional[float] = None,
+    compressor_on: Optional[bool] = None,
+) -> float:
+    """Net passive-cooling driving temperature after subtracting residual HP heat."""
+    gross = max(0.0, indoor_temp - outdoor_temp)
+    if compressor_on is False or (sh_power_kw is not None and sh_power_kw < 0.25):
+        residual_heat_c = 0.0
+    elif target_temp is not None and fake_temp is not None:
+        residual_heat_c = max(0.0, target_temp - fake_temp)
+    else:
+        residual_heat_c = 0.0
+    return max(0.0, gross - residual_heat_c)
 
 
 @dataclass
@@ -114,10 +161,14 @@ class _ValidationSession:
     last_time: datetime
     last_indoor: float
     outdoor_sum: float = 0.0
+    delta_t_net_sum: float = 0.0
     sample_count: int = 1
     peak_warming_slope: float = 0.0
     localized_heat_detected: bool = False
     solar_high_seen: bool = False
+    solar_sum: float = 0.0
+    solar_peak: float = 0.0
+    solar_samples: int = 0
     sensor_starts: Optional[dict[str, float]] = None
     sensor_lasts: Optional[dict[str, float]] = None
     temp_points: Optional[Deque[tuple[datetime, float]]] = None
@@ -230,30 +281,20 @@ class ThermalModel:
     def last_session_status(self) -> str:
         return self._last_session_status
 
-    @property
-    def k_robust(self) -> Optional[float]:
-        """Asymmetric weighted quantile estimate of cooling rate from clean sessions."""
-        if len(self._clean_sessions) < 3:
-            return None
-        weighted = [
+    def _clean_weighted_samples(self) -> list[tuple[float, float]]:
+        return [
             (s.k_session, max(0.05, s.weight * min(2.0, s.duration_minutes / 60.0)))
             for s in self._clean_sessions
             if math.isfinite(s.k_session) and s.weight > 0.0
         ]
+
+    @property
+    def k_robust(self) -> Optional[float]:
+        """Asymmetric weighted quantile estimate of cooling rate from clean sessions."""
+        weighted = self._clean_weighted_samples()
         if len(weighted) < 3:
             return None
-        weighted.sort(key=lambda item: item[0])
-        total_w = sum(w for _, w in weighted)
-        if total_w <= 0.0:
-            return None
-        target_w = _ROBUST_QUANTILE * total_w
-        acc = 0.0
-        est = weighted[-1][0]
-        for k_val, w in weighted:
-            acc += w
-            if acc >= target_w:
-                est = k_val
-                break
+        est = _weighted_quantile(weighted, _ROBUST_QUANTILE)
         return max(_K_ROBUST_MIN, min(_K_ROBUST_MAX, est))
 
     @property
@@ -263,6 +304,45 @@ class ThermalModel:
         if kr is None or kr <= 0.0:
             return None
         return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / kr))
+
+    @property
+    def tau_ci_low_hours(self) -> Optional[float]:
+        """Lower confidence bound for tau (faster cooling / 75th percentile k)."""
+        weighted = self._clean_weighted_samples()
+        if len(weighted) < 3:
+            return None
+        k75 = max(_K_ROBUST_MIN, min(_K_ROBUST_MAX, _weighted_quantile(weighted, 0.75)))
+        return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / k75))
+
+    @property
+    def tau_ci_high_hours(self) -> Optional[float]:
+        """Upper confidence bound for tau (slower cooling / 25th percentile k)."""
+        weighted = self._clean_weighted_samples()
+        if len(weighted) < 3:
+            return None
+        k25 = max(_K_ROBUST_MIN, min(_K_ROBUST_MAX, _weighted_quantile(weighted, 0.25)))
+        return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / k25))
+
+    @property
+    def tau_uncertainty_pct(self) -> Optional[float]:
+        """Relative IQR uncertainty (%) of learned k across clean sessions."""
+        weighted = self._clean_weighted_samples()
+        if len(weighted) < 3:
+            return None
+        k25 = _weighted_quantile(weighted, 0.25)
+        k50 = _weighted_quantile(weighted, 0.50)
+        k75 = _weighted_quantile(weighted, 0.75)
+        return round(100.0 * max(0.0, k75 - k25) / max(k50, 1e-4), 1)
+
+    @property
+    def tau_valid(self) -> bool:
+        """True when clean sessions >= 3 and relative uncertainty is bounded."""
+        unc = self.tau_uncertainty_pct
+        return (
+            len(self._clean_weighted_samples()) >= 3
+            and unc is not None
+            and unc <= _MAX_UNCERTAINTY_PCT
+        )
 
     def export_clean_sessions(self) -> list[list[float]]:
         """Return compact JSON-serializable summary of clean braking sessions."""
@@ -455,6 +535,11 @@ class ThermalModel:
         self,
         indoor_temp: float,
         outdoor_temp: float,
+        *,
+        target_temp: Optional[float] = None,
+        fake_temp: Optional[float] = None,
+        sh_power_kw: Optional[float] = None,
+        compressor_on: Optional[bool] = None,
     ) -> bool:
         """Collect one relevant stable-braking sample.
 
@@ -480,14 +565,27 @@ class ThermalModel:
         if rate < _MIN_RATE_C_PER_HOUR or rate > _MAX_RATE_C_PER_HOUR:
             return False
 
-        delta_t = indoor_temp - outdoor_temp
+        if target_temp is not None or compressor_on is not None or sh_power_kw is not None:
+            delta_t = _compute_delta_t_net(
+                indoor_temp,
+                outdoor_temp,
+                target_temp=target_temp,
+                fake_temp=fake_temp,
+                sh_power_kw=sh_power_kw,
+                compressor_on=compressor_on,
+            )
+            effective_outdoor = indoor_temp - delta_t
+        else:
+            delta_t = indoor_temp - outdoor_temp
+            effective_outdoor = outdoor_temp
+
         if abs(delta_t) < 2.0:
             return False
 
         self._samples.append(
             ThermalSample(
                 indoor_temp=indoor_temp,
-                outdoor_temp=outdoor_temp,
+                outdoor_temp=effective_outdoor,
                 rate=rate,
             )
         )
@@ -594,6 +692,11 @@ class ThermalModel:
         *,
         sensor_temps: Optional[dict[str, float]] = None,
         solar_high: bool = False,
+        target_temp: Optional[float] = None,
+        fake_temp: Optional[float] = None,
+        solar_wm2: Optional[float] = None,
+        sh_power_kw: Optional[float] = None,
+        compressor_on: Optional[bool] = None,
     ) -> None:
         """Start one relevant stable-braking validation session."""
         if self._session is not None:
@@ -610,6 +713,19 @@ class ThermalModel:
         )
         pts: Deque[tuple[datetime, float]] = deque(maxlen=60)
         pts.append((now, indoor_temp))
+        dt_net = _compute_delta_t_net(
+            indoor_temp,
+            outdoor_temp,
+            target_temp=target_temp,
+            fake_temp=fake_temp,
+            sh_power_kw=sh_power_kw,
+            compressor_on=compressor_on,
+        )
+        sol_val = (
+            float(solar_wm2)
+            if solar_wm2 is not None and math.isfinite(float(solar_wm2))
+            else None
+        )
         self._session = _ValidationSession(
             start_time=now,
             start_indoor=indoor_temp,
@@ -619,9 +735,13 @@ class ThermalModel:
             last_time=now,
             last_indoor=indoor_temp,
             outdoor_sum=outdoor_temp,
+            delta_t_net_sum=dt_net,
             sample_count=1,
             localized_heat_detected=False,
             solar_high_seen=bool(solar_high),
+            solar_sum=max(0.0, sol_val) if sol_val is not None else 0.0,
+            solar_peak=max(0.0, sol_val) if sol_val is not None else 0.0,
+            solar_samples=1 if sol_val is not None else 0,
             sensor_starts=dict(clean_sensors) if clean_sensors else None,
             sensor_lasts=dict(clean_sensors) if clean_sensors else None,
             temp_points=pts,
@@ -635,6 +755,11 @@ class ThermalModel:
         *,
         sensor_temps: Optional[dict[str, float]] = None,
         solar_high: bool = False,
+        target_temp: Optional[float] = None,
+        fake_temp: Optional[float] = None,
+        solar_wm2: Optional[float] = None,
+        sh_power_kw: Optional[float] = None,
+        compressor_on: Optional[bool] = None,
     ) -> bool:
         """Update only contiguous observations during stable price braking."""
         session = self._session
@@ -651,9 +776,22 @@ class ThermalModel:
         session.last_time = now
         session.last_indoor = indoor_temp
         session.outdoor_sum += outdoor_temp
+        session.delta_t_net_sum += _compute_delta_t_net(
+            indoor_temp,
+            outdoor_temp,
+            target_temp=target_temp,
+            fake_temp=fake_temp,
+            sh_power_kw=sh_power_kw,
+            compressor_on=compressor_on,
+        )
         session.sample_count += 1
         if solar_high:
             session.solar_high_seen = True
+        if solar_wm2 is not None and math.isfinite(float(solar_wm2)):
+            sv = max(0.0, float(solar_wm2))
+            session.solar_sum += sv
+            session.solar_peak = max(session.solar_peak, sv)
+            session.solar_samples += 1
 
         if session.temp_points is not None:
             session.temp_points.append((now, indoor_temp))
@@ -705,6 +843,7 @@ class ThermalModel:
         mean_outdoor = session.outdoor_sum / max(1, session.sample_count)
         mean_indoor = 0.5 * (session.start_indoor + session.last_indoor)
         delta_t_mean = max(0.0, mean_indoor - mean_outdoor)
+        delta_t_net_mean = session.delta_t_net_sum / max(1, session.sample_count)
 
         predicted_drop = self._predict_drop_with_k(
             session.prediction_k,
@@ -713,12 +852,23 @@ class ThermalModel:
             duration_minutes,
         )
 
-        # Evaluate external-heat guards
+        # Evaluate solar irradiance guard first
+        solar_mean = (
+            session.solar_sum / session.solar_samples
+            if session.solar_samples > 0
+            else None
+        )
+        solar_rejected = session.solar_high_seen or (
+            solar_mean is not None
+            and (session.solar_peak >= _SOLAR_REJECT_WM2 or solar_mean >= _SOLAR_REJECT_WM2)
+        )
+
+        # Evaluate external-heat guards against net cooling driving temperature
         existing_kr = self.k_robust
         anomalous_flat = False
-        if existing_kr is not None and delta_t_mean >= 2.0:
-            pred_robust = self._predict_drop_with_k(
-                existing_kr, mean_indoor, mean_outdoor, duration_minutes
+        if existing_kr is not None and delta_t_net_mean >= _MIN_NET_DELTA_T_C:
+            pred_robust = max(
+                0.0, existing_kr * delta_t_net_mean * (duration_minutes / 60.0)
             )
             if (
                 pred_robust >= _ANOMALOUS_MIN_PREDICTED_DROP_C
@@ -727,7 +877,7 @@ class ThermalModel:
                 anomalous_flat = True
 
         single_sensor_warming = (
-            (net_rise > _WARMING_NET_DRIFT_C and delta_t_mean >= 4.0)
+            (net_rise > _WARMING_NET_DRIFT_C and delta_t_net_mean >= _MIN_NET_DELTA_T_C)
             or session.peak_warming_slope > _WARMING_SLOPE_C_PER_HOUR
         )
 
@@ -741,6 +891,11 @@ class ThermalModel:
             self._last_session_status = "external_heat_suspected"
             self.discard_pending_samples()
             return False
+        if solar_rejected:
+            self._external_heat_rejections += 1
+            self._last_session_status = "solar_gain_suspected"
+            self.discard_pending_samples()
+            return False
 
         self._last_session_status = "clean"
         self._learning_sessions += 1
@@ -748,25 +903,27 @@ class ThermalModel:
         self._last_session_actual_drop = actual_drop
         self._last_session_predicted_drop = predicted_drop
 
-        if duration_minutes >= _MIN_CLEAN_SESSION_MINUTES and delta_t_mean >= 2.0:
+        if duration_minutes >= _MIN_CLEAN_SESSION_MINUTES and delta_t_net_mean >= _MIN_NET_DELTA_T_C:
             dur_h = duration_minutes / 60.0
-            k_sess = max(_K_MIN, min(_K_MAX, actual_drop / (delta_t_mean * dur_h)))
-            local_dt = (
-                session.start_time.astimezone()
-                if session.start_time.tzinfo is not None
-                else session.start_time
-            )
-            hour = local_dt.hour
-            is_night = hour >= 20 or hour < 7
-            weight = 0.0 if session.solar_high_seen else (1.0 if is_night else 0.5)
-            if weight > 0.0:
-                self._clean_sessions.append(
-                    CleanThermalSession(
-                        k_session=k_sess,
-                        duration_minutes=duration_minutes,
-                        weight=weight,
-                    )
+            k_sess = max(_K_MIN, min(_K_MAX, actual_drop / (delta_t_net_mean * dur_h)))
+            if solar_mean is not None:
+                weight = 0.4 if solar_mean >= _SOLAR_DOWNWEIGHT_WM2 else 1.0
+            else:
+                local_dt = (
+                    session.start_time.astimezone()
+                    if session.start_time.tzinfo is not None
+                    else session.start_time
                 )
+                hour = local_dt.hour
+                is_night = hour >= 20 or hour < 7
+                weight = 1.0 if is_night else 0.5
+            self._clean_sessions.append(
+                CleanThermalSession(
+                    k_session=k_sess,
+                    duration_minutes=duration_minutes,
+                    weight=weight,
+                )
+            )
 
         # Flat readings alone do not prove the model accurate, but a flat session
         # where the model predicted a clear drop is real evidence against it.

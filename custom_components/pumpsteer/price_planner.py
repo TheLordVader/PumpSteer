@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from .electricity_price import PRICE_CHEAP, PRICE_EXPENSIVE, PRICE_NORMAL
@@ -31,16 +31,97 @@ HEPS_BASE_CURRENCY_FLOOR: float = 0.30
 HEPS_SPIKE_OVERRIDE_RATIO: float = 0.25
 HEPS_BRAKE_SPAN: float = 0.45
 HEPS_PREHEAT_SPAN: float = 0.35
+HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2: float = 0.8
+
+
+def _solar_angles(
+    dt_utc: datetime, latitude: float, longitude: float
+) -> tuple[float, float]:
+    """Return (sin_elevation, cos_azimuth_south) in UTC using NOAA equations."""
+    utc = dt_utc.astimezone(timezone.utc) if dt_utc.tzinfo is not None else dt_utc
+    doy = utc.timetuple().tm_yday
+    hour_utc = utc.hour + utc.minute / 60.0 + utc.second / 3600.0
+    gamma = (2.0 * math.pi / 365.0) * (doy - 1.0 + (hour_utc - 12.0) / 24.0)
+    eot = 229.18 * (
+        0.000075
+        + 0.001868 * math.cos(gamma)
+        - 0.032077 * math.sin(gamma)
+        - 0.014615 * math.cos(2.0 * gamma)
+        - 0.040849 * math.sin(2.0 * gamma)
+    )
+    decl = (
+        0.006918
+        - 0.399912 * math.cos(gamma)
+        + 0.070257 * math.sin(gamma)
+        - 0.006758 * math.cos(2.0 * gamma)
+        + 0.000907 * math.sin(2.0 * gamma)
+        - 0.002697 * math.cos(3.0 * gamma)
+        + 0.00148 * math.sin(3.0 * gamma)
+    )
+    tst = (hour_utc * 60.0 + eot + 4.0 * longitude) % 1440.0
+    ha = math.radians(tst / 4.0 - 180.0)
+    lat_r = math.radians(latitude)
+    sin_el = max(
+        -1.0,
+        min(
+            1.0,
+            math.sin(lat_r) * math.sin(decl)
+            + math.cos(lat_r) * math.cos(decl) * math.cos(ha),
+        ),
+    )
+    return sin_el, max(0.0, math.cos(ha))
+
+
+def estimate_solar_wm2(
+    dt_utc: datetime,
+    latitude: float,
+    longitude: float,
+    cloud_coverage: Optional[float] = None,
+) -> float:
+    """Estimate horizontal global solar irradiance (W/m2) from NOAA elevation + Kasten-Czeplak."""
+    sin_el, _ = _solar_angles(dt_utc, latitude, longitude)
+    if sin_el <= math.sin(math.radians(2.0)):
+        return 0.0
+    clear_ghi = 950.0 * (sin_el**1.15)
+    if cloud_coverage is not None and math.isfinite(cloud_coverage):
+        cloud_frac = max(0.0, min(1.0, float(cloud_coverage) / 100.0))
+    else:
+        cloud_frac = 0.60
+    transmittance = max(0.15, 1.0 - 0.75 * (cloud_frac**3.4))
+    return round(clear_ghi * transmittance, 1)
+
+
+def effective_window_solar_wm2(
+    ghi_wm2: Optional[float],
+    dt_utc: datetime,
+    latitude: float,
+    longitude: float,
+) -> float:
+    """Convert horizontal GHI to effective south-window solar irradiance (W/m2)."""
+    if ghi_wm2 is None or not math.isfinite(ghi_wm2) or ghi_wm2 <= 0.0:
+        return 0.0
+    sin_el, south_cos = _solar_angles(dt_utc, latitude, longitude)
+    if sin_el <= math.sin(math.radians(2.0)):
+        return 0.0
+    clear_ghi = max(10.0, 950.0 * (sin_el**1.15))
+    kt = max(0.0, min(1.0, float(ghi_wm2) / clear_ghi))
+    direct_frac = min(0.85, max(0.0, (kt - 0.15) / 0.70))
+    cos_el = math.sqrt(max(0.0, 1.0 - sin_el * sin_el))
+    beam_proj = (cos_el / max(0.18, sin_el)) * south_cos
+    direct_win = float(ghi_wm2) * direct_frac * beam_proj
+    diffuse_win = float(ghi_wm2) * (1.0 - direct_frac) * 0.6
+    return round(min(900.0, max(float(ghi_wm2) * 0.6, direct_win + diffuse_win)), 1)
 
 
 @dataclass(frozen=True)
 class PriceInterval:
-    """One qualified UTC price interval with optional forecast outdoor temp."""
+    """One qualified UTC price interval with optional forecast outdoor temp & solar."""
 
     start: datetime
     end: datetime
     price: float
     outdoor_temp: Optional[float] = None
+    solar_wm2: Optional[float] = None
 
     @property
     def duration_minutes(self) -> float:
@@ -116,6 +197,7 @@ def clip_intervals_from_now(
                     end=end,
                     price=iv.price,
                     outdoor_temp=iv.outdoor_temp,
+                    solar_wm2=iv.solar_wm2,
                 )
             )
     return clipped
@@ -146,6 +228,7 @@ def _find_recovery_window(
                     end=end,
                     price=iv.price,
                     outdoor_temp=iv.outdoor_temp,
+                    solar_wm2=iv.solar_wm2,
                 )
             )
     if not candidates:
@@ -201,12 +284,30 @@ def _find_recovery_window(
     return best
 
 
+def _effective_outdoor(
+    outdoor_temp: Optional[float],
+    solar_wm2: Optional[float],
+    fallback_outdoor: Optional[float],
+    solar_gain_c_per_100wm2: float,
+) -> Optional[float]:
+    base_out = outdoor_temp if outdoor_temp is not None else fallback_outdoor
+    if base_out is None:
+        return None
+    if solar_wm2 is None or not math.isfinite(solar_wm2) or solar_wm2 <= 0.0:
+        return base_out
+    gain = min(8.0, max(0.0, min(2.5, solar_gain_c_per_100wm2)) * (solar_wm2 / 100.0))
+    return base_out + gain
+
+
 def _compute_reference_price(
     intervals: list[PriceInterval],
     target_temp: float,
     use_weather: bool,
+    *,
+    fallback_outdoor: Optional[float] = None,
+    solar_gain_c_per_100wm2: float = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2,
 ) -> float:
-    """Duration- and weather-demand-weighted future reference price."""
+    """Duration- and solar-adjusted net weather-demand-weighted future reference price."""
     if not intervals:
         return 0.0
     total_w = 0.0
@@ -215,9 +316,15 @@ def _compute_reference_price(
         dur = iv.duration_minutes
         if dur <= 0.0:
             continue
+        eff_out = _effective_outdoor(
+            iv.outdoor_temp if use_weather else None,
+            iv.solar_wm2,
+            fallback_outdoor if iv.solar_wm2 is not None else None,
+            solar_gain_c_per_100wm2,
+        )
         demand_w = (
-            max(1.0, target_temp - iv.outdoor_temp)
-            if (use_weather and iv.outdoor_temp is not None)
+            max(0.5, target_temp - eff_out)
+            if eff_out is not None
             else 1.0
         )
         w = dur * demand_w
@@ -257,6 +364,7 @@ def _evaluate_preheat(
     outdoor_now: float,
     use_weather: bool,
     preheat_used: Optional[tuple[datetime, datetime, float]] = None,
+    solar_gain_c_per_100wm2: float = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2,
 ) -> Optional[tuple[float, float, float, datetime, datetime, float]]:
     """Return (desired_strength_magnitude, block_mean, block_min, start, end, shift_eff) or None.
 
@@ -274,6 +382,7 @@ def _evaluate_preheat(
     )
     look_end = now + timedelta(minutes=look_minutes)
     exp_threshold = shifted_cost(c_ref_future, HEPS_ETA_COP)
+    solar_gain_factor = max(0.0, min(2.5, solar_gain_c_per_100wm2))
 
     # Scan for the FIRST contiguous expensive block >= HEPS_MIN_BLOCK_MINUTES
     block: list[PriceInterval] = []
@@ -285,7 +394,18 @@ def _evaluate_preheat(
         if iv.start >= look_end:
             break
         contiguous = prev_end is None or (iv.start - prev_end).total_seconds() <= 1.0
-        if iv.price > 0.0 and iv.price > exp_threshold and contiguous:
+        has_solar_surplus = False
+        if iv.solar_wm2 is not None and iv.solar_wm2 > 0.0:
+            iv_eff_out = _effective_outdoor(
+                iv.outdoor_temp if use_weather else None,
+                iv.solar_wm2,
+                outdoor_now,
+                solar_gain_factor,
+            )
+            if iv_eff_out is not None and iv_eff_out >= target_temp:
+                has_solar_surplus = True
+        is_exp = iv.price > 0.0 and iv.price > exp_threshold and not has_solar_surplus
+        if is_exp and contiguous:
             cur_run.append(iv)
             cur_min += iv.duration_minutes
         else:
@@ -294,7 +414,7 @@ def _evaluate_preheat(
                 break
             cur_run = []
             cur_min = 0.0
-            if iv.price > 0.0 and iv.price > exp_threshold:
+            if is_exp:
                 cur_run = [iv]
                 cur_min = iv.duration_minutes
         prev_end = iv.end
@@ -315,6 +435,30 @@ def _evaluate_preheat(
     arb = block_mean - shifted_cost(c0, eff)
     if arb <= 0.0:
         return None
+
+    # Suppress or scale down preheating when forecast solar gain covers heating
+    # demand during the upcoming expensive block.
+    block_sol_vals = [iv.solar_wm2 for iv in block if iv.solar_wm2 is not None and iv.solar_wm2 > 0.0]
+    block_need_ratio = 1.0
+    if block_sol_vals:
+        eff_outs = [
+            _effective_outdoor(
+                iv.outdoor_temp if use_weather else None,
+                iv.solar_wm2,
+                outdoor_now,
+                solar_gain_factor,
+            )
+            for iv in block
+        ]
+        valid_eo = [v for v in eff_outs if v is not None]
+        if valid_eo:
+            mean_block_eff_out = sum(valid_eo) / len(valid_eo)
+            base_need = max(1.0, target_temp - outdoor_now)
+            net_block_need = max(0.0, target_temp - mean_block_eff_out)
+            block_need_ratio = max(0.0, min(1.0, net_block_need / base_need))
+            if block_need_ratio <= 0.05:
+                return None
+    arb *= block_need_ratio
 
     # Time budget: between HEPS_MIN_BLOCK_MINUTES and HEPS_PREHEAT_MAX_MINUTES,
     # minus any minutes already spent preheating for this same expensive block.
@@ -359,7 +503,11 @@ def _evaluate_preheat(
         min(1.0, max(0.25, (target_temp - outdoor_now) / 15.0)) if use_weather else 0.7
     )
     strength = min(
-        1.0, (arb_ratio / HEPS_PREHEAT_SPAN) * agg_gain * (0.5 + 0.5 * demand_factor)
+        1.0,
+        (arb_ratio / HEPS_PREHEAT_SPAN)
+        * agg_gain
+        * (0.5 + 0.5 * demand_factor)
+        * block_need_ratio,
     )
     return strength, block_mean, block_minutes, block_start, block_end, eff
 
@@ -380,6 +528,7 @@ def plan_heps_step(
     preheat_used: Optional[tuple[datetime, datetime, float]] = None,
     currently_braking: bool = False,
     tau_hours_override: Optional[float] = None,
+    solar_gain_c_per_100wm2: float = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2,
 ) -> HEPSDecision:
     """Compute one HEPS-v4 economic intent from qualified future intervals."""
     clipped = clip_intervals_from_now(intervals, now)
@@ -387,7 +536,13 @@ def plan_heps_step(
         return HEPSDecision("normal", 0.0, "no_prices", 0.0, None, 0.0)
 
     agg = max(0, min(5, int(aggressiveness)))
-    c_ref_future = _compute_reference_price(clipped, target_temp, weather_available)
+    c_ref_future = _compute_reference_price(
+        clipped,
+        target_temp,
+        weather_available,
+        fallback_outdoor=outdoor_now,
+        solar_gain_c_per_100wm2=solar_gain_c_per_100wm2,
+    )
     if agg <= 0 or outdoor_now >= summer_threshold:
         return HEPSDecision("normal", 0.0, "disabled", c_ref_future, None, 0.0)
 
@@ -398,7 +553,7 @@ def plan_heps_step(
         and tau_hours_override > 0.0
     ):
         tau_preheat = max(15.0, min(100.0, float(tau_hours_override)))
-        tau_brake = max(tau_prior, tau_preheat)
+        tau_brake = max(35.0, tau_preheat)
     else:
         tau_preheat = tau_prior
         tau_brake = tau_prior
@@ -460,6 +615,7 @@ def plan_heps_step(
             outdoor_now=outdoor_now,
             use_weather=weather_available,
             preheat_used=preheat_used,
+            solar_gain_c_per_100wm2=solar_gain_c_per_100wm2,
         )
         if pre is not None:
             strength, block_mean, block_min, block_start, block_end, shift_eff = pre
@@ -506,6 +662,8 @@ def build_heps_price_plan(
     preheat_used: Optional[tuple[datetime, datetime, float]] = None,
     hours: int = 24,
     tau_hours_override: Optional[float] = None,
+    currently_braking: bool = False,
+    solar_gain_c_per_100wm2: float = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2,
 ) -> list[dict[str, Any]]:
     """Build the 24h planned price/heat schedule directly from ``plan_heps_step``."""
     future_all = [iv for iv in intervals if iv.end > now]
@@ -515,7 +673,7 @@ def build_heps_price_plan(
 
     plan: list[dict[str, Any]] = []
     tracked = preheat_used
-    prev_braking = False
+    prev_braking = currently_braking
     for idx, iv in enumerate(clipped):
         step_now = iv.start
         if tracked is not None and step_now >= tracked[1]:
@@ -536,6 +694,7 @@ def build_heps_price_plan(
             preheat_used=tracked,
             currently_braking=prev_braking,
             tau_hours_override=tau_hours_override,
+            solar_gain_c_per_100wm2=solar_gain_c_per_100wm2,
         )
         prev_braking = decision.action == "braking"
         if (
