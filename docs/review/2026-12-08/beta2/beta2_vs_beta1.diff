@@ -1,0 +1,610 @@
+diff --git a/custom_components/pumpsteer/manifest.json b/custom_components/pumpsteer/manifest.json
+index 5095046..712cd3d 100644
+--- a/custom_components/pumpsteer/manifest.json
++++ b/custom_components/pumpsteer/manifest.json
+@@ -20,5 +20,5 @@
+   "iot_class": "local_polling",
+   "issue_tracker": "https://github.com/JohanAlvedal/pumpsteer/issues",
+   "requirements": [],
+-  "version": "3.1.0-beta.1"
++  "version": "3.1.0-beta.2"
+ }
+diff --git a/custom_components/pumpsteer/price_planner.py b/custom_components/pumpsteer/price_planner.py
+index c64f37a..6da8cee 100644
+--- a/custom_components/pumpsteer/price_planner.py
++++ b/custom_components/pumpsteer/price_planner.py
+@@ -72,6 +72,7 @@ class HEPSDecision:
+     preheat_block_minutes: float = 0.0
+     preheat_block_start: Optional[datetime] = None
+     preheat_block_end: Optional[datetime] = None
++    preheat_shift_efficiency: Optional[float] = None
+ 
+ 
+ def blocks_overlap(
+@@ -256,8 +257,8 @@ def _evaluate_preheat(
+     outdoor_now: float,
+     use_weather: bool,
+     preheat_used: Optional[tuple[datetime, datetime, float]] = None,
+-) -> Optional[tuple[float, float, float, datetime, datetime]]:
+-    """Return (desired_strength_magnitude, block_mean, block_min, start, end) or None.
++) -> Optional[tuple[float, float, float, datetime, datetime, float]]:
++    """Return (desired_strength_magnitude, block_mean, block_min, start, end, shift_eff) or None.
+ 
+     When an overlapping block has already consumed its accumulated preheat budget,
+     returns ``(0.0, block_mean, block_min, block_start, block_end)`` so the caller
+@@ -328,7 +329,7 @@ def _evaluate_preheat(
+     )
+     remaining_budget = budget_minutes - spent_minutes
+     if remaining_budget <= 1e-6:
+-        return 0.0, block_mean, block_minutes, block_start, block_end
++        return 0.0, block_mean, block_minutes, block_start, block_end, eff
+ 
+     pre_intervals = [iv for iv in intervals if iv.end <= block_start]
+     if not pre_intervals:
+@@ -360,7 +361,7 @@ def _evaluate_preheat(
+     strength = min(
+         1.0, (arb_ratio / HEPS_PREHEAT_SPAN) * agg_gain * (0.5 + 0.5 * demand_factor)
+     )
+-    return strength, block_mean, block_minutes, block_start, block_end
++    return strength, block_mean, block_minutes, block_start, block_end, eff
+ 
+ 
+ def plan_heps_step(
+@@ -377,6 +378,7 @@ def plan_heps_step(
+     weather_available: bool = True,
+     preheat_on_missing_forecast: bool = False,
+     preheat_used: Optional[tuple[datetime, datetime, float]] = None,
++    currently_braking: bool = False,
+ ) -> HEPSDecision:
+     """Compute one HEPS-v4 economic intent from qualified future intervals."""
+     clipped = clip_intervals_from_now(intervals, now)
+@@ -405,10 +407,15 @@ def plan_heps_step(
+         rec_cost = shifted_cost(recovery.effective_price, HEPS_ETA_COP)
+         brake_save = c0 - rec_cost
+         if brake_save > 0.0:
+-            prof_min = _profitable_brake_minutes(clipped, rec_cost)
++            horizon_end = now + timedelta(minutes=HEPS_REFERENCE_HORIZON_MINUTES)
++            unclipped_from_now = [
++                iv for iv in intervals if iv.end > now and iv.start < horizon_end
++            ]
++            prof_min = _profitable_brake_minutes(unclipped_from_now, rec_cost)
+             gain_ratio = brake_save / scale
+             if (
+-                prof_min >= HEPS_MIN_BLOCK_MINUTES
++                currently_braking
++                or prof_min >= HEPS_MIN_BLOCK_MINUTES
+                 or gain_ratio >= HEPS_SPIKE_OVERRIDE_RATIO
+             ):
+                 strength = min(1.0, (gain_ratio / HEPS_BRAKE_SPAN) * agg_gain)
+@@ -444,7 +451,7 @@ def plan_heps_step(
+             preheat_used=preheat_used,
+         )
+         if pre is not None:
+-            strength, block_mean, block_min, block_start, block_end = pre
++            strength, block_mean, block_min, block_start, block_end, shift_eff = pre
+             if strength <= 0.0:
+                 reason_if_normal = "preheat_budget_reached"
+             else:
+@@ -459,6 +466,7 @@ def plan_heps_step(
+                     preheat_block_minutes=block_min,
+                     preheat_block_start=block_start,
+                     preheat_block_end=block_end,
++                    preheat_shift_efficiency=shift_eff,
+                 )
+ 
+     return HEPSDecision(
+@@ -486,6 +494,7 @@ def build_heps_price_plan(
+     preheat_on_missing_forecast: bool = False,
+     preheat_used: Optional[tuple[datetime, datetime, float]] = None,
+     hours: int = 24,
++    currently_braking: bool = False,
+ ) -> list[dict[str, Any]]:
+     """Build the 24h planned price/heat schedule directly from ``plan_heps_step``."""
+     future_all = [iv for iv in intervals if iv.end > now]
+@@ -495,6 +504,7 @@ def build_heps_price_plan(
+ 
+     plan: list[dict[str, Any]] = []
+     tracked = preheat_used
++    prev_braking = currently_braking
+     for idx, iv in enumerate(clipped):
+         step_now = iv.start
+         if tracked is not None and step_now >= tracked[1]:
+@@ -513,7 +523,9 @@ def build_heps_price_plan(
+             weather_available=weather_available,
+             preheat_on_missing_forecast=preheat_on_missing_forecast,
+             preheat_used=tracked,
++            currently_braking=prev_braking,
+         )
++        prev_braking = decision.action == "braking"
+         if (
+             decision.action == "preheating"
+             and decision.preheat_block_start is not None
+diff --git a/custom_components/pumpsteer/savings.py b/custom_components/pumpsteer/savings.py
+index 5b02680..ca8e8e6 100644
+--- a/custom_components/pumpsteer/savings.py
++++ b/custom_components/pumpsteer/savings.py
+@@ -54,6 +54,7 @@ class SavingsSample:
+     action_confirmed: bool = True
+     accounting_basis: str = "confirmed_output_estimate"
+     shift_efficiency: float = 1.0
++    method: str = "shifted_kwh_x_price_minus_daily_mean"
+ 
+ 
+ @dataclass
+@@ -67,11 +68,13 @@ class SavingsEstimator:
+     last_action_confirmed: bool | None = None
+     last_accounting_basis: str = "none"
+     unconfirmed_seconds: float = 0.0
++    last_method: str | None = None
+ 
+     def update(self, sample: SavingsSample) -> float:
+         """Integrate one sample and return the value added by it."""
+         self.last_action_confirmed = sample.action_confirmed
+         self.last_accounting_basis = sample.accounting_basis
++        self.last_method = sample.method
+         previous = self.last_t
+         self.last_t = sample.now
+         if previous is None:
+diff --git a/custom_components/pumpsteer/savings_sensor.py b/custom_components/pumpsteer/savings_sensor.py
+index fd23b60..4a6b08b 100644
+--- a/custom_components/pumpsteer/savings_sensor.py
++++ b/custom_components/pumpsteer/savings_sensor.py
+@@ -33,6 +33,10 @@ class PumpSteerSavingsSensor(SensorEntity, RestoreEntity):
+         self._entry_id = entry_id
+         self._estimator = SavingsEstimator()
+         self._last_kwh_per_c_hour: float | None = None
++        self._method: str = "shifted_kwh_x_price_minus_daily_mean"
++        self._previous_method: str | None = None
++        self._method_changed_at: str | None = None
++        self._total_at_method_change: float | None = None
+         self._attr_unique_id = f"{entry_id}_estimated_savings"
+         self._attr_device_info = device_info
+         # Signed running total: TOTAL (not TOTAL_INCREASING) so a negative
+@@ -55,7 +59,15 @@ class PumpSteerSavingsSensor(SensorEntity, RestoreEntity):
+             "reduced_kwh": round(self._estimator.reduced_kwh, 3),
+             "added_kwh": round(self._estimator.added_kwh, 3),
+             "kwh_per_c_hour": self._last_kwh_per_c_hour,
+-            "method": "shifted_kwh_x_price_minus_daily_mean",
++            "method": self._method,
++            "previous_method": self._previous_method,
++            "method_changed_at": self._method_changed_at,
++            "total_at_method_change": self._total_at_method_change,
++            "total_since_method_change": (
++                round(self._estimator.total - self._total_at_method_change, 3)
++                if self._total_at_method_change is not None
++                else None
++            ),
+             "estimate_only": True,
+             "verified_economic_benefit": False,
+             "action_confirmed": self._estimator.last_action_confirmed,
+@@ -77,6 +89,18 @@ class PumpSteerSavingsSensor(SensorEntity, RestoreEntity):
+             self._estimator.added_kwh = (
+                 safe_float(last.attributes.get("added_kwh")) or 0.0
+             )
++            restored_method = last.attributes.get("method")
++            if isinstance(restored_method, str) and restored_method:
++                self._method = restored_method
++            prev_method = last.attributes.get("previous_method")
++            if isinstance(prev_method, str) and prev_method:
++                self._previous_method = prev_method
++            changed_at = last.attributes.get("method_changed_at")
++            if isinstance(changed_at, str) and changed_at:
++                self._method_changed_at = changed_at
++            total_at_change = safe_float(last.attributes.get("total_at_method_change"))
++            if total_at_change is not None:
++                self._total_at_method_change = total_at_change
+         self.async_on_remove(
+             async_dispatcher_connect(
+                 self.hass, savings_signal(self._entry_id), self._handle_sample
+@@ -87,6 +111,19 @@ class PumpSteerSavingsSensor(SensorEntity, RestoreEntity):
+     def _handle_sample(self, sample: SavingsSample) -> None:
+         try:
+             self._last_kwh_per_c_hour = sample.kwh_per_c_hour
++            if sample.method != self._method:
++                has_prior_history = (
++                    self._estimator.last_t is not None
++                    or self._estimator.total != 0.0
++                    or self._estimator.reduced_kwh > 0.0
++                    or self._estimator.added_kwh > 0.0
++                    or self._method_changed_at is not None
++                )
++                if has_prior_history:
++                    self._previous_method = self._method
++                    self._method_changed_at = sample.now.isoformat()
++                    self._total_at_method_change = round(self._estimator.total, 3)
++                self._method = sample.method
+             self._estimator.update(sample)
+         except Exception as err:  # never let diagnostics disturb anything
+             _LOGGER.debug("Savings sample ignored: %s", err)
+diff --git a/custom_components/pumpsteer/sensor.py b/custom_components/pumpsteer/sensor.py
+index 8b6f66f..84e6bd1 100644
+--- a/custom_components/pumpsteer/sensor.py
++++ b/custom_components/pumpsteer/sensor.py
+@@ -225,6 +225,10 @@ class PumpSteerSensor(RestoreEntity):
+         self._heps_preheat_used_minutes: float = 0.0
+         self._heps_preheat_budget_last_t: Optional[datetime] = None
+         self._heps_had_preheat: bool = False
++        self._heps_savings_reference_price: Optional[float] = None
++        self._heps_savings_shift_efficiency: float = HEPS_ETA_COP
++        self._heps_last_preheat_block_price: Optional[float] = None
++        self._heps_last_preheat_shift_efficiency: float = HEPS_ETA_COP
+         self._control_strategy: str = self._control_strategy_mode(self._cfg())
+ 
+         # Track whether the previous control cycle had active braking.
+@@ -807,6 +811,10 @@ class PumpSteerSensor(RestoreEntity):
+         self._heps_applied = 0.0
+         self._heps_last_t = None
+         self._heps_preheat_budget_last_t = None
++        self._heps_savings_reference_price = None
++        self._heps_savings_shift_efficiency = HEPS_ETA_COP
++        self._heps_last_preheat_block_price = None
++        self._heps_last_preheat_shift_efficiency = HEPS_ETA_COP
+         if clear_budget:
+             self._heps_preheat_block_start = None
+             self._heps_preheat_block_end = None
+@@ -2798,6 +2806,7 @@ class PumpSteerSensor(RestoreEntity):
+             weather_available=weather_available,
+             preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
+             preheat_used=preheat_used,
++            currently_braking=(self._heps_applied > 0.0),
+         )
+         self._price_reference = decision.reference_price
+         self._price_plan = build_heps_price_plan(
+@@ -2813,6 +2822,7 @@ class PumpSteerSensor(RestoreEntity):
+             weather_available=weather_available,
+             preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
+             preheat_used=preheat_used,
++            currently_braking=(self._heps_applied > 0.0),
+         )
+ 
+         band = max(0.1, target - comfort_floor)
+@@ -2989,6 +2999,35 @@ class PumpSteerSensor(RestoreEntity):
+             self._was_braking_last_cycle = False
+ 
+         rec = decision.recovery_window
++        if self._heps_applied >= 0.0:
++            self._heps_last_preheat_block_price = None
++            self._heps_last_preheat_shift_efficiency = HEPS_ETA_COP
++        if mode == MODE_BRAKING and rec is not None:
++            self._heps_savings_reference_price = rec.effective_price
++            self._heps_savings_shift_efficiency = HEPS_ETA_COP
++        elif mode == MODE_PREHEAT:
++            if decision.preheat_block_price is not None:
++                shift_eff = (
++                    decision.preheat_shift_efficiency
++                    if decision.preheat_shift_efficiency is not None
++                    else HEPS_ETA_COP
++                )
++                self._heps_last_preheat_block_price = decision.preheat_block_price
++                self._heps_last_preheat_shift_efficiency = shift_eff
++                self._heps_savings_reference_price = decision.preheat_block_price
++                self._heps_savings_shift_efficiency = shift_eff
++            elif self._heps_last_preheat_block_price is not None:
++                self._heps_savings_reference_price = self._heps_last_preheat_block_price
++                self._heps_savings_shift_efficiency = (
++                    self._heps_last_preheat_shift_efficiency
++                )
++            else:
++                self._heps_savings_reference_price = self._price_reference
++                self._heps_savings_shift_efficiency = HEPS_ETA_COP
++        else:
++            self._heps_savings_reference_price = self._price_reference
++            self._heps_savings_shift_efficiency = HEPS_ETA_COP
++
+         extra: Dict[str, Any] = {
+             **self._base_attrs(
+                 indoor,
+@@ -3036,7 +3075,18 @@ class PumpSteerSensor(RestoreEntity):
+         try:
+             scale = price_scale_to_currency(self._current_price_unit)
+             price = self._current_price
+-            reference = self._price_reference
++            is_heps = self._control_strategy == STRATEGY_HEPS
++            reference = (
++                self._heps_savings_reference_price
++                if is_heps and self._heps_savings_reference_price is not None
++                else self._price_reference
++            )
++            shift_eff = self._heps_savings_shift_efficiency if is_heps else 1.0
++            method = (
++                "heps_shifted_kwh_x_counterfactual"
++                if is_heps
++                else "shifted_kwh_x_price_minus_daily_mean"
++            )
+             k = safe_float(self._entry_options().get(SAVINGS_KWH_OPTION))
+             async_dispatcher_send(
+                 self.hass,
+@@ -3051,9 +3101,8 @@ class PumpSteerSensor(RestoreEntity):
+                     kwh_per_c_hour=k if k is not None else DEFAULT_KWH_PER_C_HOUR,
+                     action_confirmed=action_confirmed,
+                     accounting_basis=accounting_basis,
+-                    shift_efficiency=(
+-                        HEPS_ETA_COP if self._control_strategy == STRATEGY_HEPS else 1.0
+-                    ),
++                    shift_efficiency=shift_eff,
++                    method=method,
+                 ),
+             )
+         except Exception as err:
+diff --git a/custom_components/pumpsteer/settings.py b/custom_components/pumpsteer/settings.py
+index c291298..21d951e 100644
+--- a/custom_components/pumpsteer/settings.py
++++ b/custom_components/pumpsteer/settings.py
+@@ -3,7 +3,7 @@ from typing import Final, List
+ 
+ _LOGGER = logging.getLogger(__name__)
+ 
+-PUMPSTEER_VERSION: Final[str] = "3.1.0-beta.1"
++PUMPSTEER_VERSION: Final[str] = "3.1.0-beta.2"
+ # Retain the Base startup grace before accepting already-live temperatures.
+ STARTUP_REPORT_GRACE_MINUTES: Final[int] = 5
+ 
+diff --git a/docs/CHANGELOG.md b/docs/CHANGELOG.md
+index 0d46351..66bc538 100644
+--- a/docs/CHANGELOG.md
++++ b/docs/CHANGELOG.md
+@@ -15,6 +15,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
+ 
+ ---
+ 
++## [3.1.0-beta.2] — HEPS short_spike fix and counterfactual savings accounting
++
++- Fix `short_spike` duration evaluation in `price_planner.py` to compute `_profitable_brake_minutes()` on unclipped active intervals and preserve exit hysteresis when `currently_braking=True` (mirrored in `build_heps_price_plan()` and `sensor.py`).
++- Fix HEPS savings accounting in `sensor.py`, `savings.py`, and `savings_sensor.py` to compare shifted energy against HEPS's actual counterfactual (`recovery.effective_price` when braking, `preheat_block_price` with `preheat_shift_efficiency` when preheating including ramp-out).
++- Preserve restored savings totals on upgrade and expose transparent method-transition attributes (`method`, `previous_method`, `method_changed_at`, `total_at_method_change`, `total_since_method_change`) with `estimate_only: true` and `verified_economic_benefit: false`.
++
++---
++
+ ## [3.1.0-beta.1] — HEPS-v4 economic horizon control
+ 
+ - Add `price_planner.py` implementing HEPS-v4: future-only weather-weighted reference cost, conservative 2-hour reachable contiguous recovery window strictly within 8 hours, sign-safe `shifted_cost`, proportional economic braking, price-aware recovery hold, and time-budgeted economic preheating gated by the existing `Preheat boost` switch.
+diff --git a/tests/test_heps_integration.py b/tests/test_heps_integration.py
+index c107d27..e104a07 100644
+--- a/tests/test_heps_integration.py
++++ b/tests/test_heps_integration.py
+@@ -385,3 +385,50 @@ def test_heps_resets_state_on_error_and_strategy_switch_preserving_base_restore(
+     sensor_b._brake_ramp = 0.5
+     sensor_b._handle_strategy_transition("base", clock_b[0])
+     assert sensor_b._brake_ramp == 0.5
++
++
++def test_heps_savings_counterfactual_integration(request, monkeypatch):
++    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
++    # recovery_hold scenario: current price 1.50 < c_ref_future (~2.1) but > recovery (0.40)
++    prices = [1.50] * 4 + [0.40] * 8 + [2.80] * 24 + [2.20] * 12
++    _set_intervals(sensor, prices, clock[0])
++    states["sensor.indoor"].state = "21.3"
++
++    for step in range(4):
++        clock[0] += timedelta(minutes=5)
++        for name in ("sensor.indoor", "sensor.outdoor"):
++            states[name].last_reported = clock[0]
++            states[name].last_changed = clock[0]
++        asyncio.run(sensor.async_update())
++
++    assert sensor._attributes["mode"] == "braking"
++    assert sensor._attributes["heps_reason"] == "recovery_hold"
++    # Counterfactual reference stored by HEPS must be recovery effective_price (< 1.0), NOT c_ref_future (> 1.8)
++    assert sensor._heps_savings_reference_price is not None
++    assert sensor._heps_savings_reference_price < 1.0
++    assert sensor._price_reference > 1.8
++
++    # Preheat ramp-out retention: during active preheat before an expensive 4.0 block,
++    # then switching to flat 1.5 prices while ramping out (< 0.0), savings must retain 4.0 counterfactual.
++    sensor2, states2, clock2 = _setup_heps(request, monkeypatch, preheat_on=True)
++    preheat_prices = [0.40] * 8 + [4.00] * 8 + [1.20] * 16
++    _set_intervals(sensor2, preheat_prices, clock2[0])
++    states2["sensor.indoor"].state = "21.0"
++    for _ in range(4):
++        clock2[0] += timedelta(minutes=5)
++        for name in ("sensor.indoor", "sensor.outdoor"):
++            states2[name].last_reported = clock2[0]
++            states2[name].last_changed = clock2[0]
++        asyncio.run(sensor2.async_update())
++    assert sensor2._attributes["mode"] == "preheating"
++    assert abs(sensor2._heps_savings_reference_price - 4.0) < 0.05
++
++    # Now switch future prices to flat 1.2 -> desired=0, but applied is still < 0 ramping out
++    _set_intervals(sensor2, [1.20] * 32, clock2[0])
++    clock2[0] += timedelta(minutes=1)
++    for name in ("sensor.indoor", "sensor.outdoor"):
++        states2[name].last_reported = clock2[0]
++        states2[name].last_changed = clock2[0]
++    asyncio.run(sensor2.async_update())
++    assert sensor2._attributes["mode"] == "preheating"
++    assert abs(sensor2._heps_savings_reference_price - 4.0) < 0.05
+diff --git a/tests/test_heps_planner.py b/tests/test_heps_planner.py
+index 4af36d4..33ec029 100644
+--- a/tests/test_heps_planner.py
++++ b/tests/test_heps_planner.py
+@@ -357,3 +357,84 @@ def test_slew_rate_step_cadence_cap_and_zero_crossing():
+     # 90s to reach 0.0, then 210s * (1/1800) = -0.116666...
+     crossed, _ = slew_rate_step(0.1, -1.0, T0, T0 + timedelta(seconds=300), 30.0, 15.0)
+     assert abs(crossed - (-210.0 / 1800.0)) < 1e-9
++
++
++def test_short_spike_t_plus_9s_and_active_brake_hysteresis():
++    # Reproduce overnight dip/spike edge case at T0 + 9s:
++    # Two 15-min slots [00:30-00:45]=0.97, [00:45-01:00]=0.886 before a 15-min dip 0.511,
++    # followed by [01:15-03:15] ~0.85, and recovery [03:30-05:30]=0.45.
++    prices = [
++        0.970, 0.886, 0.511, 0.912, 0.834, 0.840, 0.651, 0.806,
++        0.825, 0.591, 0.988, 0.958, 0.745, 0.467, 0.401, 0.401,
++        0.497, 0.494, 0.374, 0.447,
++    ] + [2.2] * 24
++    ivs = _intervals(prices)
++
++    # At T0 + 9 seconds (00:30:09), unclipped profitable block is 30 min -> must brake, NOT short_spike
++    d_9s = plan_heps_step(
++        ivs,
++        T0 + timedelta(seconds=9),
++        target_temp=18.0,
++        outdoor_now=0.0,
++        summer_threshold=15.0,
++        house_inertia=4.0,
++        aggressiveness=3,
++        currently_braking=False,
++    )
++    assert d_9s.action == "braking"
++    assert d_9s.profitable_minutes >= 30.0
++
++    # At 00:45:09 (second 15-min slot of the 30-min block), currently_braking=True keeps braking
++    d_cont = plan_heps_step(
++        ivs,
++        T0 + timedelta(minutes=15, seconds=9),
++        target_temp=18.0,
++        outdoor_now=0.0,
++        summer_threshold=15.0,
++        house_inertia=4.0,
++        aggressiveness=3,
++        currently_braking=True,
++    )
++    assert d_cont.action == "braking"
++
++    # When NOT already braking and only 15 min remains before dip, short_spike still gates entry
++    d_fresh_15m = plan_heps_step(
++        ivs[1:],
++        T0 + timedelta(minutes=15, seconds=9),
++        target_temp=18.0,
++        outdoor_now=0.0,
++        summer_threshold=15.0,
++        house_inertia=4.0,
++        aggressiveness=3,
++        currently_braking=False,
++    )
++    assert d_fresh_15m.action == "normal"
++    assert d_fresh_15m.reason == "short_spike"
++
++    # build_heps_price_plan mirrors active-brake hysteresis on slot 1 (00:45-01:00)
++    plan = build_heps_price_plan(
++        ivs,
++        T0,
++        target_temp=18.0,
++        outdoor_now=0.0,
++        summer_threshold=15.0,
++        house_inertia=4.0,
++        aggressiveness=3,
++    )
++    assert plan[0]["planned_action"] in ("braking", "recovery_hold")
++    assert plan[1]["planned_action"] in ("braking", "recovery_hold")
++    assert plan[2]["planned_action"] == "normal"
++
++    # Slot-0 UI parity: when currently_braking=True on the last 15-min slot before dip,
++    # build_heps_price_plan matches live controller and shows braking/recovery_hold at slot 0.
++    plan_cont = build_heps_price_plan(
++        ivs[1:],
++        T0 + timedelta(minutes=15, seconds=9),
++        target_temp=18.0,
++        outdoor_now=0.0,
++        summer_threshold=15.0,
++        house_inertia=4.0,
++        aggressiveness=3,
++        currently_braking=True,
++    )
++    assert plan_cont[0]["planned_action"] in ("braking", "recovery_hold")
+diff --git a/tests/test_savings.py b/tests/test_savings.py
+index 70e42e4..4eb03f0 100644
+--- a/tests/test_savings.py
++++ b/tests/test_savings.py
+@@ -203,3 +203,101 @@ def test_controller_credits_savings_only_after_confirmed_output(request, monkeyp
+     sensor.hass.data = {"pumpsteer": {entry.entry_id: {}}}
+     asyncio.run(integration_init.async_unload_entry(sensor.hass, entry))
+     assert entry.entry_id not in ohmigo._modbus_last_push_by_entry
++
++
++def test_heps_counterfactual_savings_and_transparent_method_transition(monkeypatch):
++    import asyncio
++    from types import SimpleNamespace
++    from unittest.mock import AsyncMock
++    from custom_components.pumpsteer.savings_sensor import PumpSteerSavingsSensor
++
++    # 1. HEPS recovery_hold: current price (1.50) < daily mean (2.00), but > recovery (0.48 / 0.88 = 0.545)
++    est = SavingsEstimator()
++    t0 = datetime(2026, 12, 8, 1, 0, tzinfo=UTC)
++    est.update(
++        SavingsSample(
++            now=t0,
++            offset_c=10.0,
++            price=1.50,
++            reference_price=0.48,
++            kwh_per_c_hour=0.1,
++            shift_efficiency=0.88,
++            method="heps_shifted_kwh_x_counterfactual",
++        )
++    )
++    val_brake = est.update(
++        SavingsSample(
++            now=t0 + timedelta(minutes=5),
++            offset_c=10.0,
++            price=1.50,
++            reference_price=0.48,
++            kwh_per_c_hour=0.1,
++            shift_efficiency=0.88,
++            method="heps_shifted_kwh_x_counterfactual",
++        )
++    )
++    assert val_brake > 0.0
++
++    # 2. HEPS preheat: current price (0.50) vs expensive block (3.00) with shift_efficiency=0.80
++    val_preheat = est.update(
++        SavingsSample(
++            now=t0 + timedelta(minutes=10),
++            offset_c=-4.0,
++            price=0.50,
++            reference_price=3.00,
++            kwh_per_c_hour=0.1,
++            shift_efficiency=0.80,
++            method="heps_shifted_kwh_x_counterfactual",
++        )
++    )
++    assert val_preheat > 0.0
++
++    # 3. Sensor restores beta.1 total & transparently records transition to HEPS counterfactual method
++    hass = SimpleNamespace(config=SimpleNamespace(currency="SEK"))
++    sensor = PumpSteerSavingsSensor(hass, "entry_1", {})
++    sensor.async_write_ha_state = lambda: None
++    restored_state = SimpleNamespace(
++        state="13.959",
++        attributes={
++            "reduced_kwh": 30.659,
++            "added_kwh": 2.837,
++            "method": "shifted_kwh_x_price_minus_daily_mean",
++        },
++    )
++    monkeypatch.setattr(sensor, "async_get_last_state", AsyncMock(return_value=restored_state))
++    asyncio.run(sensor.async_added_to_hass())
++
++    assert sensor.native_value == 13.959
++    assert sensor.extra_state_attributes["method"] == "shifted_kwh_x_price_minus_daily_mean"
++    assert sensor.extra_state_attributes["previous_method"] is None
++
++    sensor._handle_sample(
++        SavingsSample(
++            now=t0,
++            offset_c=0.0,
++            price=1.50,
++            reference_price=0.48,
++            kwh_per_c_hour=0.07,
++            shift_efficiency=0.88,
++            method="heps_shifted_kwh_x_counterfactual",
++        )
++    )
++    sensor._handle_sample(
++        SavingsSample(
++            now=t0 + timedelta(minutes=5),
++            offset_c=10.0,
++            price=1.50,
++            reference_price=0.48,
++            kwh_per_c_hour=0.07,
++            shift_efficiency=0.88,
++            method="heps_shifted_kwh_x_counterfactual",
++        )
++    )
++    attrs = sensor.extra_state_attributes
++    assert attrs["method"] == "heps_shifted_kwh_x_counterfactual"
++    assert attrs["previous_method"] == "shifted_kwh_x_price_minus_daily_mean"
++    assert attrs["method_changed_at"] == t0.isoformat()
++    assert attrs["total_at_method_change"] == 13.959
++    assert attrs["total_since_method_change"] > 0.0
++    assert attrs["estimate_only"] is True
++    assert attrs["verified_economic_benefit"] is False

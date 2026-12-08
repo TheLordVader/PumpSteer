@@ -1,0 +1,5360 @@
+{
+  "u_cal_kw_per_k": 0.2037,
+  "bm1_real_reference_house_audit": {
+    "reconciliation_22_to_40": {
+      "total_sessions": 61,
+      "gt_22_orig_comfort_solar": 22,
+      "gt_29_active_disturbance": 29,
+      "gt_40_extended_with_static_stove_room_ex": 40,
+      "added_active_aux_rise": 7,
+      "added_static_stove_room_ex_ge_2c": 11,
+      "added_static_stove_room_ex_cooling": 6,
+      "stove_room_minus_indoor_percentiles": {
+        "n": 8632,
+        "p10": 0.13,
+        "p25": 0.41,
+        "p50": 0.86,
+        "p75": 1.91,
+        "p90": 2.99,
+        "max": 5.71
+      }
+    },
+    "tier0_basic": {
+      "total_sessions": 61,
+      "scores_by_gt": {
+        "gt_22": {
+          "gt_disturbed": 22,
+          "gt_clean": 39,
+          "tp": 7,
+          "fp": 4,
+          "tn": 35,
+          "fn": 15,
+          "precision_pct": 63.6,
+          "recall_pct": 31.8,
+          "fps_sample": [
+            {
+              "idx": 3,
+              "start": "day_01 19:20",
+              "status": "external_heat_suspected"
+            },
+            {
+              "idx": 37,
+              "start": "day_20 16:35",
+              "status": "external_heat_suspected"
+            },
+            {
+              "idx": 40,
+              "start": "day_22 13:40",
+              "status": "external_heat_suspected"
+            },
+            {
+              "idx": 49,
+              "start": "day_25 15:35",
+              "status": "external_heat_suspected"
+            }
+          ],
+          "fns_sample": [
+            {
+              "idx": 1,
+              "start": "day_01 16:50",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 2.86
+            },
+            {
+              "idx": 6,
+              "start": "day_04 12:55",
+              "status": "clean",
+              "pv": 1.05,
+              "sol": 98.0,
+              "stove_room_ex": 0.25
+            },
+            {
+              "idx": 7,
+              "start": "day_04 18:05",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 0.75
+            },
+            {
+              "idx": 9,
+              "start": "day_06 07:35",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 0.68
+            },
+            {
+              "idx": 10,
+              "start": "day_06 15:50",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 4.88
+            },
+            {
+              "idx": 15,
+              "start": "day_09 17:50",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 3.19
+            },
+            {
+              "idx": 18,
+              "start": "day_10 09:25",
+              "status": "clean",
+              "pv": 1.45,
+              "sol": 147.5,
+              "stove_room_ex": 0.86
+            },
+            {
+              "idx": 19,
+              "start": "day_10 10:45",
+              "status": "clean",
+              "pv": 4.76,
+              "sol": 197.6,
+              "stove_room_ex": 0.96
+            }
+          ]
+        },
+        "gt_29": {
+          "gt_disturbed": 29,
+          "gt_clean": 32,
+          "tp": 8,
+          "fp": 3,
+          "tn": 29,
+          "fn": 21,
+          "precision_pct": 72.7,
+          "recall_pct": 27.6,
+          "fps_sample": [
+            {
+              "idx": 3,
+              "start": "day_01 19:20",
+              "status": "external_heat_suspected"
+            },
+            {
+              "idx": 37,
+              "start": "day_20 16:35",
+              "status": "external_heat_suspected"
+            },
+            {
+              "idx": 49,
+              "start": "day_25 15:35",
+              "status": "external_heat_suspected"
+            }
+          ],
+          "fns_sample": [
+            {
+              "idx": 1,
+              "start": "day_01 16:50",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 2.86
+            },
+            {
+              "idx": 5,
+              "start": "day_03 15:55",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 0.16
+            },
+            {
+              "idx": 6,
+              "start": "day_04 12:55",
+              "status": "clean",
+              "pv": 1.05,
+              "sol": 98.0,
+              "stove_room_ex": 0.25
+            },
+            {
+              "idx": 7,
+              "start": "day_04 18:05",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 0.75
+            },
+            {
+              "idx": 8,
+              "start": "day_05 07:10",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 2.7,
+              "stove_room_ex": 2.22
+            },
+            {
+              "idx": 9,
+              "start": "day_06 07:35",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 0.68
+            },
+            {
+              "idx": 10,
+              "start": "day_06 15:50",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 4.88
+            },
+            {
+              "idx": 15,
+              "start": "day_09 17:50",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 3.19
+            }
+          ]
+        },
+        "gt_40": {
+          "gt_disturbed": 40,
+          "gt_clean": 21,
+          "tp": 11,
+          "fp": 0,
+          "tn": 21,
+          "fn": 29,
+          "precision_pct": 100.0,
+          "recall_pct": 27.5,
+          "fps_sample": [],
+          "fns_sample": [
+            {
+              "idx": 1,
+              "start": "day_01 16:50",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 2.86
+            },
+            {
+              "idx": 2,
+              "start": "day_01 17:25",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 3.16
+            },
+            {
+              "idx": 5,
+              "start": "day_03 15:55",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 0.16
+            },
+            {
+              "idx": 6,
+              "start": "day_04 12:55",
+              "status": "clean",
+              "pv": 1.05,
+              "sol": 98.0,
+              "stove_room_ex": 0.25
+            },
+            {
+              "idx": 7,
+              "start": "day_04 18:05",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 0.75
+            },
+            {
+              "idx": 8,
+              "start": "day_05 07:10",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 2.7,
+              "stove_room_ex": 2.22
+            },
+            {
+              "idx": 9,
+              "start": "day_06 07:35",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 0.68
+            },
+            {
+              "idx": 10,
+              "start": "day_06 15:50",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 4.88
+            }
+          ]
+        }
+      },
+      "status_counts": {
+        "clean": 50,
+        "external_heat_suspected": 11
+      },
+      "clean_sessions_retained": 24,
+      "external_heat_rejections": 11,
+      "tau_learned_h": 94.8,
+      "tau_ci": [
+        81.3,
+        100.0
+      ],
+      "tau_unc_pct": 41.6,
+      "tau_valid": true,
+      "solar_caught_indices": [
+        51
+      ],
+      "solar_missed_indices": [
+        6,
+        18,
+        19,
+        21
+      ],
+      "frozen_salon_slots_flagged": 0,
+      "crankcase_heater_false_alarms": 0,
+      "winter_overcast_solar_false_alarms": 27,
+      "ext_profiles": {}
+    },
+    "tier1_comfort_sensors": {
+      "total_sessions": 61,
+      "scores_by_gt": {
+        "gt_22": {
+          "gt_disturbed": 22,
+          "gt_clean": 39,
+          "tp": 14,
+          "fp": 5,
+          "tn": 34,
+          "fn": 8,
+          "precision_pct": 73.7,
+          "recall_pct": 63.6,
+          "fps_sample": [
+            {
+              "idx": 3,
+              "start": "day_01 19:20",
+              "status": "external_heat_suspected"
+            },
+            {
+              "idx": 23,
+              "start": "day_12 08:10",
+              "status": "localized_external_heat"
+            },
+            {
+              "idx": 37,
+              "start": "day_20 16:35",
+              "status": "external_heat_suspected"
+            },
+            {
+              "idx": 40,
+              "start": "day_22 13:40",
+              "status": "external_heat_suspected"
+            },
+            {
+              "idx": 49,
+              "start": "day_25 15:35",
+              "status": "localized_external_heat"
+            }
+          ],
+          "fns_sample": [
+            {
+              "idx": 1,
+              "start": "day_01 16:50",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 2.86
+            },
+            {
+              "idx": 6,
+              "start": "day_04 12:55",
+              "status": "clean",
+              "pv": 1.05,
+              "sol": 98.0,
+              "stove_room_ex": 0.25
+            },
+            {
+              "idx": 7,
+              "start": "day_04 18:05",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 0.75
+            },
+            {
+              "idx": 15,
+              "start": "day_09 17:50",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 3.19
+            },
+            {
+              "idx": 18,
+              "start": "day_10 09:25",
+              "status": "clean",
+              "pv": 1.45,
+              "sol": 147.5,
+              "stove_room_ex": 0.86
+            },
+            {
+              "idx": 19,
+              "start": "day_10 10:45",
+              "status": "clean",
+              "pv": 4.76,
+              "sol": 197.6,
+              "stove_room_ex": 0.96
+            },
+            {
+              "idx": 21,
+              "start": "day_11 12:20",
+              "status": "clean",
+              "pv": 1.46,
+              "sol": 171.9,
+              "stove_room_ex": 0.37
+            },
+            {
+              "idx": 30,
+              "start": "day_17 15:35",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 2.02
+            }
+          ]
+        },
+        "gt_29": {
+          "gt_disturbed": 29,
+          "gt_clean": 32,
+          "tp": 15,
+          "fp": 4,
+          "tn": 28,
+          "fn": 14,
+          "precision_pct": 78.9,
+          "recall_pct": 51.7,
+          "fps_sample": [
+            {
+              "idx": 3,
+              "start": "day_01 19:20",
+              "status": "external_heat_suspected"
+            },
+            {
+              "idx": 23,
+              "start": "day_12 08:10",
+              "status": "localized_external_heat"
+            },
+            {
+              "idx": 37,
+              "start": "day_20 16:35",
+              "status": "external_heat_suspected"
+            },
+            {
+              "idx": 49,
+              "start": "day_25 15:35",
+              "status": "localized_external_heat"
+            }
+          ],
+          "fns_sample": [
+            {
+              "idx": 1,
+              "start": "day_01 16:50",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 2.86
+            },
+            {
+              "idx": 5,
+              "start": "day_03 15:55",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 0.16
+            },
+            {
+              "idx": 6,
+              "start": "day_04 12:55",
+              "status": "clean",
+              "pv": 1.05,
+              "sol": 98.0,
+              "stove_room_ex": 0.25
+            },
+            {
+              "idx": 7,
+              "start": "day_04 18:05",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 0.75
+            },
+            {
+              "idx": 8,
+              "start": "day_05 07:10",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 2.7,
+              "stove_room_ex": 2.22
+            },
+            {
+              "idx": 15,
+              "start": "day_09 17:50",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 3.19
+            },
+            {
+              "idx": 18,
+              "start": "day_10 09:25",
+              "status": "clean",
+              "pv": 1.45,
+              "sol": 147.5,
+              "stove_room_ex": 0.86
+            },
+            {
+              "idx": 19,
+              "start": "day_10 10:45",
+              "status": "clean",
+              "pv": 4.76,
+              "sol": 197.6,
+              "stove_room_ex": 0.96
+            }
+          ]
+        },
+        "gt_40": {
+          "gt_disturbed": 40,
+          "gt_clean": 21,
+          "tp": 18,
+          "fp": 1,
+          "tn": 20,
+          "fn": 22,
+          "precision_pct": 94.7,
+          "recall_pct": 45.0,
+          "fps_sample": [
+            {
+              "idx": 23,
+              "start": "day_12 08:10",
+              "status": "localized_external_heat"
+            }
+          ],
+          "fns_sample": [
+            {
+              "idx": 1,
+              "start": "day_01 16:50",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 2.86
+            },
+            {
+              "idx": 2,
+              "start": "day_01 17:25",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 3.16
+            },
+            {
+              "idx": 5,
+              "start": "day_03 15:55",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 0.16
+            },
+            {
+              "idx": 6,
+              "start": "day_04 12:55",
+              "status": "clean",
+              "pv": 1.05,
+              "sol": 98.0,
+              "stove_room_ex": 0.25
+            },
+            {
+              "idx": 7,
+              "start": "day_04 18:05",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 0.75
+            },
+            {
+              "idx": 8,
+              "start": "day_05 07:10",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 2.7,
+              "stove_room_ex": 2.22
+            },
+            {
+              "idx": 15,
+              "start": "day_09 17:50",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 3.19
+            },
+            {
+              "idx": 18,
+              "start": "day_10 09:25",
+              "status": "clean",
+              "pv": 1.45,
+              "sol": 147.5,
+              "stove_room_ex": 0.86
+            }
+          ]
+        }
+      },
+      "status_counts": {
+        "clean": 42,
+        "external_heat_suspected": 6,
+        "localized_external_heat": 13
+      },
+      "clean_sessions_retained": 19,
+      "external_heat_rejections": 19,
+      "tau_learned_h": 83.1,
+      "tau_ci": [
+        71.8,
+        100.0
+      ],
+      "tau_unc_pct": 42.4,
+      "tau_valid": true,
+      "solar_caught_indices": [
+        51
+      ],
+      "solar_missed_indices": [
+        6,
+        18,
+        19,
+        21
+      ],
+      "frozen_salon_slots_flagged": 0,
+      "crankcase_heater_false_alarms": 0,
+      "winter_overcast_solar_false_alarms": 27,
+      "ext_profiles": {}
+    },
+    "tier2_full_complementary": {
+      "total_sessions": 61,
+      "scores_by_gt": {
+        "gt_22": {
+          "gt_disturbed": 22,
+          "gt_clean": 39,
+          "tp": 21,
+          "fp": 25,
+          "tn": 14,
+          "fn": 1,
+          "precision_pct": 45.7,
+          "recall_pct": 95.5,
+          "fps_sample": [
+            {
+              "idx": 2,
+              "start": "day_01 17:25",
+              "status": "external_afterheat_observed"
+            },
+            {
+              "idx": 3,
+              "start": "day_01 19:20",
+              "status": "external_afterheat_observed"
+            },
+            {
+              "idx": 8,
+              "start": "day_05 07:10",
+              "status": "external_heat_observed"
+            },
+            {
+              "idx": 22,
+              "start": "day_11 15:35",
+              "status": "external_heat_observed"
+            },
+            {
+              "idx": 23,
+              "start": "day_12 08:10",
+              "status": "localized_external_heat"
+            },
+            {
+              "idx": 26,
+              "start": "day_14 18:10",
+              "status": "external_heat_observed"
+            },
+            {
+              "idx": 27,
+              "start": "day_15 15:35",
+              "status": "external_heat_observed"
+            },
+            {
+              "idx": 29,
+              "start": "day_16 16:35",
+              "status": "external_afterheat_observed"
+            }
+          ],
+          "fns_sample": [
+            {
+              "idx": 18,
+              "start": "day_10 09:25",
+              "status": "clean",
+              "pv": 1.45,
+              "sol": 147.5,
+              "stove_room_ex": 0.86
+            }
+          ]
+        },
+        "gt_29": {
+          "gt_disturbed": 29,
+          "gt_clean": 32,
+          "tp": 27,
+          "fp": 19,
+          "tn": 13,
+          "fn": 2,
+          "precision_pct": 58.7,
+          "recall_pct": 93.1,
+          "fps_sample": [
+            {
+              "idx": 2,
+              "start": "day_01 17:25",
+              "status": "external_afterheat_observed"
+            },
+            {
+              "idx": 3,
+              "start": "day_01 19:20",
+              "status": "external_afterheat_observed"
+            },
+            {
+              "idx": 22,
+              "start": "day_11 15:35",
+              "status": "external_heat_observed"
+            },
+            {
+              "idx": 23,
+              "start": "day_12 08:10",
+              "status": "localized_external_heat"
+            },
+            {
+              "idx": 27,
+              "start": "day_15 15:35",
+              "status": "external_heat_observed"
+            },
+            {
+              "idx": 29,
+              "start": "day_16 16:35",
+              "status": "external_afterheat_observed"
+            },
+            {
+              "idx": 34,
+              "start": "day_20 08:10",
+              "status": "external_heat_observed"
+            },
+            {
+              "idx": 35,
+              "start": "day_20 11:10",
+              "status": "external_heat_observed"
+            }
+          ],
+          "fns_sample": [
+            {
+              "idx": 5,
+              "start": "day_03 15:55",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 0.16
+            },
+            {
+              "idx": 18,
+              "start": "day_10 09:25",
+              "status": "clean",
+              "pv": 1.45,
+              "sol": 147.5,
+              "stove_room_ex": 0.86
+            }
+          ]
+        },
+        "gt_40": {
+          "gt_disturbed": 40,
+          "gt_clean": 21,
+          "tp": 38,
+          "fp": 8,
+          "tn": 13,
+          "fn": 2,
+          "precision_pct": 82.6,
+          "recall_pct": 95.0,
+          "fps_sample": [
+            {
+              "idx": 23,
+              "start": "day_12 08:10",
+              "status": "localized_external_heat"
+            },
+            {
+              "idx": 27,
+              "start": "day_15 15:35",
+              "status": "external_heat_observed"
+            },
+            {
+              "idx": 29,
+              "start": "day_16 16:35",
+              "status": "external_afterheat_observed"
+            },
+            {
+              "idx": 38,
+              "start": "day_21 00:25",
+              "status": "external_afterheat_observed"
+            },
+            {
+              "idx": 39,
+              "start": "day_21 16:35",
+              "status": "external_heat_observed"
+            },
+            {
+              "idx": 47,
+              "start": "day_24 15:00",
+              "status": "external_heat_observed"
+            },
+            {
+              "idx": 50,
+              "start": "day_26 09:00",
+              "status": "external_heat_observed"
+            },
+            {
+              "idx": 52,
+              "start": "day_26 12:55",
+              "status": "external_afterheat_observed"
+            }
+          ],
+          "fns_sample": [
+            {
+              "idx": 5,
+              "start": "day_03 15:55",
+              "status": "clean",
+              "pv": 0.0,
+              "sol": 0.0,
+              "stove_room_ex": 0.16
+            },
+            {
+              "idx": 18,
+              "start": "day_10 09:25",
+              "status": "clean",
+              "pv": 1.45,
+              "sol": 147.5,
+              "stove_room_ex": 0.86
+            }
+          ]
+        }
+      },
+      "status_counts": {
+        "external_afterheat_observed": 13,
+        "clean": 15,
+        "external_heat_observed": 18,
+        "localized_external_heat": 13,
+        "solar_gain_suspected": 2
+      },
+      "clean_sessions_retained": 8,
+      "external_heat_rejections": 46,
+      "tau_learned_h": 100.0,
+      "tau_ci": [
+        87.8,
+        100.0
+      ],
+      "tau_unc_pct": 42.4,
+      "tau_valid": true,
+      "solar_caught_indices": [
+        6,
+        19,
+        21,
+        51
+      ],
+      "solar_missed_indices": [
+        18
+      ],
+      "frozen_salon_slots_flagged": 1574,
+      "crankcase_heater_false_alarms": 0,
+      "winter_overcast_solar_false_alarms": 0,
+      "ext_profiles": {
+        "aux_hp_hall": {
+          "source_id": "aux_hp_hall",
+          "source_kind": "aux_heatpump",
+          "episodes": 6,
+          "typical_peak_c": 0.0,
+          "typical_peak_kw": 1.655,
+          "typical_duration_min": 55.3,
+          "spread_ratio": 0.45,
+          "afterheat_half_life_min": 15.0
+        },
+        "kitchen_stove": {
+          "source_id": "kitchen_stove",
+          "source_kind": "fireplace",
+          "episodes": 23,
+          "typical_peak_c": 3.048,
+          "typical_peak_kw": 0.0,
+          "typical_duration_min": 256.2,
+          "spread_ratio": 0.204,
+          "afterheat_half_life_min": 235.2
+        },
+        "salong_trv": {
+          "source_id": "salong_trv",
+          "source_kind": "fireplace",
+          "episodes": 6,
+          "typical_peak_c": 1.483,
+          "typical_peak_kw": 0.0,
+          "typical_duration_min": 253.8,
+          "spread_ratio": 0.231,
+          "afterheat_half_life_min": 242.0
+        },
+        "salong_frozen": {
+          "source_id": "salong_frozen",
+          "source_kind": "fireplace",
+          "episodes": 13,
+          "typical_peak_c": 4.934,
+          "typical_peak_kw": 0.0,
+          "typical_duration_min": 233.4,
+          "spread_ratio": 0.15,
+          "afterheat_half_life_min": 252.5
+        },
+        "salon_aux": {
+          "source_id": "salon_aux",
+          "source_kind": "fireplace",
+          "episodes": 6,
+          "typical_peak_c": 1.85,
+          "typical_peak_kw": 0.0,
+          "typical_duration_min": 146.0,
+          "spread_ratio": 0.405,
+          "afterheat_half_life_min": 214.9
+        }
+      }
+    }
+  },
+  "bm2_causal_splits_q01": {
+    "splitA_D1_15_to_D16_30": {
+      "45h_matched_clean_preheat_off": {
+        "pi": {
+          "kwh": 354.51,
+          "adj_sek": 946.8,
+          "min_t": 17.81,
+          "mean_t": 18.21,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.0,
+          "preheat_h": 0.0,
+          "min_i_term": -3.76,
+          "frozen_flagged_slots": 0
+        },
+        "beta2": {
+          "kwh": 356.32,
+          "adj_sek": 920.27,
+          "min_t": 16.98,
+          "mean_t": 18.11,
+          "below_floor_h": 0.0,
+          "below_1c_h": 1.5,
+          "overheat_h": 0.0,
+          "preheat_h": 0.0,
+          "min_i_term": -3.54,
+          "frozen_flagged_slots": 0,
+          "tau_learned": null,
+          "tau_ci": [
+            null,
+            null
+          ],
+          "tau_unc_pct": null,
+          "tau_valid": null,
+          "clean_sessions": null,
+          "ext_rejections": null,
+          "ext_profiles": {}
+        },
+        "tiers": {
+          "tier0": {
+            "kwh": 356.55,
+            "adj_sek": 917.87,
+            "min_t": 16.95,
+            "mean_t": 18.12,
+            "below_floor_h": 0.0,
+            "below_1c_h": 3.0,
+            "overheat_h": 0.0,
+            "preheat_h": 0.0,
+            "min_i_term": -3.52,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 50.2,
+            "tau_ci": [
+              47.9,
+              56.4
+            ],
+            "tau_unc_pct": 16.4,
+            "tau_valid": true,
+            "clean_sessions": 7,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 3.06,
+            "vs_b2_sek": 2.4,
+            "train_tau": 50.2,
+            "train_valid": true,
+            "train_unc": 16.4,
+            "train_clean_sessions": 7
+          },
+          "tier1": {
+            "kwh": 356.55,
+            "adj_sek": 917.87,
+            "min_t": 16.95,
+            "mean_t": 18.12,
+            "below_floor_h": 0.0,
+            "below_1c_h": 3.0,
+            "overheat_h": 0.0,
+            "preheat_h": 0.0,
+            "min_i_term": -3.52,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 50.2,
+            "tau_ci": [
+              47.9,
+              56.4
+            ],
+            "tau_unc_pct": 16.4,
+            "tau_valid": true,
+            "clean_sessions": 7,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 3.06,
+            "vs_b2_sek": 2.4,
+            "train_tau": 50.2,
+            "train_valid": true,
+            "train_unc": 16.4,
+            "train_clean_sessions": 7
+          },
+          "tier2": {
+            "kwh": 356.71,
+            "adj_sek": 917.7,
+            "min_t": 16.96,
+            "mean_t": 18.12,
+            "below_floor_h": 0.0,
+            "below_1c_h": 2.58,
+            "overheat_h": 0.0,
+            "preheat_h": 0.0,
+            "min_i_term": -3.51,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 51.1,
+            "tau_ci": [
+              49.0,
+              56.1
+            ],
+            "tau_unc_pct": 13.6,
+            "tau_valid": true,
+            "clean_sessions": 7,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 3.07,
+            "vs_b2_sek": 2.57,
+            "train_tau": 51.1,
+            "train_valid": true,
+            "train_unc": 13.6,
+            "train_clean_sessions": 7
+          }
+        }
+      },
+      "45h_matched_clean_preheat_on": {
+        "pi": {
+          "kwh": 354.51,
+          "adj_sek": 946.8,
+          "min_t": 17.81,
+          "mean_t": 18.21,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.0,
+          "preheat_h": 0.0,
+          "min_i_term": -3.76,
+          "frozen_flagged_slots": 0
+        },
+        "beta2": {
+          "kwh": 356.01,
+          "adj_sek": 914.76,
+          "min_t": 16.99,
+          "mean_t": 18.12,
+          "below_floor_h": 0.0,
+          "below_1c_h": 1.25,
+          "overheat_h": 0.0,
+          "preheat_h": 21.08,
+          "min_i_term": -4.15,
+          "frozen_flagged_slots": 0,
+          "tau_learned": null,
+          "tau_ci": [
+            null,
+            null
+          ],
+          "tau_unc_pct": null,
+          "tau_valid": null,
+          "clean_sessions": null,
+          "ext_rejections": null,
+          "ext_profiles": {}
+        },
+        "tiers": {
+          "tier0": {
+            "kwh": 356.11,
+            "adj_sek": 914.11,
+            "min_t": 16.96,
+            "mean_t": 18.12,
+            "below_floor_h": 0.0,
+            "below_1c_h": 2.58,
+            "overheat_h": 0.0,
+            "preheat_h": 21.83,
+            "min_i_term": -4.13,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 51.2,
+            "tau_ci": [
+              51.1,
+              58.4
+            ],
+            "tau_unc_pct": 12.6,
+            "tau_valid": true,
+            "clean_sessions": 7,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 3.45,
+            "vs_b2_sek": 0.65,
+            "train_tau": 51.2,
+            "train_valid": true,
+            "train_unc": 12.6,
+            "train_clean_sessions": 7
+          },
+          "tier1": {
+            "kwh": 356.11,
+            "adj_sek": 914.11,
+            "min_t": 16.96,
+            "mean_t": 18.12,
+            "below_floor_h": 0.0,
+            "below_1c_h": 2.58,
+            "overheat_h": 0.0,
+            "preheat_h": 21.83,
+            "min_i_term": -4.13,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 51.2,
+            "tau_ci": [
+              51.1,
+              58.4
+            ],
+            "tau_unc_pct": 12.6,
+            "tau_valid": true,
+            "clean_sessions": 7,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 3.45,
+            "vs_b2_sek": 0.65,
+            "train_tau": 51.2,
+            "train_valid": true,
+            "train_unc": 12.6,
+            "train_clean_sessions": 7
+          },
+          "tier2": {
+            "kwh": 356.11,
+            "adj_sek": 914.11,
+            "min_t": 16.96,
+            "mean_t": 18.12,
+            "below_floor_h": 0.0,
+            "below_1c_h": 2.58,
+            "overheat_h": 0.0,
+            "preheat_h": 21.83,
+            "min_i_term": -4.13,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 51.1,
+            "tau_ci": [
+              51.0,
+              58.6
+            ],
+            "tau_unc_pct": 12.9,
+            "tau_valid": true,
+            "clean_sessions": 7,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 3.45,
+            "vs_b2_sek": 0.65,
+            "train_tau": 51.1,
+            "train_valid": true,
+            "train_unc": 12.9,
+            "train_clean_sessions": 7
+          }
+        }
+      },
+      "60h_prior20h_ref_house_dist_preheat_off": {
+        "pi": {
+          "kwh": 290.65,
+          "adj_sek": 777.27,
+          "min_t": 17.57,
+          "mean_t": 18.32,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.0,
+          "preheat_h": 0.0,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "post_ext": {
+            "episodes": 26,
+            "mean_unwind_min": 10.0,
+            "mean_recovery_min": null,
+            "min_t_after": 17.59,
+            "deg_h_below_03": 0.249
+          }
+        },
+        "beta2": {
+          "kwh": 288.79,
+          "adj_sek": 756.66,
+          "min_t": 17.2,
+          "mean_t": 18.25,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.0,
+          "preheat_h": 0.0,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "tau_learned": null,
+          "tau_ci": [
+            null,
+            null
+          ],
+          "tau_unc_pct": null,
+          "tau_valid": null,
+          "clean_sessions": null,
+          "ext_rejections": null,
+          "ext_profiles": {},
+          "post_ext": {
+            "episodes": 26,
+            "mean_unwind_min": 14.4,
+            "mean_recovery_min": 370.0,
+            "min_t_after": 17.2,
+            "deg_h_below_03": 3.312
+          }
+        },
+        "tiers": {
+          "tier0": {
+            "kwh": 291.72,
+            "adj_sek": 746.05,
+            "min_t": 17.13,
+            "mean_t": 18.26,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 0.0,
+            "preheat_h": 0.0,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 74.7,
+            "tau_ci": [
+              67.3,
+              97.9
+            ],
+            "tau_unc_pct": 36.4,
+            "tau_valid": true,
+            "clean_sessions": 7,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "post_ext": {
+              "episodes": 26,
+              "mean_unwind_min": 104.1,
+              "mean_recovery_min": 395.0,
+              "min_t_after": 17.13,
+              "deg_h_below_03": 4.025
+            },
+            "vs_pi_pct": 4.02,
+            "vs_b2_sek": 10.61,
+            "train_tau": 74.7,
+            "train_valid": true,
+            "train_unc": 36.4,
+            "train_clean_sessions": 7
+          },
+          "tier1": {
+            "kwh": 291.72,
+            "adj_sek": 746.05,
+            "min_t": 17.13,
+            "mean_t": 18.26,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 0.0,
+            "preheat_h": 0.0,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 74.7,
+            "tau_ci": [
+              67.3,
+              97.9
+            ],
+            "tau_unc_pct": 36.4,
+            "tau_valid": true,
+            "clean_sessions": 7,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "post_ext": {
+              "episodes": 26,
+              "mean_unwind_min": 104.1,
+              "mean_recovery_min": 395.0,
+              "min_t_after": 17.13,
+              "deg_h_below_03": 4.025
+            },
+            "vs_pi_pct": 4.02,
+            "vs_b2_sek": 10.61,
+            "train_tau": 74.7,
+            "train_valid": true,
+            "train_unc": 36.4,
+            "train_clean_sessions": 7
+          },
+          "tier2": {
+            "kwh": 291.87,
+            "adj_sek": 745.41,
+            "min_t": 17.13,
+            "mean_t": 18.26,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 0.0,
+            "preheat_h": 0.0,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 74.2,
+            "tau_ci": [
+              69.5,
+              87.4
+            ],
+            "tau_unc_pct": 22.4,
+            "tau_valid": true,
+            "clean_sessions": 7,
+            "ext_rejections": 0,
+            "ext_profiles": {
+              "kitchen_stove": {
+                "source_id": "kitchen_stove",
+                "source_kind": "fireplace",
+                "episodes": 17,
+                "typical_peak_c": 1.881,
+                "typical_peak_kw": 0.0,
+                "typical_duration_min": 138.7,
+                "spread_ratio": 0.24,
+                "afterheat_half_life_min": 121.8
+              },
+              "aux_hp_hall": {
+                "source_id": "aux_hp_hall",
+                "source_kind": "aux_heatpump",
+                "episodes": 1,
+                "typical_peak_c": 0.0,
+                "typical_peak_kw": 1.231,
+                "typical_duration_min": 13400.0,
+                "spread_ratio": 0.45,
+                "afterheat_half_life_min": 15.0
+              }
+            },
+            "post_ext": {
+              "episodes": 26,
+              "mean_unwind_min": 98.2,
+              "mean_recovery_min": 420.0,
+              "min_t_after": 17.13,
+              "deg_h_below_03": 4.116
+            },
+            "vs_pi_pct": 4.1,
+            "vs_b2_sek": 11.25,
+            "train_tau": 74.2,
+            "train_valid": true,
+            "train_unc": 22.4,
+            "train_clean_sessions": 7
+          }
+        }
+      },
+      "60h_prior20h_ref_house_dist_preheat_on": {
+        "pi": {
+          "kwh": 290.65,
+          "adj_sek": 777.27,
+          "min_t": 17.57,
+          "mean_t": 18.32,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.0,
+          "preheat_h": 0.0,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "post_ext": {
+            "episodes": 26,
+            "mean_unwind_min": 10.0,
+            "mean_recovery_min": null,
+            "min_t_after": 17.59,
+            "deg_h_below_03": 0.249
+          }
+        },
+        "beta2": {
+          "kwh": 289.15,
+          "adj_sek": 757.39,
+          "min_t": 17.21,
+          "mean_t": 18.27,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.0,
+          "preheat_h": 12.17,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "tau_learned": null,
+          "tau_ci": [
+            null,
+            null
+          ],
+          "tau_unc_pct": null,
+          "tau_valid": null,
+          "clean_sessions": null,
+          "ext_rejections": null,
+          "ext_profiles": {},
+          "post_ext": {
+            "episodes": 26,
+            "mean_unwind_min": 10.6,
+            "mean_recovery_min": 290.0,
+            "min_t_after": 17.21,
+            "deg_h_below_03": 3.033
+          }
+        },
+        "tiers": {
+          "tier0": {
+            "kwh": 292.92,
+            "adj_sek": 743.66,
+            "min_t": 17.43,
+            "mean_t": 18.28,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 0.0,
+            "preheat_h": 22.08,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 72.6,
+            "tau_ci": [
+              67.8,
+              99.3
+            ],
+            "tau_unc_pct": 35.1,
+            "tau_valid": true,
+            "clean_sessions": 7,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "post_ext": {
+              "episodes": 26,
+              "mean_unwind_min": 50.0,
+              "mean_recovery_min": 290.0,
+              "min_t_after": 17.43,
+              "deg_h_below_03": 1.829
+            },
+            "vs_pi_pct": 4.32,
+            "vs_b2_sek": 13.73,
+            "train_tau": 72.6,
+            "train_valid": true,
+            "train_unc": 35.1,
+            "train_clean_sessions": 7
+          },
+          "tier1": {
+            "kwh": 292.92,
+            "adj_sek": 743.66,
+            "min_t": 17.43,
+            "mean_t": 18.28,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 0.0,
+            "preheat_h": 22.08,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 72.6,
+            "tau_ci": [
+              67.8,
+              99.3
+            ],
+            "tau_unc_pct": 35.1,
+            "tau_valid": true,
+            "clean_sessions": 7,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "post_ext": {
+              "episodes": 26,
+              "mean_unwind_min": 50.0,
+              "mean_recovery_min": 290.0,
+              "min_t_after": 17.43,
+              "deg_h_below_03": 1.829
+            },
+            "vs_pi_pct": 4.32,
+            "vs_b2_sek": 13.73,
+            "train_tau": 72.6,
+            "train_valid": true,
+            "train_unc": 35.1,
+            "train_clean_sessions": 7
+          },
+          "tier2": {
+            "kwh": 293.28,
+            "adj_sek": 742.59,
+            "min_t": 17.43,
+            "mean_t": 18.28,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 0.0,
+            "preheat_h": 23.58,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 72.1,
+            "tau_ci": [
+              67.8,
+              74.5
+            ],
+            "tau_unc_pct": 9.6,
+            "tau_valid": true,
+            "clean_sessions": 7,
+            "ext_rejections": 0,
+            "ext_profiles": {
+              "kitchen_stove": {
+                "source_id": "kitchen_stove",
+                "source_kind": "fireplace",
+                "episodes": 17,
+                "typical_peak_c": 1.881,
+                "typical_peak_kw": 0.0,
+                "typical_duration_min": 138.7,
+                "spread_ratio": 0.24,
+                "afterheat_half_life_min": 121.8
+              },
+              "aux_hp_hall": {
+                "source_id": "aux_hp_hall",
+                "source_kind": "aux_heatpump",
+                "episodes": 1,
+                "typical_peak_c": 0.0,
+                "typical_peak_kw": 1.231,
+                "typical_duration_min": 13400.0,
+                "spread_ratio": 0.45,
+                "afterheat_half_life_min": 15.0
+              }
+            },
+            "post_ext": {
+              "episodes": 26,
+              "mean_unwind_min": 44.6,
+              "mean_recovery_min": 320.0,
+              "min_t_after": 17.43,
+              "deg_h_below_03": 1.886
+            },
+            "vs_pi_pct": 4.46,
+            "vs_b2_sek": 14.8,
+            "train_tau": 72.1,
+            "train_valid": true,
+            "train_unc": 9.6,
+            "train_clean_sessions": 7
+          }
+        }
+      }
+    },
+    "splitB_D16_30_to_D1_15": {
+      "45h_matched_clean_preheat_off": {
+        "pi": {
+          "kwh": 343.78,
+          "adj_sek": 788.69,
+          "min_t": 18.54,
+          "mean_t": 18.97,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.17,
+          "preheat_h": 0.0,
+          "min_i_term": -4.84,
+          "frozen_flagged_slots": 0
+        },
+        "beta2": {
+          "kwh": 348.67,
+          "adj_sek": 752.97,
+          "min_t": 17.87,
+          "mean_t": 18.87,
+          "below_floor_h": 0.0,
+          "below_1c_h": 8.83,
+          "overheat_h": 3.08,
+          "preheat_h": 0.0,
+          "min_i_term": -3.5,
+          "frozen_flagged_slots": 0,
+          "tau_learned": null,
+          "tau_ci": [
+            null,
+            null
+          ],
+          "tau_unc_pct": null,
+          "tau_valid": null,
+          "clean_sessions": null,
+          "ext_rejections": null,
+          "ext_profiles": {}
+        },
+        "tiers": {
+          "tier0": {
+            "kwh": 349.63,
+            "adj_sek": 751.2,
+            "min_t": 17.92,
+            "mean_t": 18.89,
+            "below_floor_h": 0.0,
+            "below_1c_h": 8.25,
+            "overheat_h": 3.08,
+            "preheat_h": 0.0,
+            "min_i_term": -3.15,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 54.1,
+            "tau_ci": [
+              53.8,
+              55.7
+            ],
+            "tau_unc_pct": 3.4,
+            "tau_valid": true,
+            "clean_sessions": 5,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 4.75,
+            "vs_b2_sek": 1.77,
+            "train_tau": 54.1,
+            "train_valid": true,
+            "train_unc": 3.4,
+            "train_clean_sessions": 5
+          },
+          "tier1": {
+            "kwh": 349.63,
+            "adj_sek": 751.2,
+            "min_t": 17.92,
+            "mean_t": 18.89,
+            "below_floor_h": 0.0,
+            "below_1c_h": 8.25,
+            "overheat_h": 3.08,
+            "preheat_h": 0.0,
+            "min_i_term": -3.15,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 54.1,
+            "tau_ci": [
+              53.8,
+              55.7
+            ],
+            "tau_unc_pct": 3.4,
+            "tau_valid": true,
+            "clean_sessions": 5,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 4.75,
+            "vs_b2_sek": 1.77,
+            "train_tau": 54.1,
+            "train_valid": true,
+            "train_unc": 3.4,
+            "train_clean_sessions": 5
+          },
+          "tier2": {
+            "kwh": 349.63,
+            "adj_sek": 751.2,
+            "min_t": 17.92,
+            "mean_t": 18.89,
+            "below_floor_h": 0.0,
+            "below_1c_h": 8.25,
+            "overheat_h": 3.08,
+            "preheat_h": 0.0,
+            "min_i_term": -3.15,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 54.1,
+            "tau_ci": [
+              53.8,
+              55.7
+            ],
+            "tau_unc_pct": 3.4,
+            "tau_valid": true,
+            "clean_sessions": 5,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 4.75,
+            "vs_b2_sek": 1.77,
+            "train_tau": 54.1,
+            "train_valid": true,
+            "train_unc": 3.4,
+            "train_clean_sessions": 5
+          }
+        }
+      },
+      "45h_matched_clean_preheat_on": {
+        "pi": {
+          "kwh": 343.78,
+          "adj_sek": 788.69,
+          "min_t": 18.54,
+          "mean_t": 18.97,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.17,
+          "preheat_h": 0.0,
+          "min_i_term": -4.84,
+          "frozen_flagged_slots": 0
+        },
+        "beta2": {
+          "kwh": 348.61,
+          "adj_sek": 750.48,
+          "min_t": 17.95,
+          "mean_t": 18.89,
+          "below_floor_h": 0.0,
+          "below_1c_h": 3.92,
+          "overheat_h": 3.17,
+          "preheat_h": 26.33,
+          "min_i_term": -3.52,
+          "frozen_flagged_slots": 0,
+          "tau_learned": null,
+          "tau_ci": [
+            null,
+            null
+          ],
+          "tau_unc_pct": null,
+          "tau_valid": null,
+          "clean_sessions": null,
+          "ext_rejections": null,
+          "ext_profiles": {}
+        },
+        "tiers": {
+          "tier0": {
+            "kwh": 349.33,
+            "adj_sek": 749.9,
+            "min_t": 17.95,
+            "mean_t": 18.91,
+            "below_floor_h": 0.0,
+            "below_1c_h": 3.83,
+            "overheat_h": 3.17,
+            "preheat_h": 26.67,
+            "min_i_term": -3.57,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 49.5,
+            "tau_ci": [
+              48.5,
+              56.0
+            ],
+            "tau_unc_pct": 13.9,
+            "tau_valid": true,
+            "clean_sessions": 4,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 4.92,
+            "vs_b2_sek": 0.58,
+            "train_tau": 49.5,
+            "train_valid": true,
+            "train_unc": 13.9,
+            "train_clean_sessions": 4
+          },
+          "tier1": {
+            "kwh": 349.33,
+            "adj_sek": 749.9,
+            "min_t": 17.95,
+            "mean_t": 18.91,
+            "below_floor_h": 0.0,
+            "below_1c_h": 3.83,
+            "overheat_h": 3.17,
+            "preheat_h": 26.67,
+            "min_i_term": -3.57,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 49.5,
+            "tau_ci": [
+              48.5,
+              56.0
+            ],
+            "tau_unc_pct": 13.9,
+            "tau_valid": true,
+            "clean_sessions": 4,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 4.92,
+            "vs_b2_sek": 0.58,
+            "train_tau": 49.5,
+            "train_valid": true,
+            "train_unc": 13.9,
+            "train_clean_sessions": 4
+          },
+          "tier2": {
+            "kwh": 349.33,
+            "adj_sek": 749.9,
+            "min_t": 17.95,
+            "mean_t": 18.91,
+            "below_floor_h": 0.0,
+            "below_1c_h": 3.83,
+            "overheat_h": 3.17,
+            "preheat_h": 26.67,
+            "min_i_term": -3.57,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 49.5,
+            "tau_ci": [
+              48.5,
+              56.0
+            ],
+            "tau_unc_pct": 13.9,
+            "tau_valid": true,
+            "clean_sessions": 4,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 4.92,
+            "vs_b2_sek": 0.58,
+            "train_tau": 49.5,
+            "train_valid": true,
+            "train_unc": 13.9,
+            "train_clean_sessions": 4
+          }
+        }
+      },
+      "60h_prior20h_ref_house_dist_preheat_off": {
+        "pi": {
+          "kwh": 304.78,
+          "adj_sek": 708.36,
+          "min_t": 18.56,
+          "mean_t": 19.07,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.25,
+          "preheat_h": 0.0,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "post_ext": {
+            "episodes": 13,
+            "mean_unwind_min": 10.0,
+            "mean_recovery_min": null,
+            "min_t_after": 18.57,
+            "deg_h_below_03": 0.426
+          }
+        },
+        "beta2": {
+          "kwh": 306.48,
+          "adj_sek": 682.95,
+          "min_t": 17.9,
+          "mean_t": 19.01,
+          "below_floor_h": 0.0,
+          "below_1c_h": 5.08,
+          "overheat_h": 2.92,
+          "preheat_h": 0.0,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "tau_learned": null,
+          "tau_ci": [
+            null,
+            null
+          ],
+          "tau_unc_pct": null,
+          "tau_valid": null,
+          "clean_sessions": null,
+          "ext_rejections": null,
+          "ext_profiles": {},
+          "post_ext": {
+            "episodes": 13,
+            "mean_unwind_min": 10.0,
+            "mean_recovery_min": 282.5,
+            "min_t_after": 17.92,
+            "deg_h_below_03": 0.202
+          }
+        },
+        "tiers": {
+          "tier0": {
+            "kwh": 308.35,
+            "adj_sek": 685.34,
+            "min_t": 17.92,
+            "mean_t": 19.06,
+            "below_floor_h": 0.0,
+            "below_1c_h": 3.92,
+            "overheat_h": 3.08,
+            "preheat_h": 0.0,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 2,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "post_ext": {
+              "episodes": 13,
+              "mean_unwind_min": 125.0,
+              "mean_recovery_min": null,
+              "min_t_after": 17.94,
+              "deg_h_below_03": 0.063
+            },
+            "vs_pi_pct": 3.25,
+            "vs_b2_sek": -2.39,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 2
+          },
+          "tier1": {
+            "kwh": 308.35,
+            "adj_sek": 685.34,
+            "min_t": 17.92,
+            "mean_t": 19.06,
+            "below_floor_h": 0.0,
+            "below_1c_h": 3.92,
+            "overheat_h": 3.08,
+            "preheat_h": 0.0,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 2,
+            "ext_rejections": 2,
+            "ext_profiles": {},
+            "post_ext": {
+              "episodes": 13,
+              "mean_unwind_min": 125.0,
+              "mean_recovery_min": null,
+              "min_t_after": 17.94,
+              "deg_h_below_03": 0.063
+            },
+            "vs_pi_pct": 3.25,
+            "vs_b2_sek": -2.39,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 2
+          },
+          "tier2": {
+            "kwh": 308.67,
+            "adj_sek": 686.21,
+            "min_t": 17.95,
+            "mean_t": 19.08,
+            "below_floor_h": 0.0,
+            "below_1c_h": 4.17,
+            "overheat_h": 11.42,
+            "preheat_h": 0.0,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 1,
+            "ext_rejections": 6,
+            "ext_profiles": {
+              "aux_hp_hall": {
+                "source_id": "aux_hp_hall",
+                "source_kind": "aux_heatpump",
+                "episodes": 0,
+                "typical_peak_c": 0.0,
+                "typical_peak_kw": 0.0,
+                "typical_duration_min": 60.0,
+                "spread_ratio": 0.45,
+                "afterheat_half_life_min": 15.0
+              },
+              "kitchen_stove": {
+                "source_id": "kitchen_stove",
+                "source_kind": "fireplace",
+                "episodes": 14,
+                "typical_peak_c": 2.438,
+                "typical_peak_kw": 0.0,
+                "typical_duration_min": 171.9,
+                "spread_ratio": 0.23,
+                "afterheat_half_life_min": 122.4
+              }
+            },
+            "post_ext": {
+              "episodes": 13,
+              "mean_unwind_min": 125.0,
+              "mean_recovery_min": null,
+              "min_t_after": 17.96,
+              "deg_h_below_03": 0.061
+            },
+            "vs_pi_pct": 3.13,
+            "vs_b2_sek": -3.26,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 1
+          }
+        }
+      },
+      "60h_prior20h_ref_house_dist_preheat_on": {
+        "pi": {
+          "kwh": 304.78,
+          "adj_sek": 708.36,
+          "min_t": 18.56,
+          "mean_t": 19.07,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.25,
+          "preheat_h": 0.0,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "post_ext": {
+            "episodes": 13,
+            "mean_unwind_min": 10.0,
+            "mean_recovery_min": null,
+            "min_t_after": 18.57,
+            "deg_h_below_03": 0.426
+          }
+        },
+        "beta2": {
+          "kwh": 307.21,
+          "adj_sek": 681.52,
+          "min_t": 18.1,
+          "mean_t": 19.04,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 12.08,
+          "preheat_h": 12.0,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "tau_learned": null,
+          "tau_ci": [
+            null,
+            null
+          ],
+          "tau_unc_pct": null,
+          "tau_valid": null,
+          "clean_sessions": null,
+          "ext_rejections": null,
+          "ext_profiles": {},
+          "post_ext": {
+            "episodes": 13,
+            "mean_unwind_min": 10.0,
+            "mean_recovery_min": 375.0,
+            "min_t_after": 18.13,
+            "deg_h_below_03": 0.142
+          }
+        },
+        "tiers": {
+          "tier0": {
+            "kwh": 308.49,
+            "adj_sek": 684.88,
+            "min_t": 18.1,
+            "mean_t": 19.08,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 11.75,
+            "preheat_h": 13.33,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 2,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "post_ext": {
+              "episodes": 13,
+              "mean_unwind_min": 95.0,
+              "mean_recovery_min": null,
+              "min_t_after": 18.12,
+              "deg_h_below_03": 0.047
+            },
+            "vs_pi_pct": 3.31,
+            "vs_b2_sek": -3.36,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 2
+          },
+          "tier1": {
+            "kwh": 308.49,
+            "adj_sek": 684.88,
+            "min_t": 18.1,
+            "mean_t": 19.08,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 11.75,
+            "preheat_h": 13.33,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 2,
+            "ext_rejections": 2,
+            "ext_profiles": {},
+            "post_ext": {
+              "episodes": 13,
+              "mean_unwind_min": 95.0,
+              "mean_recovery_min": null,
+              "min_t_after": 18.12,
+              "deg_h_below_03": 0.047
+            },
+            "vs_pi_pct": 3.31,
+            "vs_b2_sek": -3.36,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 2
+          },
+          "tier2": {
+            "kwh": 308.81,
+            "adj_sek": 685.62,
+            "min_t": 18.13,
+            "mean_t": 19.09,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 13.33,
+            "preheat_h": 13.33,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 1,
+            "ext_rejections": 6,
+            "ext_profiles": {
+              "aux_hp_hall": {
+                "source_id": "aux_hp_hall",
+                "source_kind": "aux_heatpump",
+                "episodes": 0,
+                "typical_peak_c": 0.0,
+                "typical_peak_kw": 0.0,
+                "typical_duration_min": 60.0,
+                "spread_ratio": 0.45,
+                "afterheat_half_life_min": 15.0
+              },
+              "kitchen_stove": {
+                "source_id": "kitchen_stove",
+                "source_kind": "fireplace",
+                "episodes": 14,
+                "typical_peak_c": 2.438,
+                "typical_peak_kw": 0.0,
+                "typical_duration_min": 171.9,
+                "spread_ratio": 0.23,
+                "afterheat_half_life_min": 122.4
+              }
+            },
+            "post_ext": {
+              "episodes": 13,
+              "mean_unwind_min": 95.0,
+              "mean_recovery_min": null,
+              "min_t_after": 18.15,
+              "deg_h_below_03": 0.045
+            },
+            "vs_pi_pct": 3.21,
+            "vs_b2_sek": -4.1,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 1
+          }
+        }
+      }
+    },
+    "rolling_D1_10_to_D11_20": {
+      "45h_matched_clean_preheat_off": {
+        "pi": {
+          "kwh": 263.96,
+          "adj_sek": 698.54,
+          "min_t": 17.82,
+          "mean_t": 18.81,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.08,
+          "preheat_h": 0.0,
+          "min_i_term": -3.88,
+          "frozen_flagged_slots": 0
+        },
+        "beta2": {
+          "kwh": 265.6,
+          "adj_sek": 687.45,
+          "min_t": 17.05,
+          "mean_t": 18.73,
+          "below_floor_h": 0.0,
+          "below_1c_h": 2.5,
+          "overheat_h": 0.0,
+          "preheat_h": 0.0,
+          "min_i_term": -3.59,
+          "frozen_flagged_slots": 0,
+          "tau_learned": null,
+          "tau_ci": [
+            null,
+            null
+          ],
+          "tau_unc_pct": null,
+          "tau_valid": null,
+          "clean_sessions": null,
+          "ext_rejections": null,
+          "ext_profiles": {}
+        },
+        "tiers": {
+          "tier0": {
+            "kwh": 265.72,
+            "adj_sek": 685.67,
+            "min_t": 17.06,
+            "mean_t": 18.74,
+            "below_floor_h": 0.0,
+            "below_1c_h": 2.33,
+            "overheat_h": 0.0,
+            "preheat_h": 0.0,
+            "min_i_term": -3.4,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 49.7,
+            "tau_ci": [
+              46.1,
+              57.0
+            ],
+            "tau_unc_pct": 21.4,
+            "tau_valid": true,
+            "clean_sessions": 6,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 1.84,
+            "vs_b2_sek": 1.78,
+            "train_tau": 49.7,
+            "train_valid": true,
+            "train_unc": 21.4,
+            "train_clean_sessions": 6
+          },
+          "tier1": {
+            "kwh": 265.72,
+            "adj_sek": 685.67,
+            "min_t": 17.06,
+            "mean_t": 18.74,
+            "below_floor_h": 0.0,
+            "below_1c_h": 2.33,
+            "overheat_h": 0.0,
+            "preheat_h": 0.0,
+            "min_i_term": -3.4,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 49.7,
+            "tau_ci": [
+              46.1,
+              57.0
+            ],
+            "tau_unc_pct": 21.4,
+            "tau_valid": true,
+            "clean_sessions": 6,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 1.84,
+            "vs_b2_sek": 1.78,
+            "train_tau": 49.7,
+            "train_valid": true,
+            "train_unc": 21.4,
+            "train_clean_sessions": 6
+          },
+          "tier2": {
+            "kwh": 265.72,
+            "adj_sek": 685.48,
+            "min_t": 17.05,
+            "mean_t": 18.74,
+            "below_floor_h": 0.0,
+            "below_1c_h": 2.33,
+            "overheat_h": 0.0,
+            "preheat_h": 0.0,
+            "min_i_term": -3.45,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 50.7,
+            "tau_ci": [
+              48.9,
+              56.3
+            ],
+            "tau_unc_pct": 14.2,
+            "tau_valid": true,
+            "clean_sessions": 6,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 1.87,
+            "vs_b2_sek": 1.97,
+            "train_tau": 50.7,
+            "train_valid": true,
+            "train_unc": 14.2,
+            "train_clean_sessions": 6
+          }
+        }
+      },
+      "45h_matched_clean_preheat_on": {
+        "pi": {
+          "kwh": 263.96,
+          "adj_sek": 698.54,
+          "min_t": 17.82,
+          "mean_t": 18.81,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.08,
+          "preheat_h": 0.0,
+          "min_i_term": -3.88,
+          "frozen_flagged_slots": 0
+        },
+        "beta2": {
+          "kwh": 264.94,
+          "adj_sek": 682.57,
+          "min_t": 17.29,
+          "mean_t": 18.76,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.08,
+          "preheat_h": 19.33,
+          "min_i_term": -4.17,
+          "frozen_flagged_slots": 0,
+          "tau_learned": null,
+          "tau_ci": [
+            null,
+            null
+          ],
+          "tau_unc_pct": null,
+          "tau_valid": null,
+          "clean_sessions": null,
+          "ext_rejections": null,
+          "ext_profiles": {}
+        },
+        "tiers": {
+          "tier0": {
+            "kwh": 264.99,
+            "adj_sek": 681.98,
+            "min_t": 17.28,
+            "mean_t": 18.75,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 0.08,
+            "preheat_h": 19.5,
+            "min_i_term": -4.17,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 51.1,
+            "tau_ci": [
+              51.0,
+              58.3
+            ],
+            "tau_unc_pct": 12.5,
+            "tau_valid": true,
+            "clean_sessions": 6,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 2.37,
+            "vs_b2_sek": 0.59,
+            "train_tau": 51.1,
+            "train_valid": true,
+            "train_unc": 12.5,
+            "train_clean_sessions": 6
+          },
+          "tier1": {
+            "kwh": 264.99,
+            "adj_sek": 681.98,
+            "min_t": 17.28,
+            "mean_t": 18.75,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 0.08,
+            "preheat_h": 19.5,
+            "min_i_term": -4.17,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 51.1,
+            "tau_ci": [
+              51.0,
+              58.3
+            ],
+            "tau_unc_pct": 12.5,
+            "tau_valid": true,
+            "clean_sessions": 6,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 2.37,
+            "vs_b2_sek": 0.59,
+            "train_tau": 51.1,
+            "train_valid": true,
+            "train_unc": 12.5,
+            "train_clean_sessions": 6
+          },
+          "tier2": {
+            "kwh": 264.99,
+            "adj_sek": 681.98,
+            "min_t": 17.28,
+            "mean_t": 18.75,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 0.08,
+            "preheat_h": 19.5,
+            "min_i_term": -4.17,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 51.1,
+            "tau_ci": [
+              51.0,
+              59.2
+            ],
+            "tau_unc_pct": 13.9,
+            "tau_valid": true,
+            "clean_sessions": 6,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 2.37,
+            "vs_b2_sek": 0.59,
+            "train_tau": 51.1,
+            "train_valid": true,
+            "train_unc": 13.9,
+            "train_clean_sessions": 6
+          }
+        }
+      },
+      "60h_prior20h_ref_house_dist_preheat_off": {
+        "pi": {
+          "kwh": 233.79,
+          "adj_sek": 602.23,
+          "min_t": 17.8,
+          "mean_t": 18.89,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.08,
+          "preheat_h": 0.0,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "post_ext": {
+            "episodes": 9,
+            "mean_unwind_min": 10.0,
+            "mean_recovery_min": null,
+            "min_t_after": 17.83,
+            "deg_h_below_03": 0.056
+          }
+        },
+        "beta2": {
+          "kwh": 233.9,
+          "adj_sek": 596.46,
+          "min_t": 17.75,
+          "mean_t": 18.88,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.08,
+          "preheat_h": 0.0,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "tau_learned": null,
+          "tau_ci": [
+            null,
+            null
+          ],
+          "tau_unc_pct": null,
+          "tau_valid": null,
+          "clean_sessions": null,
+          "ext_rejections": null,
+          "ext_profiles": {},
+          "post_ext": {
+            "episodes": 9,
+            "mean_unwind_min": 10.0,
+            "mean_recovery_min": 440.0,
+            "min_t_after": 17.75,
+            "deg_h_below_03": 0.057
+          }
+        },
+        "tiers": {
+          "tier0": {
+            "kwh": 236.16,
+            "adj_sek": 592.4,
+            "min_t": 17.74,
+            "mean_t": 18.88,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 2.25,
+            "preheat_h": 0.0,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 72.4,
+            "tau_ci": [
+              67.8,
+              80.4
+            ],
+            "tau_unc_pct": 17.3,
+            "tau_valid": true,
+            "clean_sessions": 5,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "post_ext": {
+              "episodes": 9,
+              "mean_unwind_min": 147.5,
+              "mean_recovery_min": null,
+              "min_t_after": 17.74,
+              "deg_h_below_03": 0.659
+            },
+            "vs_pi_pct": 1.63,
+            "vs_b2_sek": 4.06,
+            "train_tau": 72.4,
+            "train_valid": true,
+            "train_unc": 17.3,
+            "train_clean_sessions": 5
+          },
+          "tier1": {
+            "kwh": 236.16,
+            "adj_sek": 592.4,
+            "min_t": 17.74,
+            "mean_t": 18.88,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 2.25,
+            "preheat_h": 0.0,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 72.4,
+            "tau_ci": [
+              67.8,
+              80.4
+            ],
+            "tau_unc_pct": 17.3,
+            "tau_valid": true,
+            "clean_sessions": 5,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "post_ext": {
+              "episodes": 9,
+              "mean_unwind_min": 147.5,
+              "mean_recovery_min": null,
+              "min_t_after": 17.74,
+              "deg_h_below_03": 0.659
+            },
+            "vs_pi_pct": 1.63,
+            "vs_b2_sek": 4.06,
+            "train_tau": 72.4,
+            "train_valid": true,
+            "train_unc": 17.3,
+            "train_clean_sessions": 5
+          },
+          "tier2": {
+            "kwh": 236.22,
+            "adj_sek": 592.27,
+            "min_t": 17.73,
+            "mean_t": 18.88,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 2.25,
+            "preheat_h": 0.0,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 74.3,
+            "tau_ci": [
+              71.5,
+              87.3
+            ],
+            "tau_unc_pct": 18.8,
+            "tau_valid": true,
+            "clean_sessions": 5,
+            "ext_rejections": 0,
+            "ext_profiles": {
+              "kitchen_stove": {
+                "source_id": "kitchen_stove",
+                "source_kind": "fireplace",
+                "episodes": 9,
+                "typical_peak_c": 2.089,
+                "typical_peak_kw": 0.0,
+                "typical_duration_min": 178.6,
+                "spread_ratio": 0.242,
+                "afterheat_half_life_min": 111.1
+              },
+              "aux_hp_hall": {
+                "source_id": "aux_hp_hall",
+                "source_kind": "aux_heatpump",
+                "episodes": 1,
+                "typical_peak_c": 0.0,
+                "typical_peak_kw": 1.231,
+                "typical_duration_min": 13400.0,
+                "spread_ratio": 0.45,
+                "afterheat_half_life_min": 15.0
+              }
+            },
+            "post_ext": {
+              "episodes": 9,
+              "mean_unwind_min": 10.0,
+              "mean_recovery_min": null,
+              "min_t_after": 17.73,
+              "deg_h_below_03": 0.641
+            },
+            "vs_pi_pct": 1.65,
+            "vs_b2_sek": 4.19,
+            "train_tau": 74.3,
+            "train_valid": true,
+            "train_unc": 18.8,
+            "train_clean_sessions": 5
+          }
+        }
+      },
+      "60h_prior20h_ref_house_dist_preheat_on": {
+        "pi": {
+          "kwh": 233.79,
+          "adj_sek": 602.23,
+          "min_t": 17.8,
+          "mean_t": 18.89,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.08,
+          "preheat_h": 0.0,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "post_ext": {
+            "episodes": 9,
+            "mean_unwind_min": 10.0,
+            "mean_recovery_min": null,
+            "min_t_after": 17.83,
+            "deg_h_below_03": 0.056
+          }
+        },
+        "beta2": {
+          "kwh": 233.77,
+          "adj_sek": 593.96,
+          "min_t": 17.79,
+          "mean_t": 18.88,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.08,
+          "preheat_h": 7.92,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "tau_learned": null,
+          "tau_ci": [
+            null,
+            null
+          ],
+          "tau_unc_pct": null,
+          "tau_valid": null,
+          "clean_sessions": null,
+          "ext_rejections": null,
+          "ext_profiles": {},
+          "post_ext": {
+            "episodes": 9,
+            "mean_unwind_min": 10.0,
+            "mean_recovery_min": 385.0,
+            "min_t_after": 17.79,
+            "deg_h_below_03": 0.012
+          }
+        },
+        "tiers": {
+          "tier0": {
+            "kwh": 235.48,
+            "adj_sek": 588.84,
+            "min_t": 17.75,
+            "mean_t": 18.88,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 2.42,
+            "preheat_h": 19.17,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 71.1,
+            "tau_ci": [
+              68.1,
+              78.2
+            ],
+            "tau_unc_pct": 13.8,
+            "tau_valid": true,
+            "clean_sessions": 5,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "post_ext": {
+              "episodes": 9,
+              "mean_unwind_min": 10.0,
+              "mean_recovery_min": null,
+              "min_t_after": 17.75,
+              "deg_h_below_03": 0.394
+            },
+            "vs_pi_pct": 2.22,
+            "vs_b2_sek": 5.12,
+            "train_tau": 71.1,
+            "train_valid": true,
+            "train_unc": 13.8,
+            "train_clean_sessions": 5
+          },
+          "tier1": {
+            "kwh": 235.48,
+            "adj_sek": 588.84,
+            "min_t": 17.75,
+            "mean_t": 18.88,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 2.42,
+            "preheat_h": 19.17,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 71.1,
+            "tau_ci": [
+              68.1,
+              78.2
+            ],
+            "tau_unc_pct": 13.8,
+            "tau_valid": true,
+            "clean_sessions": 5,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "post_ext": {
+              "episodes": 9,
+              "mean_unwind_min": 10.0,
+              "mean_recovery_min": null,
+              "min_t_after": 17.75,
+              "deg_h_below_03": 0.394
+            },
+            "vs_pi_pct": 2.22,
+            "vs_b2_sek": 5.12,
+            "train_tau": 71.1,
+            "train_valid": true,
+            "train_unc": 13.8,
+            "train_clean_sessions": 5
+          },
+          "tier2": {
+            "kwh": 235.53,
+            "adj_sek": 588.68,
+            "min_t": 17.75,
+            "mean_t": 18.88,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 2.25,
+            "preheat_h": 19.75,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": 72.2,
+            "tau_ci": [
+              70.2,
+              74.2
+            ],
+            "tau_unc_pct": 5.6,
+            "tau_valid": true,
+            "clean_sessions": 5,
+            "ext_rejections": 0,
+            "ext_profiles": {
+              "kitchen_stove": {
+                "source_id": "kitchen_stove",
+                "source_kind": "fireplace",
+                "episodes": 9,
+                "typical_peak_c": 2.089,
+                "typical_peak_kw": 0.0,
+                "typical_duration_min": 178.6,
+                "spread_ratio": 0.227,
+                "afterheat_half_life_min": 111.1
+              },
+              "aux_hp_hall": {
+                "source_id": "aux_hp_hall",
+                "source_kind": "aux_heatpump",
+                "episodes": 1,
+                "typical_peak_c": 0.0,
+                "typical_peak_kw": 1.231,
+                "typical_duration_min": 13400.0,
+                "spread_ratio": 0.45,
+                "afterheat_half_life_min": 15.0
+              }
+            },
+            "post_ext": {
+              "episodes": 9,
+              "mean_unwind_min": 145.0,
+              "mean_recovery_min": null,
+              "min_t_after": 17.75,
+              "deg_h_below_03": 0.905
+            },
+            "vs_pi_pct": 2.25,
+            "vs_b2_sek": 5.28,
+            "train_tau": 72.2,
+            "train_valid": true,
+            "train_unc": 5.6,
+            "train_clean_sessions": 5
+          }
+        }
+      }
+    },
+    "rolling_D11_20_to_D21_30": {
+      "45h_matched_clean_preheat_off": {
+        "pi": {
+          "kwh": 213.7,
+          "adj_sek": 495.54,
+          "min_t": 17.53,
+          "mean_t": 18.0,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.0,
+          "preheat_h": 0.0,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0
+        },
+        "beta2": {
+          "kwh": 214.35,
+          "adj_sek": 474.85,
+          "min_t": 16.98,
+          "mean_t": 17.89,
+          "below_floor_h": 0.0,
+          "below_1c_h": 1.67,
+          "overheat_h": 0.0,
+          "preheat_h": 0.0,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "tau_learned": null,
+          "tau_ci": [
+            null,
+            null
+          ],
+          "tau_unc_pct": null,
+          "tau_valid": null,
+          "clean_sessions": null,
+          "ext_rejections": null,
+          "ext_profiles": {}
+        },
+        "tiers": {
+          "tier0": {
+            "kwh": 214.45,
+            "adj_sek": 474.49,
+            "min_t": 16.96,
+            "mean_t": 17.91,
+            "below_floor_h": 0.0,
+            "below_1c_h": 2.75,
+            "overheat_h": 0.0,
+            "preheat_h": 0.0,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 2,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 4.25,
+            "vs_b2_sek": 0.36,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 2
+          },
+          "tier1": {
+            "kwh": 214.45,
+            "adj_sek": 474.49,
+            "min_t": 16.96,
+            "mean_t": 17.91,
+            "below_floor_h": 0.0,
+            "below_1c_h": 2.75,
+            "overheat_h": 0.0,
+            "preheat_h": 0.0,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 2,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 4.25,
+            "vs_b2_sek": 0.36,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 2
+          },
+          "tier2": {
+            "kwh": 214.45,
+            "adj_sek": 474.49,
+            "min_t": 16.96,
+            "mean_t": 17.91,
+            "below_floor_h": 0.0,
+            "below_1c_h": 2.75,
+            "overheat_h": 0.0,
+            "preheat_h": 0.0,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 2,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 4.25,
+            "vs_b2_sek": 0.36,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 2
+          }
+        }
+      },
+      "45h_matched_clean_preheat_on": {
+        "pi": {
+          "kwh": 213.7,
+          "adj_sek": 495.54,
+          "min_t": 17.53,
+          "mean_t": 18.0,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.0,
+          "preheat_h": 0.0,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0
+        },
+        "beta2": {
+          "kwh": 214.12,
+          "adj_sek": 472.63,
+          "min_t": 16.99,
+          "mean_t": 17.89,
+          "below_floor_h": 0.0,
+          "below_1c_h": 1.33,
+          "overheat_h": 0.0,
+          "preheat_h": 11.25,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "tau_learned": null,
+          "tau_ci": [
+            null,
+            null
+          ],
+          "tau_unc_pct": null,
+          "tau_valid": null,
+          "clean_sessions": null,
+          "ext_rejections": null,
+          "ext_profiles": {}
+        },
+        "tiers": {
+          "tier0": {
+            "kwh": 214.32,
+            "adj_sek": 472.84,
+            "min_t": 16.96,
+            "mean_t": 17.91,
+            "below_floor_h": 0.0,
+            "below_1c_h": 2.58,
+            "overheat_h": 0.0,
+            "preheat_h": 10.08,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 2,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 4.58,
+            "vs_b2_sek": -0.21,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 2
+          },
+          "tier1": {
+            "kwh": 214.32,
+            "adj_sek": 472.84,
+            "min_t": 16.96,
+            "mean_t": 17.91,
+            "below_floor_h": 0.0,
+            "below_1c_h": 2.58,
+            "overheat_h": 0.0,
+            "preheat_h": 10.08,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 2,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 4.58,
+            "vs_b2_sek": -0.21,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 2
+          },
+          "tier2": {
+            "kwh": 214.32,
+            "adj_sek": 472.84,
+            "min_t": 16.96,
+            "mean_t": 17.91,
+            "below_floor_h": 0.0,
+            "below_1c_h": 2.58,
+            "overheat_h": 0.0,
+            "preheat_h": 10.08,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 2,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "vs_pi_pct": 4.58,
+            "vs_b2_sek": -0.21,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 2
+          }
+        }
+      },
+      "60h_prior20h_ref_house_dist_preheat_off": {
+        "pi": {
+          "kwh": 170.91,
+          "adj_sek": 402.08,
+          "min_t": 17.57,
+          "mean_t": 18.13,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.0,
+          "preheat_h": 0.0,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "post_ext": {
+            "episodes": 22,
+            "mean_unwind_min": 10.0,
+            "mean_recovery_min": null,
+            "min_t_after": 17.61,
+            "deg_h_below_03": 0.104
+          }
+        },
+        "beta2": {
+          "kwh": 169.17,
+          "adj_sek": 383.88,
+          "min_t": 17.2,
+          "mean_t": 18.04,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.0,
+          "preheat_h": 0.0,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "tau_learned": null,
+          "tau_ci": [
+            null,
+            null
+          ],
+          "tau_unc_pct": null,
+          "tau_valid": null,
+          "clean_sessions": null,
+          "ext_rejections": null,
+          "ext_profiles": {},
+          "post_ext": {
+            "episodes": 22,
+            "mean_unwind_min": 10.6,
+            "mean_recovery_min": 315.0,
+            "min_t_after": 17.2,
+            "deg_h_below_03": 3.013
+          }
+        },
+        "tiers": {
+          "tier0": {
+            "kwh": 171.09,
+            "adj_sek": 393.99,
+            "min_t": 17.25,
+            "mean_t": 18.12,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 0.0,
+            "preheat_h": 0.0,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 1,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "post_ext": {
+              "episodes": 22,
+              "mean_unwind_min": 50.0,
+              "mean_recovery_min": null,
+              "min_t_after": 17.25,
+              "deg_h_below_03": 2.496
+            },
+            "vs_pi_pct": 2.01,
+            "vs_b2_sek": -10.11,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 1
+          },
+          "tier1": {
+            "kwh": 171.09,
+            "adj_sek": 393.99,
+            "min_t": 17.25,
+            "mean_t": 18.12,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 0.0,
+            "preheat_h": 0.0,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 1,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "post_ext": {
+              "episodes": 22,
+              "mean_unwind_min": 50.0,
+              "mean_recovery_min": null,
+              "min_t_after": 17.25,
+              "deg_h_below_03": 2.496
+            },
+            "vs_pi_pct": 2.01,
+            "vs_b2_sek": -10.11,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 1
+          },
+          "tier2": {
+            "kwh": 171.23,
+            "adj_sek": 393.92,
+            "min_t": 17.25,
+            "mean_t": 18.14,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 0.0,
+            "preheat_h": 0.0,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 1,
+            "ext_rejections": 0,
+            "ext_profiles": {
+              "kitchen_stove": {
+                "source_id": "kitchen_stove",
+                "source_kind": "fireplace",
+                "episodes": 13,
+                "typical_peak_c": 1.879,
+                "typical_peak_kw": 0.0,
+                "typical_duration_min": 138.0,
+                "spread_ratio": 0.274,
+                "afterheat_half_life_min": 122.0
+              },
+              "aux_hp_hall": {
+                "source_id": "aux_hp_hall",
+                "source_kind": "aux_heatpump",
+                "episodes": 0,
+                "typical_peak_c": 0.0,
+                "typical_peak_kw": 0.0,
+                "typical_duration_min": 60.0,
+                "spread_ratio": 0.45,
+                "afterheat_half_life_min": 15.0
+              }
+            },
+            "post_ext": {
+              "episodes": 22,
+              "mean_unwind_min": 50.4,
+              "mean_recovery_min": null,
+              "min_t_after": 17.25,
+              "deg_h_below_03": 2.466
+            },
+            "vs_pi_pct": 2.03,
+            "vs_b2_sek": -10.04,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 1
+          }
+        }
+      },
+      "60h_prior20h_ref_house_dist_preheat_on": {
+        "pi": {
+          "kwh": 170.91,
+          "adj_sek": 402.08,
+          "min_t": 17.57,
+          "mean_t": 18.13,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.0,
+          "preheat_h": 0.0,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "post_ext": {
+            "episodes": 22,
+            "mean_unwind_min": 10.0,
+            "mean_recovery_min": null,
+            "min_t_after": 17.61,
+            "deg_h_below_03": 0.104
+          }
+        },
+        "beta2": {
+          "kwh": 169.63,
+          "adj_sek": 386.84,
+          "min_t": 17.21,
+          "mean_t": 18.07,
+          "below_floor_h": 0.0,
+          "below_1c_h": 0.0,
+          "overheat_h": 0.0,
+          "preheat_h": 6.17,
+          "min_i_term": -6.0,
+          "frozen_flagged_slots": 0,
+          "tau_learned": null,
+          "tau_ci": [
+            null,
+            null
+          ],
+          "tau_unc_pct": null,
+          "tau_valid": null,
+          "clean_sessions": null,
+          "ext_rejections": null,
+          "ext_profiles": {},
+          "post_ext": {
+            "episodes": 22,
+            "mean_unwind_min": 11.9,
+            "mean_recovery_min": 140.0,
+            "min_t_after": 17.21,
+            "deg_h_below_03": 2.809
+          }
+        },
+        "tiers": {
+          "tier0": {
+            "kwh": 170.98,
+            "adj_sek": 392.2,
+            "min_t": 17.25,
+            "mean_t": 18.12,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 0.0,
+            "preheat_h": 6.33,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 1,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "post_ext": {
+              "episodes": 22,
+              "mean_unwind_min": 50.0,
+              "mean_recovery_min": null,
+              "min_t_after": 17.25,
+              "deg_h_below_03": 2.493
+            },
+            "vs_pi_pct": 2.46,
+            "vs_b2_sek": -5.36,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 1
+          },
+          "tier1": {
+            "kwh": 170.98,
+            "adj_sek": 392.2,
+            "min_t": 17.25,
+            "mean_t": 18.12,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 0.0,
+            "preheat_h": 6.33,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 1,
+            "ext_rejections": 0,
+            "ext_profiles": {},
+            "post_ext": {
+              "episodes": 22,
+              "mean_unwind_min": 50.0,
+              "mean_recovery_min": null,
+              "min_t_after": 17.25,
+              "deg_h_below_03": 2.493
+            },
+            "vs_pi_pct": 2.46,
+            "vs_b2_sek": -5.36,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 1
+          },
+          "tier2": {
+            "kwh": 171.15,
+            "adj_sek": 392.3,
+            "min_t": 17.25,
+            "mean_t": 18.13,
+            "below_floor_h": 0.0,
+            "below_1c_h": 0.0,
+            "overheat_h": 2.75,
+            "preheat_h": 6.33,
+            "min_i_term": -6.0,
+            "frozen_flagged_slots": 0,
+            "tau_learned": null,
+            "tau_ci": [
+              null,
+              null
+            ],
+            "tau_unc_pct": null,
+            "tau_valid": false,
+            "clean_sessions": 1,
+            "ext_rejections": 0,
+            "ext_profiles": {
+              "kitchen_stove": {
+                "source_id": "kitchen_stove",
+                "source_kind": "fireplace",
+                "episodes": 13,
+                "typical_peak_c": 1.879,
+                "typical_peak_kw": 0.0,
+                "typical_duration_min": 138.0,
+                "spread_ratio": 0.274,
+                "afterheat_half_life_min": 122.0
+              },
+              "aux_hp_hall": {
+                "source_id": "aux_hp_hall",
+                "source_kind": "aux_heatpump",
+                "episodes": 0,
+                "typical_peak_c": 0.0,
+                "typical_peak_kw": 0.0,
+                "typical_duration_min": 60.0,
+                "spread_ratio": 0.45,
+                "afterheat_half_life_min": 15.0
+              }
+            },
+            "post_ext": {
+              "episodes": 22,
+              "mean_unwind_min": 50.4,
+              "mean_recovery_min": null,
+              "min_t_after": 17.25,
+              "deg_h_below_03": 2.458
+            },
+            "vs_pi_pct": 2.43,
+            "vs_b2_sek": -5.46,
+            "train_tau": null,
+            "train_valid": false,
+            "train_unc": null,
+            "train_clean_sessions": 1
+          }
+        }
+      }
+    }
+  },
+  "bm3_buildings_30d": {
+    "15h_matched_preheat_off": {
+      "beta2": {
+        "kwh": 698.75,
+        "adj_sek": 1707.24,
+        "min_t": 16.84,
+        "mean_t": 18.51,
+        "below_floor_h": 0.0,
+        "below_1c_h": 24.5,
+        "overheat_h": 0.83,
+        "preheat_h": 0.0,
+        "min_i_term": -4.97,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {}
+      },
+      "v320_continuous": {
+        "kwh": 699.49,
+        "adj_sek": 1709.89,
+        "min_t": 16.84,
+        "mean_t": 18.52,
+        "below_floor_h": 0.0,
+        "below_1c_h": 22.5,
+        "overheat_h": 0.75,
+        "preheat_h": 0.0,
+        "min_i_term": -4.94,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": false,
+        "clean_sessions": 2,
+        "ext_rejections": 0,
+        "ext_profiles": {},
+        "vs_b2_sek": -2.65
+      },
+      "v320_quantized_0_1C": {
+        "kwh": 699.3,
+        "adj_sek": 1709.52,
+        "min_t": 16.85,
+        "mean_t": 18.52,
+        "below_floor_h": 0.0,
+        "below_1c_h": 22.0,
+        "overheat_h": 0.75,
+        "preheat_h": 0.0,
+        "min_i_term": -4.94,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": false,
+        "clean_sessions": 2,
+        "ext_rejections": 0,
+        "ext_profiles": {},
+        "vs_b2_sek": -2.28
+      }
+    },
+    "15h_prior_80h_preheat_off": {
+      "beta2": {
+        "kwh": 693.95,
+        "adj_sek": 1671.8,
+        "min_t": 16.82,
+        "mean_t": 18.37,
+        "below_floor_h": 0.0,
+        "below_1c_h": 74.5,
+        "overheat_h": 1.58,
+        "preheat_h": 0.0,
+        "min_i_term": -2.21,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {}
+      },
+      "v320_continuous": {
+        "kwh": 694.84,
+        "adj_sek": 1674.3,
+        "min_t": 16.83,
+        "mean_t": 18.39,
+        "below_floor_h": 0.0,
+        "below_1c_h": 70.33,
+        "overheat_h": 1.5,
+        "preheat_h": 0.0,
+        "min_i_term": -2.4,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": false,
+        "clean_sessions": 2,
+        "ext_rejections": 0,
+        "ext_profiles": {},
+        "vs_b2_sek": -2.5
+      },
+      "v320_quantized_0_1C": {
+        "kwh": 694.91,
+        "adj_sek": 1674.67,
+        "min_t": 16.84,
+        "mean_t": 18.39,
+        "below_floor_h": 0.0,
+        "below_1c_h": 69.33,
+        "overheat_h": 1.42,
+        "preheat_h": 0.0,
+        "min_i_term": -2.38,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": false,
+        "clean_sessions": 2,
+        "ext_rejections": 0,
+        "ext_profiles": {},
+        "vs_b2_sek": -2.87
+      }
+    },
+    "15h_prior_80h_preheat_on": {
+      "beta2": {
+        "kwh": 695.89,
+        "adj_sek": 1676.56,
+        "min_t": 16.83,
+        "mean_t": 18.41,
+        "below_floor_h": 0.0,
+        "below_1c_h": 59.33,
+        "overheat_h": 1.67,
+        "preheat_h": 60.92,
+        "min_i_term": -2.29,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {}
+      },
+      "v320_continuous": {
+        "kwh": 696.27,
+        "adj_sek": 1677.77,
+        "min_t": 16.82,
+        "mean_t": 18.42,
+        "below_floor_h": 0.0,
+        "below_1c_h": 58.17,
+        "overheat_h": 1.67,
+        "preheat_h": 59.58,
+        "min_i_term": -2.29,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 16.4,
+        "tau_ci": [
+          15.7,
+          17.8
+        ],
+        "tau_unc_pct": 12.8,
+        "tau_valid": true,
+        "clean_sessions": 3,
+        "ext_rejections": 0,
+        "ext_profiles": {},
+        "vs_b2_sek": -1.21
+      },
+      "v320_quantized_0_1C": {
+        "kwh": 696.3,
+        "adj_sek": 1677.6,
+        "min_t": 16.84,
+        "mean_t": 18.42,
+        "below_floor_h": 0.0,
+        "below_1c_h": 59.58,
+        "overheat_h": 1.67,
+        "preheat_h": 59.83,
+        "min_i_term": -2.35,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 17.1,
+        "tau_ci": [
+          16.1,
+          19.3
+        ],
+        "tau_unc_pct": 18.3,
+        "tau_valid": true,
+        "clean_sessions": 3,
+        "ext_rejections": 0,
+        "ext_profiles": {},
+        "vs_b2_sek": -1.04
+      }
+    },
+    "45h_prior_15h_preheat_on": {
+      "beta2": {
+        "kwh": 700.81,
+        "adj_sek": 1694.14,
+        "min_t": 17.11,
+        "mean_t": 18.55,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.5,
+        "overheat_h": 3.0,
+        "preheat_h": 16.75,
+        "min_i_term": -3.74,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {}
+      },
+      "v320_continuous": {
+        "kwh": 703.76,
+        "adj_sek": 1670.56,
+        "min_t": 16.97,
+        "mean_t": 18.52,
+        "below_floor_h": 0.0,
+        "below_1c_h": 5.33,
+        "overheat_h": 3.17,
+        "preheat_h": 40.75,
+        "min_i_term": -3.92,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 45.1,
+        "tau_ci": [
+          44.7,
+          52.7
+        ],
+        "tau_unc_pct": 15.7,
+        "tau_valid": true,
+        "clean_sessions": 12,
+        "ext_rejections": 0,
+        "ext_profiles": {},
+        "vs_b2_sek": 23.58
+      },
+      "v320_quantized_0_1C": {
+        "kwh": 703.72,
+        "adj_sek": 1670.35,
+        "min_t": 16.96,
+        "mean_t": 18.52,
+        "below_floor_h": 0.0,
+        "below_1c_h": 5.75,
+        "overheat_h": 3.17,
+        "preheat_h": 40.58,
+        "min_i_term": -4.03,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 49.0,
+        "tau_ci": [
+          45.9,
+          57.0
+        ],
+        "tau_unc_pct": 21.6,
+        "tau_valid": true,
+        "clean_sessions": 12,
+        "ext_rejections": 0,
+        "ext_profiles": {},
+        "vs_b2_sek": 23.79
+      }
+    },
+    "45h_matched_preheat_off": {
+      "beta2": {
+        "kwh": 704.04,
+        "adj_sek": 1673.1,
+        "min_t": 16.98,
+        "mean_t": 18.49,
+        "below_floor_h": 0.0,
+        "below_1c_h": 10.25,
+        "overheat_h": 3.08,
+        "preheat_h": 0.0,
+        "min_i_term": -3.55,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {}
+      },
+      "v320_continuous": {
+        "kwh": 705.01,
+        "adj_sek": 1670.63,
+        "min_t": 16.96,
+        "mean_t": 18.5,
+        "below_floor_h": 0.0,
+        "below_1c_h": 9.5,
+        "overheat_h": 3.08,
+        "preheat_h": 0.0,
+        "min_i_term": -3.44,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 48.7,
+        "tau_ci": [
+          44.8,
+          51.1
+        ],
+        "tau_unc_pct": 13.6,
+        "tau_valid": true,
+        "clean_sessions": 11,
+        "ext_rejections": 0,
+        "ext_profiles": {},
+        "vs_b2_sek": 2.47
+      },
+      "v320_quantized_0_1C": {
+        "kwh": 704.86,
+        "adj_sek": 1669.68,
+        "min_t": 16.95,
+        "mean_t": 18.5,
+        "below_floor_h": 0.0,
+        "below_1c_h": 9.92,
+        "overheat_h": 3.08,
+        "preheat_h": 0.0,
+        "min_i_term": -3.47,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 51.2,
+        "tau_ci": [
+          50.0,
+          55.0
+        ],
+        "tau_unc_pct": 9.7,
+        "tau_valid": true,
+        "clean_sessions": 11,
+        "ext_rejections": 0,
+        "ext_profiles": {},
+        "vs_b2_sek": 3.42
+      }
+    },
+    "45h_prior_90h_preheat_off": {
+      "beta2": {
+        "kwh": 705.22,
+        "adj_sek": 1667.57,
+        "min_t": 16.93,
+        "mean_t": 18.48,
+        "below_floor_h": 0.0,
+        "below_1c_h": 18.08,
+        "overheat_h": 3.08,
+        "preheat_h": 0.0,
+        "min_i_term": -4.13,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {}
+      },
+      "v320_continuous": {
+        "kwh": 705.31,
+        "adj_sek": 1668.4,
+        "min_t": 16.96,
+        "mean_t": 18.5,
+        "below_floor_h": 0.0,
+        "below_1c_h": 11.75,
+        "overheat_h": 3.08,
+        "preheat_h": 0.0,
+        "min_i_term": -3.74,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 48.4,
+        "tau_ci": [
+          45.1,
+          52.4
+        ],
+        "tau_unc_pct": 15.3,
+        "tau_valid": true,
+        "clean_sessions": 13,
+        "ext_rejections": 0,
+        "ext_profiles": {},
+        "vs_b2_sek": -0.83
+      },
+      "v320_quantized_0_1C": {
+        "kwh": 705.24,
+        "adj_sek": 1667.65,
+        "min_t": 16.95,
+        "mean_t": 18.5,
+        "below_floor_h": 0.0,
+        "below_1c_h": 10.33,
+        "overheat_h": 3.08,
+        "preheat_h": 0.0,
+        "min_i_term": -3.74,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 49.5,
+        "tau_ci": [
+          47.6,
+          54.2
+        ],
+        "tau_unc_pct": 12.9,
+        "tau_valid": true,
+        "clean_sessions": 13,
+        "ext_rejections": 0,
+        "ext_profiles": {},
+        "vs_b2_sek": -0.08
+      }
+    },
+    "90h_prior_20h_preheat_on": {
+      "beta2": {
+        "kwh": 701.13,
+        "adj_sek": 1691.11,
+        "min_t": 17.29,
+        "mean_t": 18.56,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 3.08,
+        "preheat_h": 22.75,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {}
+      },
+      "v320_continuous": {
+        "kwh": 705.79,
+        "adj_sek": 1665.73,
+        "min_t": 17.21,
+        "mean_t": 18.55,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 2.75,
+        "preheat_h": 46.42,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 93.3,
+        "tau_ci": [
+          89.8,
+          100.0
+        ],
+        "tau_unc_pct": 15.5,
+        "tau_valid": true,
+        "clean_sessions": 18,
+        "ext_rejections": 0,
+        "ext_profiles": {},
+        "vs_b2_sek": 25.38
+      },
+      "v320_quantized_0_1C": {
+        "kwh": 706.02,
+        "adj_sek": 1665.88,
+        "min_t": 17.22,
+        "mean_t": 18.55,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 2.92,
+        "preheat_h": 46.92,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 100.0,
+        "tau_ci": [
+          98.8,
+          100.0
+        ],
+        "tau_unc_pct": 15.0,
+        "tau_valid": true,
+        "clean_sessions": 18,
+        "ext_rejections": 0,
+        "ext_profiles": {},
+        "vs_b2_sek": 25.23
+      }
+    },
+    "90h_matched_preheat_on": {
+      "beta2": {
+        "kwh": 707.08,
+        "adj_sek": 1661.82,
+        "min_t": 17.22,
+        "mean_t": 18.55,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 3.17,
+        "preheat_h": 51.92,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {}
+      },
+      "v320_continuous": {
+        "kwh": 707.11,
+        "adj_sek": 1661.66,
+        "min_t": 17.22,
+        "mean_t": 18.55,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 3.17,
+        "preheat_h": 51.5,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 90.6,
+        "tau_ci": [
+          89.5,
+          100.0
+        ],
+        "tau_unc_pct": 14.9,
+        "tau_valid": true,
+        "clean_sessions": 18,
+        "ext_rejections": 0,
+        "ext_profiles": {},
+        "vs_b2_sek": 0.16
+      },
+      "v320_quantized_0_1C": {
+        "kwh": 707.15,
+        "adj_sek": 1661.6,
+        "min_t": 17.22,
+        "mean_t": 18.55,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 3.17,
+        "preheat_h": 52.42,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 100.0,
+        "tau_ci": [
+          94.7,
+          100.0
+        ],
+        "tau_unc_pct": 15.3,
+        "tau_valid": true,
+        "clean_sessions": 18,
+        "ext_rejections": 0,
+        "ext_profiles": {},
+        "vs_b2_sek": 0.22
+      }
+    }
+  },
+  "bm3_heat_source_profiles_30d": {
+    "braskamin_preheat_off": {
+      "beta2": {
+        "kwh": 672.27,
+        "adj_sek": 1608.62,
+        "min_t": 16.96,
+        "mean_t": 18.5,
+        "below_floor_h": 0.0,
+        "below_1c_h": 14.0,
+        "overheat_h": 8.17,
+        "preheat_h": 0.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {},
+        "post_ext": {
+          "episodes": 10,
+          "mean_unwind_min": 183.0,
+          "mean_recovery_min": 317.5,
+          "min_t_after": 17.72,
+          "deg_h_below_03": 1.767
+        }
+      },
+      "v320": {
+        "kwh": 674.09,
+        "adj_sek": 1609.5,
+        "min_t": 17.02,
+        "mean_t": 18.54,
+        "below_floor_h": 0.0,
+        "below_1c_h": 6.25,
+        "overheat_h": 8.17,
+        "preheat_h": 0.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 45.8,
+        "tau_ci": [
+          44.9,
+          49.7
+        ],
+        "tau_unc_pct": 10.1,
+        "tau_valid": true,
+        "clean_sessions": 8,
+        "ext_rejections": 9,
+        "ext_profiles": {
+          "braskamin": {
+            "source_id": "braskamin",
+            "source_kind": "fireplace",
+            "episodes": 10,
+            "typical_peak_c": 6.806,
+            "typical_peak_kw": 0.0,
+            "typical_duration_min": 180.0,
+            "spread_ratio": 0.15,
+            "afterheat_half_life_min": 45.0
+          }
+        },
+        "post_ext": {
+          "episodes": 10,
+          "mean_unwind_min": 197.5,
+          "mean_recovery_min": 395.0,
+          "min_t_after": 17.72,
+          "deg_h_below_03": 1.519
+        },
+        "vs_b2_sek": -0.88
+      }
+    },
+    "braskamin_preheat_on": {
+      "beta2": {
+        "kwh": 672.53,
+        "adj_sek": 1603.49,
+        "min_t": 16.99,
+        "mean_t": 18.53,
+        "below_floor_h": 0.0,
+        "below_1c_h": 4.67,
+        "overheat_h": 5.58,
+        "preheat_h": 53.17,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {},
+        "post_ext": {
+          "episodes": 10,
+          "mean_unwind_min": 113.6,
+          "mean_recovery_min": 350.0,
+          "min_t_after": 17.72,
+          "deg_h_below_03": 0.635
+        }
+      },
+      "v320": {
+        "kwh": 673.92,
+        "adj_sek": 1604.07,
+        "min_t": 17.03,
+        "mean_t": 18.55,
+        "below_floor_h": 0.0,
+        "below_1c_h": 3.0,
+        "overheat_h": 6.83,
+        "preheat_h": 52.67,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 46.2,
+        "tau_ci": [
+          44.7,
+          49.7
+        ],
+        "tau_unc_pct": 10.7,
+        "tau_valid": true,
+        "clean_sessions": 8,
+        "ext_rejections": 9,
+        "ext_profiles": {
+          "braskamin": {
+            "source_id": "braskamin",
+            "source_kind": "fireplace",
+            "episodes": 10,
+            "typical_peak_c": 6.806,
+            "typical_peak_kw": 0.0,
+            "typical_duration_min": 180.0,
+            "spread_ratio": 0.15,
+            "afterheat_half_life_min": 45.0
+          }
+        },
+        "post_ext": {
+          "episodes": 10,
+          "mean_unwind_min": 113.6,
+          "mean_recovery_min": 402.5,
+          "min_t_after": 17.76,
+          "deg_h_below_03": 0.656
+        },
+        "vs_b2_sek": -0.58
+      }
+    },
+    "kakelugn_preheat_off": {
+      "beta2": {
+        "kwh": 674.95,
+        "adj_sek": 1610.71,
+        "min_t": 16.93,
+        "mean_t": 18.48,
+        "below_floor_h": 0.0,
+        "below_1c_h": 13.25,
+        "overheat_h": 3.08,
+        "preheat_h": 0.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {},
+        "post_ext": {
+          "episodes": 10,
+          "mean_unwind_min": 92.5,
+          "mean_recovery_min": 346.7,
+          "min_t_after": 17.47,
+          "deg_h_below_03": 3.568
+        }
+      },
+      "v320": {
+        "kwh": 676.56,
+        "adj_sek": 1609.14,
+        "min_t": 17.0,
+        "mean_t": 18.52,
+        "below_floor_h": 0.0,
+        "below_1c_h": 5.75,
+        "overheat_h": 3.08,
+        "preheat_h": 0.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 47.0,
+        "tau_ci": [
+          45.1,
+          51.2
+        ],
+        "tau_unc_pct": 12.9,
+        "tau_valid": true,
+        "clean_sessions": 8,
+        "ext_rejections": 7,
+        "ext_profiles": {
+          "kakelugn": {
+            "source_id": "kakelugn",
+            "source_kind": "fireplace",
+            "episodes": 10,
+            "typical_peak_c": 4.932,
+            "typical_peak_kw": 0.0,
+            "typical_duration_min": 125.0,
+            "spread_ratio": 0.15,
+            "afterheat_half_life_min": 105.0
+          }
+        },
+        "post_ext": {
+          "episodes": 10,
+          "mean_unwind_min": 225.0,
+          "mean_recovery_min": 351.7,
+          "min_t_after": 17.42,
+          "deg_h_below_03": 3.902
+        },
+        "vs_b2_sek": 1.57
+      }
+    },
+    "kakelugn_preheat_on": {
+      "beta2": {
+        "kwh": 675.32,
+        "adj_sek": 1606.08,
+        "min_t": 16.96,
+        "mean_t": 18.52,
+        "below_floor_h": 0.0,
+        "below_1c_h": 5.75,
+        "overheat_h": 3.08,
+        "preheat_h": 53.17,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {},
+        "post_ext": {
+          "episodes": 10,
+          "mean_unwind_min": 117.1,
+          "mean_recovery_min": 262.5,
+          "min_t_after": 17.4,
+          "deg_h_below_03": 2.789
+        }
+      },
+      "v320": {
+        "kwh": 676.49,
+        "adj_sek": 1605.11,
+        "min_t": 17.0,
+        "mean_t": 18.53,
+        "below_floor_h": 0.0,
+        "below_1c_h": 2.92,
+        "overheat_h": 3.08,
+        "preheat_h": 53.83,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 45.5,
+        "tau_ci": [
+          45.1,
+          50.7
+        ],
+        "tau_unc_pct": 11.8,
+        "tau_valid": true,
+        "clean_sessions": 9,
+        "ext_rejections": 5,
+        "ext_profiles": {
+          "kakelugn": {
+            "source_id": "kakelugn",
+            "source_kind": "fireplace",
+            "episodes": 10,
+            "typical_peak_c": 4.932,
+            "typical_peak_kw": 0.0,
+            "typical_duration_min": 125.0,
+            "spread_ratio": 0.15,
+            "afterheat_half_life_min": 105.0
+          }
+        },
+        "post_ext": {
+          "episodes": 10,
+          "mean_unwind_min": 120.0,
+          "mean_recovery_min": 276.2,
+          "min_t_after": 17.39,
+          "deg_h_below_03": 2.972
+        },
+        "vs_b2_sek": 0.97
+      }
+    },
+    "llvp_preheat_off": {
+      "beta2": {
+        "kwh": 655.81,
+        "adj_sek": 1561.14,
+        "min_t": 17.04,
+        "mean_t": 18.53,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 12.25,
+        "preheat_h": 0.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {},
+        "post_ext": {
+          "episodes": 15,
+          "mean_unwind_min": 175.0,
+          "mean_recovery_min": 473.3,
+          "min_t_after": 17.54,
+          "deg_h_below_03": 4.696
+        }
+      },
+      "v320": {
+        "kwh": 657.48,
+        "adj_sek": 1563.64,
+        "min_t": 17.05,
+        "mean_t": 18.57,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 10.08,
+        "preheat_h": 0.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 46.7,
+        "tau_ci": [
+          45.1,
+          47.8
+        ],
+        "tau_unc_pct": 6.0,
+        "tau_valid": true,
+        "clean_sessions": 8,
+        "ext_rejections": 9,
+        "ext_profiles": {
+          "llvp_1": {
+            "source_id": "llvp_1",
+            "source_kind": "aux_heatpump",
+            "episodes": 15,
+            "typical_peak_c": 0.0,
+            "typical_peak_kw": 1.3,
+            "typical_duration_min": 180.0,
+            "spread_ratio": 0.45,
+            "afterheat_half_life_min": 15.0
+          }
+        },
+        "post_ext": {
+          "episodes": 15,
+          "mean_unwind_min": 143.6,
+          "mean_recovery_min": 461.7,
+          "min_t_after": 17.63,
+          "deg_h_below_03": 2.939
+        },
+        "vs_b2_sek": -2.5
+      }
+    },
+    "llvp_preheat_on": {
+      "beta2": {
+        "kwh": 656.45,
+        "adj_sek": 1554.61,
+        "min_t": 17.04,
+        "mean_t": 18.56,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 10.08,
+        "preheat_h": 51.42,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {},
+        "post_ext": {
+          "episodes": 15,
+          "mean_unwind_min": 66.1,
+          "mean_recovery_min": 461.2,
+          "min_t_after": 17.62,
+          "deg_h_below_03": 1.989
+        }
+      },
+      "v320": {
+        "kwh": 657.61,
+        "adj_sek": 1557.84,
+        "min_t": 17.05,
+        "mean_t": 18.58,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 9.67,
+        "preheat_h": 50.92,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 45.9,
+        "tau_ci": [
+          44.8,
+          48.9
+        ],
+        "tau_unc_pct": 8.8,
+        "tau_valid": true,
+        "clean_sessions": 6,
+        "ext_rejections": 9,
+        "ext_profiles": {
+          "llvp_1": {
+            "source_id": "llvp_1",
+            "source_kind": "aux_heatpump",
+            "episodes": 15,
+            "typical_peak_c": 0.0,
+            "typical_peak_kw": 1.3,
+            "typical_duration_min": 180.0,
+            "spread_ratio": 0.45,
+            "afterheat_half_life_min": 15.0
+          }
+        },
+        "post_ext": {
+          "episodes": 15,
+          "mean_unwind_min": 73.1,
+          "mean_recovery_min": 462.5,
+          "min_t_after": 17.62,
+          "deg_h_below_03": 1.968
+        },
+        "vs_b2_sek": -3.23
+      }
+    },
+    "multi_5x_preheat_off": {
+      "beta2": {
+        "kwh": 641.27,
+        "adj_sek": 1549.13,
+        "min_t": 16.97,
+        "mean_t": 18.52,
+        "below_floor_h": 0.0,
+        "below_1c_h": 7.75,
+        "overheat_h": 3.67,
+        "preheat_h": 0.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {},
+        "post_ext": {
+          "episodes": 23,
+          "mean_unwind_min": 116.6,
+          "mean_recovery_min": 346.7,
+          "min_t_after": 17.36,
+          "deg_h_below_03": 6.335
+        }
+      },
+      "v320": {
+        "kwh": 644.09,
+        "adj_sek": 1553.01,
+        "min_t": 17.05,
+        "mean_t": 18.57,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.25,
+        "overheat_h": 5.08,
+        "preheat_h": 0.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 44.8,
+        "tau_ci": [
+          44.5,
+          48.5
+        ],
+        "tau_unc_pct": 8.3,
+        "tau_valid": true,
+        "clean_sessions": 4,
+        "ext_rejections": 14,
+        "ext_profiles": {
+          "src_braskamin": {
+            "source_id": "src_braskamin",
+            "source_kind": "fireplace",
+            "episodes": 8,
+            "typical_peak_c": 5.774,
+            "typical_peak_kw": 0.0,
+            "typical_duration_min": 175.0,
+            "spread_ratio": 0.152,
+            "afterheat_half_life_min": 45.0
+          },
+          "src_kakelugn": {
+            "source_id": "src_kakelugn",
+            "source_kind": "fireplace",
+            "episodes": 7,
+            "typical_peak_c": 4.465,
+            "typical_peak_kw": 0.0,
+            "typical_duration_min": 125.0,
+            "spread_ratio": 0.15,
+            "afterheat_half_life_min": 115.0
+          },
+          "src_solrum": {
+            "source_id": "src_solrum",
+            "source_kind": "fireplace",
+            "episodes": 20,
+            "typical_peak_c": 1.316,
+            "typical_peak_kw": 0.0,
+            "typical_duration_min": 101.9,
+            "spread_ratio": 0.158,
+            "afterheat_half_life_min": 74.4
+          },
+          "src_llvp_1": {
+            "source_id": "src_llvp_1",
+            "source_kind": "aux_heatpump",
+            "episodes": 6,
+            "typical_peak_c": 0.0,
+            "typical_peak_kw": 1.25,
+            "typical_duration_min": 120.0,
+            "spread_ratio": 0.45,
+            "afterheat_half_life_min": 15.0
+          },
+          "src_llvp_2": {
+            "source_id": "src_llvp_2",
+            "source_kind": "aux_heatpump",
+            "episodes": 5,
+            "typical_peak_c": 0.0,
+            "typical_peak_kw": 0.95,
+            "typical_duration_min": 120.0,
+            "spread_ratio": 0.45,
+            "afterheat_half_life_min": 15.0
+          }
+        },
+        "post_ext": {
+          "episodes": 23,
+          "mean_unwind_min": 90.0,
+          "mean_recovery_min": 365.0,
+          "min_t_after": 17.43,
+          "deg_h_below_03": 4.891
+        },
+        "vs_b2_sek": -3.88
+      }
+    },
+    "multi_5x_preheat_on": {
+      "beta2": {
+        "kwh": 641.57,
+        "adj_sek": 1544.33,
+        "min_t": 17.06,
+        "mean_t": 18.54,
+        "below_floor_h": 0.0,
+        "below_1c_h": 2.42,
+        "overheat_h": 2.67,
+        "preheat_h": 50.17,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {},
+        "post_ext": {
+          "episodes": 23,
+          "mean_unwind_min": 47.1,
+          "mean_recovery_min": 319.0,
+          "min_t_after": 17.36,
+          "deg_h_below_03": 4.929
+        }
+      },
+      "v320": {
+        "kwh": 643.73,
+        "adj_sek": 1547.86,
+        "min_t": 17.06,
+        "mean_t": 18.58,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 2.83,
+        "preheat_h": 49.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 45.6,
+        "tau_ci": [
+          45.1,
+          48.5
+        ],
+        "tau_unc_pct": 7.2,
+        "tau_valid": true,
+        "clean_sessions": 4,
+        "ext_rejections": 15,
+        "ext_profiles": {
+          "src_braskamin": {
+            "source_id": "src_braskamin",
+            "source_kind": "fireplace",
+            "episodes": 8,
+            "typical_peak_c": 5.774,
+            "typical_peak_kw": 0.0,
+            "typical_duration_min": 175.0,
+            "spread_ratio": 0.15,
+            "afterheat_half_life_min": 45.0
+          },
+          "src_kakelugn": {
+            "source_id": "src_kakelugn",
+            "source_kind": "fireplace",
+            "episodes": 7,
+            "typical_peak_c": 4.465,
+            "typical_peak_kw": 0.0,
+            "typical_duration_min": 125.0,
+            "spread_ratio": 0.15,
+            "afterheat_half_life_min": 115.0
+          },
+          "src_solrum": {
+            "source_id": "src_solrum",
+            "source_kind": "fireplace",
+            "episodes": 20,
+            "typical_peak_c": 1.316,
+            "typical_peak_kw": 0.0,
+            "typical_duration_min": 101.9,
+            "spread_ratio": 0.152,
+            "afterheat_half_life_min": 74.4
+          },
+          "src_llvp_1": {
+            "source_id": "src_llvp_1",
+            "source_kind": "aux_heatpump",
+            "episodes": 6,
+            "typical_peak_c": 0.0,
+            "typical_peak_kw": 1.25,
+            "typical_duration_min": 120.0,
+            "spread_ratio": 0.45,
+            "afterheat_half_life_min": 15.0
+          },
+          "src_llvp_2": {
+            "source_id": "src_llvp_2",
+            "source_kind": "aux_heatpump",
+            "episodes": 5,
+            "typical_peak_c": 0.0,
+            "typical_peak_kw": 0.95,
+            "typical_duration_min": 120.0,
+            "spread_ratio": 0.45,
+            "afterheat_half_life_min": 15.0
+          }
+        },
+        "post_ext": {
+          "episodes": 23,
+          "mean_unwind_min": 52.0,
+          "mean_recovery_min": 365.0,
+          "min_t_after": 17.43,
+          "deg_h_below_03": 3.651
+        },
+        "vs_b2_sek": -3.53
+      }
+    }
+  },
+  "bm4_sensor_faults": {
+    "healthy_tier2_stove": {
+      "kwh": 673.92,
+      "adj_sek": 1604.07,
+      "min_t": 17.03,
+      "mean_t": 18.55,
+      "below_floor_h": 0.0,
+      "below_1c_h": 3.0,
+      "overheat_h": 6.83,
+      "preheat_h": 52.67,
+      "min_i_term": -6.0,
+      "frozen_flagged_slots": 0,
+      "tau_learned": 46.2,
+      "tau_ci": [
+        44.7,
+        49.7
+      ],
+      "tau_unc_pct": 10.7,
+      "tau_valid": true,
+      "clean_sessions": 8,
+      "ext_rejections": 9,
+      "ext_profiles": {
+        "braskamin": {
+          "source_id": "braskamin",
+          "source_kind": "fireplace",
+          "episodes": 10,
+          "typical_peak_c": 6.806,
+          "typical_peak_kw": 0.0,
+          "typical_duration_min": 180.0,
+          "spread_ratio": 0.15,
+          "afterheat_half_life_min": 45.0
+        }
+      },
+      "post_ext": {
+        "episodes": 10,
+        "mean_unwind_min": 113.6,
+        "mean_recovery_min": 402.5,
+        "min_t_after": 17.76,
+        "deg_h_below_03": 0.656
+      }
+    },
+    "mid_firing_dropout": {
+      "kwh": 673.92,
+      "adj_sek": 1604.07,
+      "min_t": 17.03,
+      "mean_t": 18.55,
+      "below_floor_h": 0.0,
+      "below_1c_h": 3.0,
+      "overheat_h": 6.83,
+      "preheat_h": 52.67,
+      "min_i_term": -6.0,
+      "frozen_flagged_slots": 0,
+      "tau_learned": 46.2,
+      "tau_ci": [
+        44.7,
+        49.7
+      ],
+      "tau_unc_pct": 10.7,
+      "tau_valid": true,
+      "clean_sessions": 8,
+      "ext_rejections": 9,
+      "ext_profiles": {
+        "braskamin": {
+          "source_id": "braskamin",
+          "source_kind": "fireplace",
+          "episodes": 10,
+          "typical_peak_c": 6.806,
+          "typical_peak_kw": 0.0,
+          "typical_duration_min": 180.0,
+          "spread_ratio": 0.15,
+          "afterheat_half_life_min": 45.0
+        }
+      },
+      "post_ext": {
+        "episodes": 10,
+        "mean_unwind_min": 113.6,
+        "mean_recovery_min": 402.5,
+        "min_t_after": 17.76,
+        "deg_h_below_03": 0.656
+      }
+    },
+    "frozen_22_5C_living_room_sensor": {
+      "kwh": 704.73,
+      "adj_sek": 1664.84,
+      "min_t": 16.97,
+      "mean_t": 18.51,
+      "below_floor_h": 0.0,
+      "below_1c_h": 5.17,
+      "overheat_h": 3.17,
+      "preheat_h": 48.0,
+      "min_i_term": -4.09,
+      "frozen_flagged_slots": 8735,
+      "tau_learned": 47.2,
+      "tau_ci": [
+        45.1,
+        51.5
+      ],
+      "tau_unc_pct": 13.5,
+      "tau_valid": true,
+      "clean_sessions": 11,
+      "ext_rejections": 0,
+      "ext_profiles": {
+        "sensor.living_room_frozen_temp": {
+          "source_id": "sensor.living_room_frozen_temp",
+          "source_kind": "fireplace",
+          "episodes": 0,
+          "typical_peak_c": 0.0,
+          "typical_peak_kw": 0.0,
+          "typical_duration_min": 60.0,
+          "spread_ratio": 0.45,
+          "afterheat_half_life_min": 90.0
+        }
+      }
+    },
+    "sparse_6h_trv_stove": {
+      "kwh": 704.73,
+      "adj_sek": 1664.84,
+      "min_t": 16.97,
+      "mean_t": 18.51,
+      "below_floor_h": 0.0,
+      "below_1c_h": 5.17,
+      "overheat_h": 3.17,
+      "preheat_h": 48.0,
+      "min_i_term": -4.09,
+      "frozen_flagged_slots": 0,
+      "tau_learned": 47.2,
+      "tau_ci": [
+        45.1,
+        51.5
+      ],
+      "tau_unc_pct": 13.5,
+      "tau_valid": true,
+      "clean_sessions": 11,
+      "ext_rejections": 0,
+      "ext_profiles": {
+        "sensor.trv_sparse": {
+          "source_id": "sensor.trv_sparse",
+          "source_kind": "fireplace",
+          "episodes": 0,
+          "typical_peak_c": 0.0,
+          "typical_peak_kw": 0.0,
+          "typical_duration_min": 60.0,
+          "spread_ratio": 0.45,
+          "afterheat_half_life_min": 90.0
+        }
+      }
+    },
+    "stuck_compressor_without_power": {
+      "kwh": 705.07,
+      "adj_sek": 1672.11,
+      "min_t": 16.97,
+      "mean_t": 18.51,
+      "below_floor_h": 0.0,
+      "below_1c_h": 9.25,
+      "overheat_h": 3.08,
+      "preheat_h": 0.0,
+      "min_i_term": -3.51,
+      "frozen_flagged_slots": 0,
+      "tau_learned": 44.7,
+      "tau_ci": [
+        44.5,
+        44.8
+      ],
+      "tau_unc_pct": 0.6,
+      "tau_valid": true,
+      "clean_sessions": 11,
+      "ext_rejections": 0,
+      "ext_profiles": {}
+    },
+    "stuck_compressor_with_sh_power": {
+      "kwh": 705.2,
+      "adj_sek": 1671.8,
+      "min_t": 16.96,
+      "mean_t": 18.5,
+      "below_floor_h": 0.0,
+      "below_1c_h": 9.5,
+      "overheat_h": 3.08,
+      "preheat_h": 0.0,
+      "min_i_term": -3.45,
+      "frozen_flagged_slots": 0,
+      "tau_learned": 48.0,
+      "tau_ci": [
+        44.8,
+        51.1
+      ],
+      "tau_unc_pct": 13.6,
+      "tau_valid": true,
+      "clean_sessions": 11,
+      "ext_rejections": 0,
+      "ext_profiles": {}
+    }
+  },
+  "bm5_spring_midday_solar_7d": {
+    "preheat_off": {
+      "beta2": {
+        "kwh": 47.8,
+        "adj_sek": 22.84,
+        "min_t": 17.36,
+        "mean_t": 18.07,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 0.0,
+        "preheat_h": 0.0,
+        "min_i_term": -1.45,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {}
+      },
+      "v320": {
+        "kwh": 48.48,
+        "adj_sek": 22.72,
+        "min_t": 17.21,
+        "mean_t": 18.09,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 0.0,
+        "preheat_h": 0.0,
+        "min_i_term": -1.45,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 40.5,
+        "tau_ci": [
+          40.3,
+          40.6
+        ],
+        "tau_unc_pct": 0.7,
+        "tau_valid": true,
+        "clean_sessions": 6,
+        "ext_rejections": 7,
+        "ext_profiles": {},
+        "vs_b2_sek": 0.12,
+        "vs_b2_pct": 0.53
+      }
+    },
+    "preheat_on": {
+      "beta2": {
+        "kwh": 48.52,
+        "adj_sek": 22.41,
+        "min_t": 17.34,
+        "mean_t": 18.11,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 0.0,
+        "preheat_h": 21.25,
+        "min_i_term": -2.81,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {}
+      },
+      "v320": {
+        "kwh": 48.59,
+        "adj_sek": 22.68,
+        "min_t": 17.2,
+        "mean_t": 18.09,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 0.0,
+        "preheat_h": 8.08,
+        "min_i_term": -1.59,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 40.5,
+        "tau_ci": [
+          40.4,
+          40.6
+        ],
+        "tau_unc_pct": 0.4,
+        "tau_valid": true,
+        "clean_sessions": 6,
+        "ext_rejections": 7,
+        "ext_profiles": {},
+        "vs_b2_sek": -0.27,
+        "vs_b2_pct": -1.2
+      }
+    }
+  },
+  "bm6_post_ext_pi_recovery": {
+    "none": {
+      "beta2_u1_noclamp": {
+        "kwh": 704.04,
+        "adj_sek": 1673.1,
+        "min_t": 16.98,
+        "mean_t": 18.49,
+        "below_floor_h": 0.0,
+        "below_1c_h": 10.25,
+        "overheat_h": 3.08,
+        "preheat_h": 0.0,
+        "min_i_term": -3.55,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {}
+      },
+      "active_only_u2_5": {
+        "kwh": 705.01,
+        "adj_sek": 1670.63,
+        "min_t": 16.96,
+        "mean_t": 18.5,
+        "below_floor_h": 0.0,
+        "below_1c_h": 9.5,
+        "overheat_h": 3.08,
+        "preheat_h": 0.0,
+        "min_i_term": -3.44,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 48.7,
+        "tau_ci": [
+          44.8,
+          51.1
+        ],
+        "tau_unc_pct": 13.6,
+        "tau_valid": true,
+        "clean_sessions": 11,
+        "ext_rejections": 0,
+        "ext_profiles": {}
+      },
+      "v320_u2_5_learning_inhibited": {
+        "kwh": 705.01,
+        "adj_sek": 1670.63,
+        "min_t": 16.96,
+        "mean_t": 18.5,
+        "below_floor_h": 0.0,
+        "below_1c_h": 9.5,
+        "overheat_h": 3.08,
+        "preheat_h": 0.0,
+        "min_i_term": -3.44,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 48.7,
+        "tau_ci": [
+          44.8,
+          51.1
+        ],
+        "tau_unc_pct": 13.6,
+        "tau_valid": true,
+        "clean_sessions": 11,
+        "ext_rejections": 0,
+        "ext_profiles": {}
+      }
+    },
+    "braskamin": {
+      "beta2_u1_noclamp": {
+        "kwh": 672.27,
+        "adj_sek": 1608.62,
+        "min_t": 16.96,
+        "mean_t": 18.5,
+        "below_floor_h": 0.0,
+        "below_1c_h": 14.0,
+        "overheat_h": 8.17,
+        "preheat_h": 0.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {},
+        "post_ext": {
+          "episodes": 10,
+          "mean_unwind_min": 183.0,
+          "mean_recovery_min": 317.5,
+          "min_t_after": 17.72,
+          "deg_h_below_03": 1.767
+        }
+      },
+      "active_only_u2_5": {
+        "kwh": 674.1,
+        "adj_sek": 1609.62,
+        "min_t": 17.01,
+        "mean_t": 18.54,
+        "below_floor_h": 0.0,
+        "below_1c_h": 6.25,
+        "overheat_h": 7.25,
+        "preheat_h": 0.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 46.3,
+        "tau_ci": [
+          45.3,
+          49.8
+        ],
+        "tau_unc_pct": 9.2,
+        "tau_valid": true,
+        "clean_sessions": 7,
+        "ext_rejections": 9,
+        "ext_profiles": {
+          "braskamin": {
+            "source_id": "braskamin",
+            "source_kind": "fireplace",
+            "episodes": 10,
+            "typical_peak_c": 6.806,
+            "typical_peak_kw": 0.0,
+            "typical_duration_min": 180.0,
+            "spread_ratio": 0.15,
+            "afterheat_half_life_min": 45.0
+          }
+        },
+        "post_ext": {
+          "episodes": 10,
+          "mean_unwind_min": 197.5,
+          "mean_recovery_min": 402.5,
+          "min_t_after": 17.72,
+          "deg_h_below_03": 1.569
+        }
+      },
+      "v320_u2_5_learning_inhibited": {
+        "kwh": 674.09,
+        "adj_sek": 1609.5,
+        "min_t": 17.02,
+        "mean_t": 18.54,
+        "below_floor_h": 0.0,
+        "below_1c_h": 6.25,
+        "overheat_h": 8.17,
+        "preheat_h": 0.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 45.8,
+        "tau_ci": [
+          44.9,
+          49.7
+        ],
+        "tau_unc_pct": 10.1,
+        "tau_valid": true,
+        "clean_sessions": 8,
+        "ext_rejections": 9,
+        "ext_profiles": {
+          "braskamin": {
+            "source_id": "braskamin",
+            "source_kind": "fireplace",
+            "episodes": 10,
+            "typical_peak_c": 6.806,
+            "typical_peak_kw": 0.0,
+            "typical_duration_min": 180.0,
+            "spread_ratio": 0.15,
+            "afterheat_half_life_min": 45.0
+          }
+        },
+        "post_ext": {
+          "episodes": 10,
+          "mean_unwind_min": 197.5,
+          "mean_recovery_min": 395.0,
+          "min_t_after": 17.72,
+          "deg_h_below_03": 1.519
+        }
+      }
+    },
+    "kakelugn": {
+      "beta2_u1_noclamp": {
+        "kwh": 674.95,
+        "adj_sek": 1610.71,
+        "min_t": 16.93,
+        "mean_t": 18.48,
+        "below_floor_h": 0.0,
+        "below_1c_h": 13.25,
+        "overheat_h": 3.08,
+        "preheat_h": 0.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {},
+        "post_ext": {
+          "episodes": 10,
+          "mean_unwind_min": 92.5,
+          "mean_recovery_min": 346.7,
+          "min_t_after": 17.47,
+          "deg_h_below_03": 3.568
+        }
+      },
+      "active_only_u2_5": {
+        "kwh": 676.58,
+        "adj_sek": 1609.91,
+        "min_t": 17.0,
+        "mean_t": 18.51,
+        "below_floor_h": 0.0,
+        "below_1c_h": 5.83,
+        "overheat_h": 3.08,
+        "preheat_h": 0.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 47.7,
+        "tau_ci": [
+          45.9,
+          51.2
+        ],
+        "tau_unc_pct": 11.1,
+        "tau_valid": true,
+        "clean_sessions": 8,
+        "ext_rejections": 7,
+        "ext_profiles": {
+          "kakelugn": {
+            "source_id": "kakelugn",
+            "source_kind": "fireplace",
+            "episodes": 10,
+            "typical_peak_c": 4.932,
+            "typical_peak_kw": 0.0,
+            "typical_duration_min": 125.0,
+            "spread_ratio": 0.15,
+            "afterheat_half_life_min": 105.0
+          }
+        },
+        "post_ext": {
+          "episodes": 10,
+          "mean_unwind_min": 225.0,
+          "mean_recovery_min": 351.7,
+          "min_t_after": 17.42,
+          "deg_h_below_03": 3.881
+        }
+      },
+      "v320_u2_5_learning_inhibited": {
+        "kwh": 676.56,
+        "adj_sek": 1609.14,
+        "min_t": 17.0,
+        "mean_t": 18.52,
+        "below_floor_h": 0.0,
+        "below_1c_h": 5.75,
+        "overheat_h": 3.08,
+        "preheat_h": 0.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 47.0,
+        "tau_ci": [
+          45.1,
+          51.2
+        ],
+        "tau_unc_pct": 12.9,
+        "tau_valid": true,
+        "clean_sessions": 8,
+        "ext_rejections": 7,
+        "ext_profiles": {
+          "kakelugn": {
+            "source_id": "kakelugn",
+            "source_kind": "fireplace",
+            "episodes": 10,
+            "typical_peak_c": 4.932,
+            "typical_peak_kw": 0.0,
+            "typical_duration_min": 125.0,
+            "spread_ratio": 0.15,
+            "afterheat_half_life_min": 105.0
+          }
+        },
+        "post_ext": {
+          "episodes": 10,
+          "mean_unwind_min": 225.0,
+          "mean_recovery_min": 351.7,
+          "min_t_after": 17.42,
+          "deg_h_below_03": 3.902
+        }
+      }
+    },
+    "llvp": {
+      "beta2_u1_noclamp": {
+        "kwh": 655.81,
+        "adj_sek": 1561.14,
+        "min_t": 17.04,
+        "mean_t": 18.53,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 12.25,
+        "preheat_h": 0.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": null,
+        "tau_ci": [
+          null,
+          null
+        ],
+        "tau_unc_pct": null,
+        "tau_valid": null,
+        "clean_sessions": null,
+        "ext_rejections": null,
+        "ext_profiles": {},
+        "post_ext": {
+          "episodes": 15,
+          "mean_unwind_min": 175.0,
+          "mean_recovery_min": 473.3,
+          "min_t_after": 17.54,
+          "deg_h_below_03": 4.696
+        }
+      },
+      "active_only_u2_5": {
+        "kwh": 657.49,
+        "adj_sek": 1563.65,
+        "min_t": 17.05,
+        "mean_t": 18.57,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 10.0,
+        "preheat_h": 0.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 46.7,
+        "tau_ci": [
+          45.1,
+          48.8
+        ],
+        "tau_unc_pct": 7.9,
+        "tau_valid": true,
+        "clean_sessions": 8,
+        "ext_rejections": 9,
+        "ext_profiles": {
+          "llvp_1": {
+            "source_id": "llvp_1",
+            "source_kind": "aux_heatpump",
+            "episodes": 15,
+            "typical_peak_c": 0.0,
+            "typical_peak_kw": 1.3,
+            "typical_duration_min": 180.0,
+            "spread_ratio": 0.45,
+            "afterheat_half_life_min": 15.0
+          }
+        },
+        "post_ext": {
+          "episodes": 15,
+          "mean_unwind_min": 143.6,
+          "mean_recovery_min": 461.7,
+          "min_t_after": 17.63,
+          "deg_h_below_03": 2.941
+        }
+      },
+      "v320_u2_5_learning_inhibited": {
+        "kwh": 657.48,
+        "adj_sek": 1563.64,
+        "min_t": 17.05,
+        "mean_t": 18.57,
+        "below_floor_h": 0.0,
+        "below_1c_h": 0.0,
+        "overheat_h": 10.08,
+        "preheat_h": 0.0,
+        "min_i_term": -6.0,
+        "frozen_flagged_slots": 0,
+        "tau_learned": 46.7,
+        "tau_ci": [
+          45.1,
+          47.8
+        ],
+        "tau_unc_pct": 6.0,
+        "tau_valid": true,
+        "clean_sessions": 8,
+        "ext_rejections": 9,
+        "ext_profiles": {
+          "llvp_1": {
+            "source_id": "llvp_1",
+            "source_kind": "aux_heatpump",
+            "episodes": 15,
+            "typical_peak_c": 0.0,
+            "typical_peak_kw": 1.3,
+            "typical_duration_min": 180.0,
+            "spread_ratio": 0.45,
+            "afterheat_half_life_min": 15.0
+          }
+        },
+        "post_ext": {
+          "episodes": 15,
+          "mean_unwind_min": 143.6,
+          "mean_recovery_min": 461.7,
+          "min_t_after": 17.63,
+          "deg_h_below_03": 2.939
+        }
+      }
+    }
+  },
+  "bm7_resource_and_recorder_audit": {
+    "profiles": [
+      {
+        "profile": "base_0_sources_5min_30d",
+        "strategy": "base",
+        "ext_sources": 0,
+        "cadence_min": 5,
+        "ticks_measured": 8732,
+        "mean_ms_per_tick": 0.401,
+        "p95_ms_per_tick": 0.436,
+        "p99_ms_per_tick": 0.463,
+        "ram_delta_kib": 57.8,
+        "ram_peak_kib": 77.2,
+        "total_attrs_bytes": 9418,
+        "recorded_attrs_bytes": 1923,
+        "restore_data_bytes": 608,
+        "recorded_keys_count": 59,
+        "has_profiles_in_attrs": false,
+        "health_is_unrecorded": true
+      },
+      {
+        "profile": "heps_tier0_0_sources_5min_30d",
+        "strategy": "heps",
+        "ext_sources": 0,
+        "cadence_min": 5,
+        "ticks_measured": 8732,
+        "mean_ms_per_tick": 2.14,
+        "p95_ms_per_tick": 13.702,
+        "p99_ms_per_tick": 15.877,
+        "ram_delta_kib": 11.1,
+        "ram_peak_kib": 22.7,
+        "total_attrs_bytes": 18699,
+        "recorded_attrs_bytes": 2688,
+        "restore_data_bytes": 851,
+        "recorded_keys_count": 81,
+        "has_profiles_in_attrs": false,
+        "health_is_unrecorded": true
+      },
+      {
+        "profile": "heps_tier0_0_sources_1min_24h",
+        "strategy": "heps",
+        "ext_sources": 0,
+        "cadence_min": 1,
+        "ticks_measured": 1425,
+        "mean_ms_per_tick": 0.774,
+        "p95_ms_per_tick": 0.461,
+        "p99_ms_per_tick": 14.71,
+        "ram_delta_kib": 66.8,
+        "ram_peak_kib": 114.3,
+        "total_attrs_bytes": 25752,
+        "recorded_attrs_bytes": 2638,
+        "restore_data_bytes": 585,
+        "recorded_keys_count": 81,
+        "has_profiles_in_attrs": false,
+        "health_is_unrecorded": true
+      },
+      {
+        "profile": "heps_tier2_5_sources_5min_30d",
+        "strategy": "heps",
+        "ext_sources": 5,
+        "cadence_min": 5,
+        "ticks_measured": 8732,
+        "mean_ms_per_tick": 3.504,
+        "p95_ms_per_tick": 15.282,
+        "p99_ms_per_tick": 16.393,
+        "ram_delta_kib": 10.7,
+        "ram_peak_kib": 22.1,
+        "total_attrs_bytes": 18802,
+        "recorded_attrs_bytes": 2693,
+        "restore_data_bytes": 1740,
+        "recorded_keys_count": 82,
+        "has_profiles_in_attrs": false,
+        "health_is_unrecorded": true
+      },
+      {
+        "profile": "heps_heavy_20_sources_5min_30d",
+        "strategy": "heps",
+        "ext_sources": 20,
+        "cadence_min": 5,
+        "ticks_measured": 8732,
+        "mean_ms_per_tick": 3.647,
+        "p95_ms_per_tick": 15.366,
+        "p99_ms_per_tick": 16.541,
+        "ram_delta_kib": 11.5,
+        "ram_peak_kib": 23.0,
+        "total_attrs_bytes": 19001,
+        "recorded_attrs_bytes": 2694,
+        "restore_data_bytes": 5157,
+        "recorded_keys_count": 82,
+        "has_profiles_in_attrs": false,
+        "health_is_unrecorded": true
+      },
+      {
+        "profile": "heps_heavy_20_sources_1min_24h",
+        "strategy": "heps",
+        "ext_sources": 20,
+        "cadence_min": 1,
+        "ticks_measured": 1425,
+        "mean_ms_per_tick": 1.445,
+        "p95_ms_per_tick": 8.45,
+        "p99_ms_per_tick": 15.797,
+        "ram_delta_kib": 86.9,
+        "ram_peak_kib": 130.5,
+        "total_attrs_bytes": 26084,
+        "recorded_attrs_bytes": 2674,
+        "restore_data_bytes": 5135,
+        "recorded_keys_count": 82,
+        "has_profiles_in_attrs": false,
+        "health_is_unrecorded": true
+      }
+    ]
+  }
+}
