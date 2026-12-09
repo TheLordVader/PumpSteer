@@ -775,3 +775,19 @@ def test_aux_classification_strict_precedence_and_per_signal_freshness():
     )
     assert st_quiescent.active is False
     assert st_quiescent.sensor_health["llvp_1"] == "ok"
+
+
+def test_stale_climate_does_not_override_fresh_power():
+    for state, action in (("heat", "idle"), ("off", None), ("heat", "heating")):
+        tracker = ExternalHeatTracker()
+        t0 = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+        reading = AuxApplianceReading(
+            source_id="aux",
+            climate_state=state,
+            hvac_action=action,
+            power_w=900.0,
+            climate_age_seconds=86400.0,
+            power_age_seconds=0.0,
+        )
+        result = tracker.update(t0, indoor_temp=20.0, aux_sources=[reading])
+        assert result.active, (state, action)

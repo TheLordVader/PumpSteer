@@ -15,6 +15,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.2.0-beta.2] — Freshness of complementary heat signals
+
+- Expired climate status no longer overrides fresh power or changes the threshold used to detect heating. Fresh idle and off status retain precedence.
+
 ## [3.2.0-beta.1] — Self-learning HEPS, generalized external heat sources, and Base/HEPS separation
 
 - Separate PumpSteer options and UI clearly into proven Basic control (`Base`, default strategy for new entries) and optional Advanced optimization (`HEPS` + `Thermal Intelligence`), preserving all settings and learned history across strategy transitions.

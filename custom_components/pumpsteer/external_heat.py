@@ -6,6 +6,7 @@ and optional auxiliary heat-pump / heater entities when configured, tolerates
 missing, stale, or frozen sensors seamlessly, and learns each source's peak,
 spread, duration, and afterheat decay time constant.
 """
+
 from __future__ import annotations
 
 import math
@@ -32,7 +33,9 @@ _ROOM_STALE_SECONDS = 86400.0  # 24 hours without updates (tolerates sparse TRVs
 _ROOM_FROZEN_SECONDS = 43200.0  # 12 hours unchanged well above house mean
 _ROOM_FROZEN_MIN_DELTA_C = 1.2
 _APPLIANCE_POWER_STALE_SECONDS = 10800.0  # 3 hours for active power telemetry
-_APPLIANCE_STATE_STALE_SECONDS = 43200.0  # 12 hours for active held climate/binary states
+_APPLIANCE_STATE_STALE_SECONDS = (
+    43200.0  # 12 hours for active held climate/binary states
+)
 _MAX_PROFILES = 32
 
 # Firing detection and afterheat thresholds
@@ -95,7 +98,12 @@ def normalize_external_heat_sources(cfg: Mapping[str, Any]) -> list[dict[str, An
                 continue
             entry: dict[str, Any] = {}
             first_eid: Optional[str] = None
-            for field_name in ("temp_entity", "power_entity", "climate_entity", "status_entity"):
+            for field_name in (
+                "temp_entity",
+                "power_entity",
+                "climate_entity",
+                "status_entity",
+            ):
                 eid = _clean_entity_str(raw.get(field_name))
                 if eid:
                     entry[field_name] = eid
@@ -235,7 +243,11 @@ class ExternalSourceProfile:
         try:
             episodes = max(0, int(data.get("episodes", 0) or 0))
             is_aux = kind == EXTERNAL_HEAT_KIND_AUX_HEATPUMP
-            default_hl = _LLVP_DEFAULT_TAIL_MINUTES if is_aux else _ROOM_DEFAULT_HALF_LIFE_MINUTES
+            default_hl = (
+                _LLVP_DEFAULT_TAIL_MINUTES
+                if is_aux
+                else _ROOM_DEFAULT_HALF_LIFE_MINUTES
+            )
             raw_hl = data.get("afterheat_half_life_min")
             hl_val = float(raw_hl) if raw_hl is not None else default_hl
             basis_raw = data.get("profile_basis")
@@ -254,13 +266,17 @@ class ExternalSourceProfile:
                 source_kind=kind,
                 episodes=episodes,
                 typical_peak_c=max(0.0, float(data.get("typical_peak_c", 0.0) or 0.0)),
-                typical_peak_kw=max(0.0, float(data.get("typical_peak_kw", 0.0) or 0.0)),
-                typical_duration_min=_clamp(float(data.get("typical_duration_min", 60.0) or 60.0), 10.0, 720.0),
-                spread_ratio=_clamp(float(data.get("spread_ratio", 0.45) or 0.45), 0.15, 1.0),
+                typical_peak_kw=max(
+                    0.0, float(data.get("typical_peak_kw", 0.0) or 0.0)
+                ),
+                typical_duration_min=_clamp(
+                    float(data.get("typical_duration_min", 60.0) or 60.0), 10.0, 720.0
+                ),
+                spread_ratio=_clamp(
+                    float(data.get("spread_ratio", 0.45) or 0.45), 0.15, 1.0
+                ),
                 afterheat_half_life_min=(
-                    0.0
-                    if is_aux
-                    else _clamp(hl_val, 10.0, 480.0)
+                    0.0 if is_aux else _clamp(hl_val, 10.0, 480.0)
                 ),
                 profile_basis=basis,
             )
@@ -319,7 +335,9 @@ class _RoomEpisode:
 class _RoomTrackerState:
     baseline: Optional[float] = None
     quiet_samples: int = 0
-    history: Deque[tuple[float, float]] = field(default_factory=lambda: deque(maxlen=90))
+    history: Deque[tuple[float, float]] = field(
+        default_factory=lambda: deque(maxlen=90)
+    )
     episode: Optional[_RoomEpisode] = None
 
 
@@ -356,7 +374,11 @@ class ExternalHeatTracker:
         prof = self._profiles.get(source_id)
         if prof is None:
             self._evict_if_full()
-            default_hl = _LLVP_DEFAULT_TAIL_MINUTES if source_kind == "aux_heatpump" else _ROOM_DEFAULT_HALF_LIFE_MINUTES
+            default_hl = (
+                _LLVP_DEFAULT_TAIL_MINUTES
+                if source_kind == "aux_heatpump"
+                else _ROOM_DEFAULT_HALF_LIFE_MINUTES
+            )
             prof = ExternalSourceProfile(
                 source_id=source_id,
                 source_kind=source_kind,
@@ -375,19 +397,26 @@ class ExternalHeatTracker:
             if isinstance(pdata, dict):
                 prof = ExternalSourceProfile.from_dict(pdata)
                 if prof is not None:
-                    if sid not in self._profiles and len(self._profiles) >= _MAX_PROFILES:
+                    if (
+                        sid not in self._profiles
+                        and len(self._profiles) >= _MAX_PROFILES
+                    ):
                         self._evict_if_full()
                     self._profiles[sid] = prof
 
     @staticmethod
-    def _compute_slope(history: Deque[tuple[float, float]], now_ts: float, cur_delta: float) -> float:
+    def _compute_slope(
+        history: Deque[tuple[float, float]], now_ts: float, cur_delta: float
+    ) -> float:
         for old_ts, old_delta in history:
             dt_s = now_ts - old_ts
             if 900.0 <= dt_s <= 3900.0:
                 return (cur_delta - old_delta) / (dt_s / 3600.0)
         return 0.0
 
-    def _finalize_room_episode(self, prof: ExternalSourceProfile, ep: _RoomEpisode, end_ts: float) -> None:
+    def _finalize_room_episode(
+        self, prof: ExternalSourceProfile, ep: _RoomEpisode, end_ts: float
+    ) -> None:
         dur_min = (end_ts - ep.start_ts) / 60.0
         if dur_min < 20.0 or ep.peak_excess < 0.8:
             return
@@ -406,10 +435,20 @@ class ExternalHeatTracker:
             prof.spread_ratio = obs_spread
             prof.afterheat_half_life_min = hl_min
         else:
-            prof.typical_peak_c = (1.0 - alpha) * prof.typical_peak_c + alpha * ep.peak_excess
-            prof.typical_duration_min = (1.0 - alpha) * prof.typical_duration_min + alpha * firing_dur_min
-            prof.spread_ratio = _clamp((1.0 - alpha) * prof.spread_ratio + alpha * obs_spread, 0.15, 1.0)
-            prof.afterheat_half_life_min = _clamp((1.0 - alpha) * prof.afterheat_half_life_min + alpha * hl_min, 10.0, 480.0)
+            prof.typical_peak_c = (
+                1.0 - alpha
+            ) * prof.typical_peak_c + alpha * ep.peak_excess
+            prof.typical_duration_min = (
+                1.0 - alpha
+            ) * prof.typical_duration_min + alpha * firing_dur_min
+            prof.spread_ratio = _clamp(
+                (1.0 - alpha) * prof.spread_ratio + alpha * obs_spread, 0.15, 1.0
+            )
+            prof.afterheat_half_life_min = _clamp(
+                (1.0 - alpha) * prof.afterheat_half_life_min + alpha * hl_min,
+                10.0,
+                480.0,
+            )
         prof.episodes += 1
         prof.profile_basis = "learned"
 
@@ -425,7 +464,14 @@ class ExternalHeatTracker:
                 self._finalize_room_episode(prof, st.episode, now_ts)
                 st.episode = None
             st.history.clear()
-            return "unavailable", False, False, 0.0, 0.0, prof.afterheat_half_life_min / 60.0
+            return (
+                "unavailable",
+                False,
+                False,
+                0.0,
+                0.0,
+                prof.afterheat_half_life_min / 60.0,
+            )
 
         if r.age_seconds > _ROOM_STALE_SECONDS:
             if st.episode is not None:
@@ -444,7 +490,9 @@ class ExternalHeatTracker:
 
         raw_delta = r.temp_c - indoor_temp
         if st.baseline is None:
-            st.baseline = _clamp(raw_delta, -_INITIAL_BASELINE_CLAMP_C, _INITIAL_BASELINE_CLAMP_C)
+            st.baseline = _clamp(
+                raw_delta, -_INITIAL_BASELINE_CLAMP_C, _INITIAL_BASELINE_CLAMP_C
+            )
 
         # Keep monotone strictly increasing timestamps in history
         if not st.history or now_ts > st.history[-1][0]:
@@ -456,14 +504,21 @@ class ExternalHeatTracker:
         prov_excess = raw_delta - st.baseline
         if st.episode is None and abs(slope) <= 0.15 and abs(prov_excess) < 1.2:
             alpha = 0.15 if st.quiet_samples < 5 else 0.02
-            st.baseline = _clamp(st.baseline + alpha * (raw_delta - st.baseline), -_BASELINE_CLAMP_C, _BASELINE_CLAMP_C)
+            st.baseline = _clamp(
+                st.baseline + alpha * (raw_delta - st.baseline),
+                -_BASELINE_CLAMP_C,
+                _BASELINE_CLAMP_C,
+            )
             st.quiet_samples += 1
 
         excess = max(0.0, raw_delta - st.baseline)
         firing_now = (
             (slope >= _ACTIVE_SLOPE_MIN_C_PER_H and excess >= _ACTIVE_SLOPE_EXCESS_C)
             or excess >= _ACTIVE_EXCESS_STRONG_C
-            or (excess >= _ACTIVE_MODERATE_EXCESS_C and slope >= _ACTIVE_MODERATE_SLOPE_C_PER_H)
+            or (
+                excess >= _ACTIVE_MODERATE_EXCESS_C
+                and slope >= _ACTIVE_MODERATE_SLOPE_C_PER_H
+            )
         )
 
         ep = st.episode
@@ -491,10 +546,17 @@ class ExternalHeatTracker:
             if ep.firing:
                 peaked_and_cooling = (
                     (excess <= ep.peak_excess - 0.35 and slope <= -0.10)
-                    or ((now_ts - ep.peak_ts) >= 1800.0 and slope <= 0.05 and excess < ep.peak_excess - 0.15)
+                    or (
+                        (now_ts - ep.peak_ts) >= 1800.0
+                        and slope <= 0.05
+                        and excess < ep.peak_excess - 0.15
+                    )
                     or not firing_now
                 )
-                if peaked_and_cooling and not (slope >= _ACTIVE_SLOPE_MIN_C_PER_H and excess >= 0.9 * ep.peak_excess):
+                if peaked_and_cooling and not (
+                    slope >= _ACTIVE_SLOPE_MIN_C_PER_H
+                    and excess >= 0.9 * ep.peak_excess
+                ):
                     ep.firing = False
             else:
                 # Re-ignition during afterheat returns to active firing
@@ -502,7 +564,11 @@ class ExternalHeatTracker:
                     ep.firing = True
                     ep.half_decayed_min = None
 
-            if (not ep.firing) and ep.half_decayed_min is None and excess <= 0.5 * ep.peak_excess:
+            if (
+                (not ep.firing)
+                and ep.half_decayed_min is None
+                and excess <= 0.5 * ep.peak_excess
+            ):
                 ep.half_decayed_min = max(10.0, (now_ts - ep.peak_ts) / 60.0)
 
             hl_h = prof.afterheat_half_life_min / 60.0
@@ -527,7 +593,11 @@ class ExternalHeatTracker:
         gain_c = min(6.0, max(0.0, excess * prof.spread_ratio * 1.4))
         if ep.firing:
             elapsed_m = (now_ts - ep.start_ts) / 60.0
-            rem_fire_m = max(15.0, prof.typical_duration_min - elapsed_m) if prof.episodes > 0 else 45.0
+            rem_fire_m = (
+                max(15.0, prof.typical_duration_min - elapsed_m)
+                if prof.episodes > 0
+                else 45.0
+            )
             rem_h = min(8.0, rem_fire_m / 60.0 + hl_h)
             return "ok", True, False, round(gain_c, 2), round(rem_h, 2), round(hl_h, 2)
 
@@ -541,9 +611,22 @@ class ExternalHeatTracker:
         c_state = (r.climate_state or "").strip().lower()
         h_act = (r.hvac_action or "").strip().lower()
 
-        p_age = r.power_age_seconds if r.power_age_seconds is not None else r.age_seconds
-        c_age = r.climate_age_seconds if r.climate_age_seconds is not None else r.age_seconds
-        s_age = r.status_age_seconds if r.status_age_seconds is not None else r.age_seconds
+        p_age = (
+            r.power_age_seconds if r.power_age_seconds is not None else r.age_seconds
+        )
+        c_age = (
+            r.climate_age_seconds
+            if r.climate_age_seconds is not None
+            else r.age_seconds
+        )
+        s_age = (
+            r.status_age_seconds if r.status_age_seconds is not None else r.age_seconds
+        )
+
+        climate_fresh = c_age <= _APPLIANCE_STATE_STALE_SECONDS
+        climate_stale = h_act in _HVAC_ACTIVE_HEATING and not climate_fresh
+        if not climate_fresh:
+            c_state = h_act = ""
 
         thr = (
             _LLVP_ACTIVE_POWER_W_HEAT
@@ -553,9 +636,6 @@ class ExternalHeatTracker:
         power_finite = r.power_w is not None and math.isfinite(r.power_w)
         power_over_thr = power_finite and float(r.power_w) >= thr
         power_stale = power_over_thr and (p_age > _APPLIANCE_POWER_STALE_SECONDS)
-        climate_stale = (h_act in _HVAC_ACTIVE_HEATING) and (
-            c_age > _APPLIANCE_STATE_STALE_SECONDS
-        )
         status_stale = (r.active_binary is True) and (
             s_age > _APPLIANCE_STATE_STALE_SECONDS
         )
@@ -563,7 +643,7 @@ class ExternalHeatTracker:
 
         # Explicit non-heating hvac_action (idle/standby/off/cool/fan) or off climate
         # state without heating hvac_action takes strict precedence over raw power.
-        if (not climate_stale and h_act in _HVAC_EXPLICIT_NON_HEATING) or (
+        if h_act in _HVAC_EXPLICIT_NON_HEATING or (
             c_state in _CLIMATE_EXPLICIT_OFF and h_act not in _HVAC_ACTIVE_HEATING
         ):
             return False, any_stale
@@ -571,7 +651,7 @@ class ExternalHeatTracker:
         # climate_state="heat"/"auto"/"heat_cool" alone without hvac_action="heating"
         # only proves a configured setpoint mode, never active heat delivery.
         power_active = power_over_thr and not power_stale
-        hvac_heating = (h_act in _HVAC_ACTIVE_HEATING) and not climate_stale
+        hvac_heating = h_act in _HVAC_ACTIVE_HEATING
         status_active = (r.active_binary is True) and not status_stale
         return (power_active or hvac_heating or status_active), any_stale
 
@@ -580,13 +660,22 @@ class ExternalHeatTracker:
         heating_now, _ = ExternalHeatTracker._classify_aux_reading(r)
         return heating_now
 
-    def _update_aux(self, r: AuxApplianceReading, now_ts: float) -> tuple[str, bool, bool, float, float, float]:
+    def _update_aux(
+        self, r: AuxApplianceReading, now_ts: float
+    ) -> tuple[str, bool, bool, float, float, float]:
         st = self._aux.setdefault(r.source_id, _AuxTrackerState())
         prof = self._get_profile(r.source_id, r.source_kind)
         if not r.valid:
             st.active = False
             st.afterheat_until_ts = None
-            return "unavailable", False, False, 0.0, 0.0, prof.afterheat_half_life_min / 60.0
+            return (
+                "unavailable",
+                False,
+                False,
+                0.0,
+                0.0,
+                prof.afterheat_half_life_min / 60.0,
+            )
 
         heating_now, any_stale = self._classify_aux_reading(r)
         if any_stale and not heating_now:
@@ -616,7 +705,14 @@ class ExternalHeatTracker:
                 else min(0.5, prof.afterheat_half_life_min / 60.0)
             )
             rem_h = max(0.5, (prof.typical_duration_min / 60.0) * 0.5 + hl_h)
-            return health_status, True, False, round(gain_c, 2), round(rem_h, 2), round(hl_h, 2)
+            return (
+                health_status,
+                True,
+                False,
+                round(gain_c, 2),
+                round(rem_h, 2),
+                round(hl_h, 2),
+            )
 
         # Just stopped heating -> record observed episode duration & peak power;
         # air-to-air heat pumps (LLVP) have negligible thermal storage after fan stop
@@ -631,8 +727,12 @@ class ExternalHeatTracker:
                     prof.typical_peak_kw = st.peak_kw
                     prof.typical_duration_min = dur_min
                 else:
-                    prof.typical_peak_kw = (1.0 - alpha) * prof.typical_peak_kw + alpha * st.peak_kw
-                    prof.typical_duration_min = (1.0 - alpha) * prof.typical_duration_min + alpha * dur_min
+                    prof.typical_peak_kw = (
+                        1.0 - alpha
+                    ) * prof.typical_peak_kw + alpha * st.peak_kw
+                    prof.typical_duration_min = (
+                        1.0 - alpha
+                    ) * prof.typical_duration_min + alpha * dur_min
                 prof.episodes += 1
                 prof.profile_basis = "partial_learned"
             prof.afterheat_half_life_min = 0.0
@@ -654,7 +754,9 @@ class ExternalHeatTracker:
         now_ts = now.timestamp()
         health: dict[str, str] = {}
         basis_map: dict[str, str] = {}
-        candidates: list[tuple[bool, bool, float, float, float, str, str, str, str]] = []
+        candidates: list[
+            tuple[bool, bool, float, float, float, str, str, str, str]
+        ] = []
 
         for r in room_sources:
             st_h, act, ah, gain, rem, hl = self._update_room(r, now_ts, indoor_temp)
@@ -663,7 +765,17 @@ class ExternalHeatTracker:
             basis_map[r.source_id] = b
             if act or ah:
                 candidates.append(
-                    (act, ah, gain, rem, hl, r.source_id, r.source_kind, r.source_name or r.source_id, b)
+                    (
+                        act,
+                        ah,
+                        gain,
+                        rem,
+                        hl,
+                        r.source_id,
+                        r.source_kind,
+                        r.source_name or r.source_id,
+                        b,
+                    )
                 )
 
         for a in aux_sources:
@@ -673,7 +785,17 @@ class ExternalHeatTracker:
             basis_map[a.source_id] = b
             if act or ah:
                 candidates.append(
-                    (act, ah, gain, rem, hl, a.source_id, a.source_kind, a.source_name or a.source_id, b)
+                    (
+                        act,
+                        ah,
+                        gain,
+                        rem,
+                        hl,
+                        a.source_id,
+                        a.source_kind,
+                        a.source_name or a.source_id,
+                        b,
+                    )
                 )
 
         if not candidates:
@@ -696,7 +818,17 @@ class ExternalHeatTracker:
 
         # Prioritize active firing over afterheat, then highest thermal gain
         candidates.sort(key=lambda c: (1 if c[0] else 0, c[2]), reverse=True)
-        act_best, ah_best, _, _, hl_best, sid_best, kind_best, sname_best, basis_best = candidates[0]
+        (
+            act_best,
+            ah_best,
+            _,
+            _,
+            hl_best,
+            sid_best,
+            kind_best,
+            sname_best,
+            basis_best,
+        ) = candidates[0]
         any_active = any(c[0] for c in candidates)
         any_afterheat = (not any_active) and any(c[1] for c in candidates)
         total_gain = min(6.0, sum(c[2] for c in candidates))
