@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.3.0-beta.1] — Experimental HEPS fireplace heat substitution
+
+- The existing complementary heat switch permits a bounded reduction of primary heating when a fireplace is detected, weighted indoor temperature rises and the normal price plan is neutral. Electric auxiliary sources remain observation and planning inputs. External equipment is never commanded.
+- Account for the remaining PI correction, measured room comfort, the source profile and observed comfort shortfall during recovery. The adjustment has a separate diagnostic and receives no savings credit.
+- Limit accelerated integral recovery to observed heat disturbance. Settings and source profiles from beta.3 remain compatible.
+
 ## [3.2.0-beta.3] — Stabilization
 
 - Recover an implicit HEPS choice from the controller’s restored strategy. Explicit settings take precedence. When neither exists, check the previous installation before upgrading; an entry alone cannot distinguish the former HEPS and Base defaults.

@@ -947,3 +947,33 @@ def test_two_channels_share_one_gain_and_keep_independent_learning(monkeypatch):
         "stove": "active",
         "second": "active",
     }
+
+
+def test_replacement_budget_and_observed_recovery():
+    from dataclasses import replace
+    from custom_components.pumpsteer.external_heat import NEUTRAL_EXTERNAL_HEAT_STATE
+
+    tracker = ExternalHeatTracker()
+    now = datetime.now(timezone.utc)
+    for minute, temp in [(0, 20), (10, 23)]:
+        now += timedelta(minutes=minute)
+        heat = tracker.update(
+            now, 20, [RoomSourceReading("stove", temp, 0, 0, source_kind="fireplace")]
+        )
+    assert heat.active
+
+    def adjust(state, indoor, demand=0):
+        return tracker.replacement_offset(state, now, indoor, 20, 2, demand, 1, 10)
+
+    assert adjust(heat, 20) == 0
+    assert adjust(heat, 20.25) == pytest.approx(0.5)
+    assert adjust(heat, 20.25, -10) == 0
+    assert adjust(replace(heat, source_kind="aux_heatpump"), 20.25) == 0
+    tail = replace(heat, active=False, afterheat=True)
+    assert adjust(tail, 20.15) == pytest.approx(0.3)
+    idle = replace(NEUTRAL_EXTERNAL_HEAT_STATE, sensor_health={"stove": "ok"})
+    assert adjust(idle, 19.8) == 0
+    assert adjust(heat, 20.25) == pytest.approx(0.1)
+    restored = ExternalHeatTracker()
+    restored.restore_profiles(tracker.export_profiles())
+    assert restored.profiles["stove"].recovery_shortfall_c == pytest.approx(0.2)

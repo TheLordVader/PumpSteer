@@ -887,6 +887,7 @@ class PumpSteerPanel extends HTMLElement {
       preheat_budget_reached: sv
         ? `Förvärmningens tidsbudget inför kommande dyrblock är förbrukad.`
         : `Preheating time budget for the upcoming expensive block has been reached.`,
+      fireplace_replacement: sv ? "Eldstaden värmer även komfortgivarna. PumpSteer minskar ordinarie värme." : "Fireplace heat is reaching the comfort sensors. PumpSteer is reducing normal heating.",
       external_heat_active: sv
         ? `Kompletterande värmekälla ger värme just nu – onödig förvärmning pausas.`
         : `Complementary heat source is warming the home – unnecessary preheating is paused.`,

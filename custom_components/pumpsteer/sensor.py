@@ -954,6 +954,7 @@ class PumpSteerSensor(RestoreEntity):
         """Reset ramp/slew state cleanly when switching between Base and HEPS."""
         if strategy == self._control_strategy:
             return
+        self._external_heat.interrupt_replacement()
         self._control_strategy = strategy
         self._clear_heps_state(clear_budget=True)
         self._heps_plan_cache_key = None
@@ -1469,6 +1470,7 @@ class PumpSteerSensor(RestoreEntity):
     ) -> None:
         self._thermal_model.cancel_validation_session()
         self._thermal_learning_active = False
+        self._external_heat.interrupt_replacement()
         self._thermal_learning_reason = "safe_mode"
         self._clear_heps_state()
         if not self._safe_mode_warned:
@@ -3311,13 +3313,46 @@ class PumpSteerSensor(RestoreEntity):
                 if (ext_heat_control_enabled and ext_state.learning_inhibited)
                 else None
             ),
-            neg_unwind_gain=(2.5 if ext_heat_control_enabled else 1.0),
+            neg_unwind_gain=(
+                2.5
+                if ext_heat_control_enabled and ext_state.learning_inhibited
+                else 1.0
+            ),
         )
         pi_fake = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - pi_demand))
         fake_temp, preheat_boost_c = self._apply_heps_overlay(
             self._heps_applied, pi_demand, pi_fake, outdoor, brake_temp
         )
         price_offset_c = fake_temp - pi_fake
+        replacement = 0.0
+        if ext_heat_control_enabled and self._temperature_cycle is not None:
+            rooms = [temp for _, _, temp in self._temperature_cycle.rows]
+            eligible = (
+                not holiday
+                and self._heps_applied == 0
+                and not decision.desired_strength
+                and self._current_price is not None
+                and self._current_price > 0
+                and rooms
+                and all(temp is not None for temp in rooms)
+            )
+            if not eligible:
+                self._external_heat.interrupt_replacement()
+            replacement = self._external_heat.replacement_offset(
+                ext_state,
+                now,
+                indoor,
+                target,
+                float(cfg.get("pid_kp", PID_KP)),
+                pi_demand,
+                min(rooms) - comfort_floor if eligible else 0.0,
+                min(MAX_FAKE_TEMP, brake_temp) - fake_temp if eligible else 0.0,
+            )
+            fake_temp += replacement
+            if replacement > 0:
+                heps_reason = "fireplace_replacement"
+        else:
+            self._external_heat.interrupt_replacement()
 
         if holiday:
             mode = MODE_HOLIDAY
@@ -3472,6 +3507,7 @@ class PumpSteerSensor(RestoreEntity):
                 aggressiveness,
                 pi_demand + preheat_boost_c,
             ),
+            "heps_replacement_offset_c": round(replacement, 3),
             "price_offset_c": round(price_offset_c, 2),
             "brake_factor": round(max(0.0, self._heps_applied), 3),
             "comfort_floor_c": round(comfort_floor, 2),

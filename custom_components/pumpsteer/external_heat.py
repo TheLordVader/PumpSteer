@@ -214,6 +214,7 @@ class ExternalSourceProfile:
 
     source_id: str
     source_kind: str
+    recovery_shortfall_c: float = 0.0
     episodes: int = 0
     typical_peak_c: float = 0.0
     typical_peak_kw: float = 0.0
@@ -227,6 +228,7 @@ class ExternalSourceProfile:
             "source_id": self.source_id,
             "source_kind": self.source_kind,
             "episodes": int(self.episodes),
+            "recovery_shortfall_c": round(self.recovery_shortfall_c, 3),
             "typical_peak_c": round(self.typical_peak_c, 3),
             "typical_peak_kw": round(self.typical_peak_kw, 3),
             "typical_duration_min": round(self.typical_duration_min, 1),
@@ -266,6 +268,9 @@ class ExternalSourceProfile:
                 source_id=sid,
                 source_kind=kind,
                 episodes=episodes,
+                recovery_shortfall_c=max(
+                    0.0, float(data.get("recovery_shortfall_c", 0.0))
+                ),
                 typical_peak_c=max(0.0, float(data.get("typical_peak_c", 0.0) or 0.0)),
                 typical_peak_kw=max(
                     0.0, float(data.get("typical_peak_kw", 0.0) or 0.0)
@@ -356,6 +361,7 @@ class ExternalHeatTracker:
     """Tracks complementary external heat sources and learns their thermal profiles."""
 
     def __init__(self) -> None:
+        self._replacement_recovery = None
         self._profiles: dict[str, ExternalSourceProfile] = {}
         self._rooms: dict[str, _RoomTrackerState] = {}
         self._aux: dict[str, _AuxTrackerState] = {}
@@ -416,6 +422,64 @@ class ExternalHeatTracker:
             or (existing and existing.profile_basis == "partial_learned")
             else source_id
         )
+
+    def interrupt_replacement(self):
+        self._replacement_recovery = None
+
+    def replacement_offset(
+        self, state, now, indoor, target, kp, pi_demand, room_margin, limit
+    ):
+        """Use only the fireplace contribution still available after PI and comfort limits."""
+        sid = state.primary_source
+        tracker = self._rooms.get(sid)
+        episode = tracker.episode if tracker else None
+        recovery = self._replacement_recovery
+        if recovery is not None:
+            source, end, old_target, shortfall = recovery
+            if (
+                old_target != target
+                or now.timestamp() > end
+                or state.sensor_health.get(source) != "ok"
+                or source not in self._profiles
+                or (sid and source != sid)
+            ):
+                self._replacement_recovery = None
+            elif sid == source:
+                # The recovery window begins after the observed heat tail.
+                end = (
+                    now.timestamp()
+                    + self._profiles[source].afterheat_half_life_min * 60
+                )
+                self._replacement_recovery = (source, end, target, shortfall)
+            elif not state.active and not state.afterheat:
+                shortfall = max(shortfall, target - indoor)
+                self._profiles[source].recovery_shortfall_c = shortfall
+                self._replacement_recovery = (source, end, target, shortfall)
+
+        if (
+            episode is None
+            or state.source_kind != "fireplace"
+            or limit <= 0
+            or state.sensor_health.get(sid) != "ok"
+            or any(
+                phase != "idle"
+                for key, phase in state.source_activity.items()
+                if key != sid
+            )
+        ):
+            return 0.0
+        profile = self._profiles[sid]
+        headroom = min(
+            indoor - target - profile.recovery_shortfall_c,
+            indoor - episode.start_indoor,
+            room_margin,
+        )
+        remaining = kp * state.estimated_gain_c + min(0.0, pi_demand)
+        offset = max(0.0, min(limit, kp * headroom, remaining))
+        if offset > 0:
+            end = now.timestamp() + profile.afterheat_half_life_min * 60
+            self._replacement_recovery = (sid, end, target, 0.0)
+        return offset
 
     def export_profiles(self) -> dict[str, Any]:
         return {sid: p.to_dict() for sid, p in self._profiles.items()}

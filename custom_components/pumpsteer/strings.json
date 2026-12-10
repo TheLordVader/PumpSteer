@@ -225,7 +225,7 @@
           "control_strategy": "Control strategy",
           "heps_thermal_coupling_enabled": "Optional · Use learned thermal inertia in HEPS control",
           "heps_solar_planning_enabled": "Optional · Use solar forecast/gain in HEPS planning",
-          "heps_external_heat_control_enabled": "Optional · Let complementary heat suppress preheat & adjust PI",
+          "heps_external_heat_control_enabled": "Optional · Use observed heat to adjust primary heating",
           "solar_radiation_entity": "Solar irradiance sensor (optional)",
           "heatpump_power_entity": "Primary heat pump electrical power (optional)",
           "adaptive_control_enabled": "Adaptive price control (Base only)"
@@ -234,7 +234,7 @@
           "control_strategy": "Base brakes when prices are relatively high. HEPS also considers the cost of reheating later. Both respect the same comfort target.",
           "heps_thermal_coupling_enabled": "When off, Thermal Intelligence observes passively while HEPS uses your configured inertia.",
           "heps_solar_planning_enabled": "Enable to include expected sunlight in planning. Otherwise sunlight is used only to screen cooling observations.",
-          "heps_external_heat_control_enabled": "When off, complementary heat sources are observed passively without suppressing preheat or changing PI limits.",
+          "heps_external_heat_control_enabled": "When enabled, heat reaching the comfort sensors from a fireplace can reduce primary heating. Other sources can affect planning. PumpSteer only observes the sources.",
           "solar_radiation_entity": "Without a sensor, sunlight is estimated from location, time and forecast cloud cover. A snow-covered sensor may read low. Learning also checks forecast sunlight for possible solar heating.",
           "heatpump_power_entity": "Optional electrical power sensor for the main heat pump to reject active-compressor sessions.",
           "adaptive_control_enabled": "Only applies when Base strategy is selected."
