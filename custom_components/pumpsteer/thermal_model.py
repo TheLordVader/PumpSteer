@@ -142,6 +142,7 @@ class ThermalSample:
     indoor_temp: float
     outdoor_temp: float
     rate: float  # °C/h, negative when indoor temperature is falling
+    validated_segment: bool = False
 
 
 @dataclass(frozen=True)
@@ -170,6 +171,7 @@ class _ValidationSession:
     outdoor_sum: float = 0.0
     delta_t_net_sum: float = 0.0
     sample_count: int = 1
+    braking_samples: int = 0
     peak_warming_slope: float = 0.0
     localized_heat_detected: bool = False
     solar_high_seen: bool = False
@@ -458,6 +460,32 @@ class ThermalModel:
             and self.tau_oos_improved
         )
 
+    def export_braking_samples(self):
+        return [
+            (s.indoor_temp, s.outdoor_temp, s.rate)
+            for s in self._samples
+            if s.validated_segment
+        ]
+
+    def restore_braking_samples(self, rows):
+        if not isinstance(rows, list) or len(rows) > _MAX_LEARNING_SAMPLES:
+            return
+        for row in rows:
+            if not isinstance(row, (tuple, list)) or len(row) != 3:
+                continue
+            indoor, outdoor, rate = (self._signed_finite_or_none(v) for v in row)
+            if (
+                indoor is not None
+                and outdoor is not None
+                and rate is not None
+                and -50 <= indoor <= 60
+                and -50 <= outdoor <= 60
+                and _MIN_RATE_C_PER_HOUR <= rate <= _MAX_RATE_C_PER_HOUR
+            ):
+                self._samples.append(
+                    ThermalSample(indoor, outdoor, rate, validated_segment=True)
+                )
+
     def export_clean_sessions(self) -> list[list[Any]]:
         """Return compact JSON-serializable summary of clean braking sessions."""
         return [
@@ -571,12 +599,19 @@ class ThermalModel:
         last_session_status: Optional[str] = None,
     ) -> None:
         """Restore compact model-quality summaries without restoring raw samples."""
-        self._sample_count = max(0, int(sample_count))
+
+        def count(value):
+            try:
+                return max(0, int(value))
+            except (TypeError, ValueError, OverflowError):
+                return 0
+
+        self._sample_count = count(sample_count)
         self._fit_rmse = self._finite_or_none(fit_rmse)
-        self._learning_sessions = max(0, int(learning_sessions))
+        self._learning_sessions = count(learning_sessions)
         # Older summaries used future outdoor observations and are not forecasts.
         if validation_basis == VALIDATION_BASIS:
-            self._validated_sessions = max(0, int(validated_sessions))
+            self._validated_sessions = count(validated_sessions)
             self._prediction_mae = self._finite_or_none(prediction_mae)
         else:
             self._validated_sessions = 0
@@ -594,10 +629,10 @@ class ThermalModel:
         self._last_session_predicted_drop = self._finite_or_none(
             last_session_predicted_drop
         )
-        self._external_heat_rejections = max(0, int(external_heat_rejections or 0))
+        self._external_heat_rejections = count(external_heat_rejections)
         if isinstance(last_session_status, str) and last_session_status:
             self._last_session_status = last_session_status
-        if clean_sessions:
+        if isinstance(clean_sessions, (list, tuple)):
             restored: list[CleanThermalSession] = []
             for row in clean_sessions:
                 if not isinstance(row, (list, tuple)) or len(row) < 3:
@@ -622,7 +657,7 @@ class ThermalModel:
             self._clean_sessions = deque(
                 restored[-_MAX_CLEAN_SESSIONS:], maxlen=_MAX_CLEAN_SESSIONS
             )
-        if oos_errors:
+        if isinstance(oos_errors, (list, tuple)):
             restored_oos: list[tuple[float, float]] = []
             for pair in oos_errors:
                 if not isinstance(pair, (list, tuple)) or len(pair) < 2:
@@ -641,7 +676,7 @@ class ThermalModel:
             return None
         try:
             numeric = float(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
         return numeric if math.isfinite(numeric) else None
 
@@ -651,7 +686,7 @@ class ThermalModel:
             return None
         try:
             numeric = float(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
         return numeric if math.isfinite(numeric) and numeric >= 0.0 else None
 
@@ -735,6 +770,8 @@ class ThermalModel:
         if abs(delta_t) < 2.0:
             return False
 
+        if self._session is not None:
+            self._session.braking_samples += 1
         self._samples.append(
             ThermalSample(
                 indoor_temp=indoor_temp,
@@ -1098,6 +1135,9 @@ class ThermalModel:
             self.discard_pending_samples()
             return False
 
+        if session.braking_samples:
+            for sample in list(self._samples)[-session.braking_samples :]:
+                sample.validated_segment = True
         self._last_session_status = "clean"
         self._learning_sessions += 1
         self._last_session_duration_minutes = duration_minutes

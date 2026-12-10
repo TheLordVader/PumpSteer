@@ -145,7 +145,14 @@ def _indoor_report_time(hass, entity, contributors, cutoff):
     return oldest
 
 
-def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
+def read_inputs(
+    hass,
+    cfg,
+    indoor_cutoff,
+    outdoor_cutoff,
+    prefer_backup=False,
+    resume_observations=False,
+):
     rows = []
     configured = 0
     configured_weights = []
@@ -216,7 +223,7 @@ def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
             )
             if control_tracks_composition and (weights or adaptive):
                 indoor_contributors.extend(sources)
-        if adaptive:
+        if adaptive or resume_observations:
             evidence.append(_indoor_report_time(hass, entity, sources, indoor_cutoff))
     if control_tracks_composition:
         components = indoor_composition

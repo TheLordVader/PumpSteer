@@ -174,3 +174,58 @@ def test_broken_experience_save_cannot_break_base(pair, monkeypatch):
     assert "number" in actual and sensor.extra_state_attributes["status"] == "ok"
     saved = sensor.extra_restore_state_data.as_dict()
     assert "adaptive_experience_json" not in saved
+
+
+def test_disabled_restart_preserves_completed_experience(pair, monkeypatch):
+    _, sensor, _, clock, _, tick = pair
+    from custom_components.pumpsteer.preheat_experience import Hour
+    from custom_components.pumpsteer.sensor import PumpSteerSensor
+
+    tick()
+    tick()
+    sensor._experience.hours.append(
+        Hour(clock[0].timestamp() - 60, (0.2, -3, None), 0.1, 0.1, None)
+    )
+    sensor._recovery.history.append((clock[0].timestamp(), 0.1))
+    tick()
+    entry = sensor._config_entry
+    entry.options["adaptive_control_enabled"] = False
+    asyncio.run(sensor.async_options_update_listener(sensor.hass, entry))
+    monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
+    saved = sensor.extra_restore_state_data.as_dict()
+    fresh = PumpSteerSensor(sensor.hass, entry)
+    boot(fresh, monkeypatch, saved)
+    again = fresh.extra_restore_state_data.as_dict()
+    for key in ("adaptive_experience_json", "adaptive_recovery_json"):
+        assert again[key] == saved[key]
+    assert fresh._experience.start is None and fresh._recovery.released is None
+
+
+def test_restart_retains_only_completed_braking_samples(pair, monkeypatch):
+    from datetime import timedelta
+    from custom_components.pumpsteer.sensor import PumpSteerSensor
+
+    _, sensor, _, clock, _, _ = pair
+    model = sensor._thermal_model
+    model.start_validation_session(clock[0], 21, 2)
+    for m in range(1, 16):
+        model.update_validation_session(
+            clock[0] + timedelta(minutes=m), 21 - m * 0.01, 2
+        )
+        model.record_temp(clock[0] + timedelta(minutes=m), 21 - m * 0.01)
+        model.collect_braking_sample(21 - m * 0.01, 2)
+    assert model.end_validation_session(clock[0] + timedelta(minutes=15), 20.85)
+    qualified = model.pending_samples
+    assert qualified > 0
+    model.start_validation_session(clock[0] + timedelta(minutes=16), 20.84, 2)
+    assert model.collect_braking_sample(20.84, 2)
+    monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
+    saved = sensor.extra_restore_state_data.as_dict()
+    fresh = PumpSteerSensor(sensor.hass, sensor._config_entry)
+    boot(fresh, monkeypatch, saved)
+    new = fresh._thermal_model
+    assert new.pending_samples == qualified == model.pending_samples - 1
+    assert not new.validation_session_active
+    new.record_temp(clock[0] + timedelta(hours=2), 20)
+    assert not new.collect_braking_sample(20, 2)
+    assert new.export_braking_samples() == model.export_braking_samples()

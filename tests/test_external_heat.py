@@ -1109,3 +1109,176 @@ def test_switch_replacement_during_fire(request, monkeypatch, afterheat):
     # Further warming on the same inputs can justify replacement again.
     cycle(21.55, stove + 2)
     assert cycle(21.75, stove + 2.5) > 0
+
+
+@pytest.mark.parametrize("tail", [False, True])
+def test_fire_restart_requalifies_live_heat_and_rebases_pi(request, monkeypatch, tail):
+    from homeassistant.helpers import restore_state
+    from test_adaptive_storage import boot
+
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+    entry = sensor._config_entry
+    entry.options.update(
+        {
+            "external_heat_sources": [
+                {"id": "stove", "kind": "fireplace", "temp_entity": "sensor.stove"}
+            ],
+            "heps_external_heat_control_enabled": True,
+        }
+    )
+    _set_intervals(sensor, [1.5] * 40, clock[0])
+
+    def cycle(indoor, stove, *, report=True):
+        clock[0] += timedelta(minutes=5)
+        for key, value in (("indoor", indoor), ("stove", stove), ("outdoor", 2)):
+            if key == "stove" and not report:
+                continue
+            states["sensor." + key] = SimpleNamespace(
+                state=str(value),
+                attributes={},
+                last_reported=clock[0],
+                last_updated=clock[0],
+                last_changed=clock[0],
+            )
+        asyncio.run(sensor.async_update())
+        return sensor.extra_state_attributes
+
+    cycle(21, 21)
+    for _ in range(14):
+        cycle(21, 25)
+    stove = 24 if tail else 26
+    phase = "external_heat_afterheat" if tail else "external_heat_active"
+    before = cycle(21.3, stove)
+    assert before[phase] and before["heps_replacement_offset_c"] > 0
+    monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
+    data = json.loads(json.dumps(sensor.extra_restore_state_data.as_dict()))
+    sensor = PumpSteerSensor(sensor.hass, entry)
+    _set_intervals(sensor, [1.5] * 40, clock[0])
+    clock[0] += timedelta(minutes=1)
+    boot(sensor, monkeypatch, data)
+    waiting = cycle(21.4, stove, report=False)
+    assert (
+        not waiting["external_heat_active"] and not waiting["external_heat_afterheat"]
+    )
+    assert waiting["heps_replacement_offset_c"] == 0
+    assert sensor._external_heat.awaiting_observations
+    pending = json.loads(json.dumps(sensor.extra_restore_state_data.as_dict()))
+    assert (
+        pending["thermal_model"]["room_observations_v1"]["stove"]["last"]
+        == data["thermal_model"]["room_observations_v1"]["stove"]["last"]
+    )
+    resumed = cycle(21.4, stove)
+    assert resumed[phase] and resumed["heps_replacement_offset_c"] == 0
+    assert not sensor._external_heat.awaiting_observations
+    assert sensor._external_heat._replacement_recovery is not None
+    assert cycle(21.55, stove)["heps_replacement_offset_c"] > 0
+    cycle(20.8, 22.8)
+    profile = sensor._external_heat.profiles["stove"]
+    assert profile.recovery_shortfall_c == pytest.approx(0.2)
+    cycle(21, 21)
+    assert profile.episodes == 0  # No full firing duration or spread across the outage.
+
+
+@pytest.mark.parametrize(
+    "change", ["expired", "clock", "composition", "entity", "corrupt", "legacy"]
+)
+def test_restart_discards_unusable_fire_observation(change):
+    source = RoomSourceReading(
+        "stove", 21, 0, 0, source_kind="fireplace", entity_id="sensor.stove"
+    )
+    from dataclasses import replace
+
+    now = datetime.now(timezone.utc)
+    first = ExternalHeatTracker()
+    first.observe_composition(("room",))
+    first.update(now, 21, [source])
+    now += timedelta(minutes=10)
+    first.update(now, 21, [replace(source, temp_c=24)])
+    rows = first.export_observations()
+    restored = ExternalHeatTracker()
+    restored.restore_profiles(first.export_profiles())
+    if change == "corrupt":
+        rows["stove"]["peak_ts"] = "broken"
+    if change == "legacy":
+        rows = None
+    if change == "clock":
+        now -= timedelta(minutes=5)
+    if change == "expired":
+        now += timedelta(hours=4)
+    restored.restore_observations(rows, now)
+    restored.observe_composition(("other",) if change == "composition" else ("room",))
+    now += timedelta(seconds=1)
+    result = restored.update(
+        now,
+        21,
+        [
+            replace(
+                source,
+                temp_c=22,
+                entity_id="sensor.other" if change == "entity" else source.entity_id,
+                reported_at=now.timestamp(),
+            )
+        ],
+        indoor_report=now.timestamp(),
+    )
+    assert not restored.awaiting_observations
+    assert not result.active and not result.afterheat
+    assert restored.profiles["stove"].episodes == 0
+
+
+def test_interrupted_appliance_cycle_does_not_replace_learned_duration():
+    tracker = ExternalHeatTracker()
+    tracker.restore_profiles(
+        {
+            "aux": {
+                "source_id": "aux",
+                "source_kind": "aux_heatpump",
+                "episodes": 4,
+                "typical_duration_min": 70,
+            }
+        }
+    )
+    now = datetime.now(timezone.utc)
+    for minute, watts in ((0, 900), (20, 900), (25, 0)):
+        tracker.update(
+            now + timedelta(minutes=minute),
+            20,
+            aux_sources=[AuxApplianceReading("aux", power_w=watts)],
+        )
+    assert tracker.profiles["aux"].episodes == 4
+    assert tracker.profiles["aux"].typical_duration_min == 70
+
+
+def test_restart_resumes_comfort_watch_after_fire_has_ended():
+    from dataclasses import replace
+
+    source = RoomSourceReading(
+        "stove", 21, 0, 0, source_kind="fireplace", entity_id="sensor.stove"
+    )
+    tracker = ExternalHeatTracker()
+    now = datetime.now(timezone.utc)
+
+    def cycle(indoor, stove):
+        nonlocal now
+        now += timedelta(minutes=5)
+        tracker.observe_composition(("room",))
+        result = tracker.update(
+            now,
+            indoor,
+            [replace(source, temp_c=stove, reported_at=now.timestamp())],
+            indoor_report=now.timestamp(),
+        )
+        return tracker.replacement_offset(result, now, indoor, 21, 2, 0, 2, 10)
+
+    cycle(21, 21)
+    cycle(21, 24)
+    assert cycle(21.3, 25) > 0
+    assert cycle(21.3, 21.3) == 0
+    assert tracker._rooms["stove"].episode is None
+    profiles, observations = tracker.export_profiles(), tracker.export_observations()
+    tracker = ExternalHeatTracker()
+    tracker.restore_profiles(profiles)
+    tracker.restore_observations(observations, now)
+    assert cycle(21.2, 21.2) == 0
+    assert cycle(20.8, 20.8) == 0
+    assert tracker.profiles["stove"].recovery_shortfall_c == pytest.approx(0.2)

@@ -59,7 +59,7 @@ def safe_float(
         if max_val is not None and f > max_val:
             return None
         return f
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

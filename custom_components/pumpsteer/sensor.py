@@ -413,6 +413,10 @@ class PumpSteerSensor(RestoreEntity):
             "thermal_oos_errors_json": json.dumps(model.export_oos_errors()),
             "thermal_external_heat_rejections": model.external_heat_rejections,
             "thermal_last_session_status": model.last_session_status,
+            "thermal_last_prediction_error_c": model.last_prediction_error,
+            "thermal_last_session_duration_minutes": model.last_session_duration_minutes,
+            "thermal_last_session_actual_drop_c": model.last_session_actual_drop,
+            "thermal_last_session_predicted_drop_c": model.last_session_predicted_drop,
             "external_heat_profiles_json": json.dumps(
                 self._external_heat.export_profiles()
             ),
@@ -429,6 +433,8 @@ class PumpSteerSensor(RestoreEntity):
         preheat_experience = self._experience_snapshot
         last_control = self._last_control_t
         thermal = self._thermal_restore_attributes()
+        thermal["braking_samples"] = self._thermal_model.export_braking_samples()
+        thermal["room_observations_v1"] = self._external_heat.export_observations()
         zones = zone_restore_data(self._zone_diagnostics or self._zone_restore)
 
         class _BrakeData(ExtraStoredData):
@@ -570,17 +576,16 @@ class PumpSteerSensor(RestoreEntity):
                         if key in thermal and key not in _RESTORE_ONLY_THERMAL_KEYS
                     }
                 )
-            if self._cfg().get("adaptive_control_enabled") is True:
-                snapshot = data.get("adaptive_recovery_json")
-                if type(snapshot) is str and len(snapshot) <= 1024:
-                    self._recovery_snapshot = snapshot
-                    self._pending_recovery = snapshot
-                else:
-                    self._pending_recovery = data.get("adaptive_recovery_v1")
-                exp_snapshot = data.get("adaptive_experience_json")
-                if type(exp_snapshot) is str and len(exp_snapshot) <= 4096:
-                    self._experience_snapshot = exp_snapshot
-                    self._pending_experience = exp_snapshot
+            snapshot = data.get("adaptive_recovery_json")
+            if type(snapshot) is str and len(snapshot) <= 1024:
+                self._recovery_snapshot = snapshot
+                self._pending_recovery = snapshot
+            else:
+                self._pending_recovery = data.get("adaptive_recovery_v1")
+            exp_snapshot = data.get("adaptive_experience_json")
+            if type(exp_snapshot) is str and len(exp_snapshot) <= 4096:
+                self._experience_snapshot = exp_snapshot
+                self._pending_experience = exp_snapshot
 
             if "extra_temperature_zones" in data:
                 self._zone_restore = data["extra_temperature_zones"]
@@ -597,6 +602,7 @@ class PumpSteerSensor(RestoreEntity):
             if isinstance(data, dict) and isinstance(data.get("thermal_model"), dict)
             else {}
         )
+        self._thermal_model.restore_braking_samples(thermal_data.get("braking_samples"))
         saved_k = safe_float(
             thermal_data.get(
                 "thermal_k_restore",
@@ -615,6 +621,10 @@ class PumpSteerSensor(RestoreEntity):
             _LOGGER.warning(
                 "Discarded unreadable external heat profiles", exc_info=True
             )
+
+        self._external_heat.restore_observations(
+            thermal_data.get("room_observations_v1"), now
+        )
 
         try:
             legacy_clean = self._attributes.pop("thermal_clean_sessions_json", None)
@@ -640,6 +650,7 @@ class PumpSteerSensor(RestoreEntity):
             clean_sessions
             or oos_errors
             or self._attributes.get("thermal_external_heat_rejections")
+            or self._attributes.get("thermal_learning_sessions")
             or self._attributes.get("thermal_last_session_status")
         )
         if has_k or has_diag:
@@ -843,7 +854,6 @@ class PumpSteerSensor(RestoreEntity):
             "pid_kd",
             "pid_integral_clamp",
             "pid_output_clamp",
-            "adaptive_control_enabled",
         )
         return {key: options[key] for key in keys if key in options}
 
@@ -1557,6 +1567,7 @@ class PumpSteerSensor(RestoreEntity):
             self._temperature_cutoff(cfg),
             self._temperature_cutoff(cfg, outdoor=True),
             prefer_backup,
+            resume_observations=self._external_heat.awaiting_observations,
         )
 
     def _select_temperature_inputs(self, cfg, now):
@@ -2331,12 +2342,8 @@ class PumpSteerSensor(RestoreEntity):
 
         adaptive = cfg.get("adaptive_control_enabled") is True
         if strategy == STRATEGY_BASE and not adaptive:
-            if self._experience.context is not None or self._experience.hours:
-                self._experience = PreheatExperience()
-            self._pending_experience = None
-            self._experience_snapshot = None
-            self._pending_recovery = None
-            self._recovery_snapshot = None
+            self._experience.start = None
+            self._recovery.interrupt()
         current_cat = categories[current_slot] if categories else PRICE_NORMAL
 
         lookahead_slots = max(
@@ -3117,7 +3124,7 @@ class PumpSteerSensor(RestoreEntity):
             )
         ext_state = (
             self._read_external_heat_state(cfg, now, indoor, sources=ext_sources)
-            if has_ext_sources
+            if has_ext_sources or self._external_heat.awaiting_observations
             else NEUTRAL_EXTERNAL_HEAT_STATE
         )
         self._last_external_heat_state = ext_state
@@ -3459,7 +3466,8 @@ class PumpSteerSensor(RestoreEntity):
             solar_wm2=solar_learning_guard,
             sh_power_kw=sh_power_kw,
             compressor_on=compressor_on,
-            external_heat_observed=ext_state.active,
+            external_heat_observed=ext_state.active
+            or self._external_heat.awaiting_observations,
             external_afterheat_observed=(
                 ext_state.afterheat and ext_state.learning_inhibited
             ),
@@ -3643,11 +3651,17 @@ class PumpSteerSensor(RestoreEntity):
             or getattr(st, "last_updated", None)
             or getattr(st, "last_changed", None)
         )
-        age_s = (
-            max(0.0, (now - last_rep).total_seconds())
-            if isinstance(last_rep, datetime) and last_rep.utcoffset() is not None
-            else 0.0
-        )
+        if (
+            not isinstance(last_rep, datetime)
+            or last_rep.utcoffset() is None
+            or last_rep > now
+            or (
+                self._temperature_reported_after is not None
+                and last_rep <= self._temperature_reported_after
+            )
+        ):
+            return st, 0.0, 0.0, False
+        age_s = (now - last_rep).total_seconds()
         last_chg = getattr(st, "last_changed", None)
         unch_s = (
             max(0.0, (now - last_chg).total_seconds())
@@ -3732,7 +3746,7 @@ class PumpSteerSensor(RestoreEntity):
             sources if sources is not None else self._get_external_heat_sources(cfg)
         )
         if not resolved:
-            return NEUTRAL_EXTERNAL_HEAT_STATE
+            return self._external_heat.update(now, indoor)
 
         room_readings: List[RoomSourceReading] = []
         aux_readings: List[AuxApplianceReading] = []
@@ -3753,8 +3767,16 @@ class PumpSteerSensor(RestoreEntity):
                 temp_c = (
                     safe_float(getattr(st, "state", None)) if st is not None else None
                 )
+                stamp = getattr(st, "last_reported", None)
                 room_readings.append(
                     RoomSourceReading(
+                        entity_id=temp_eid,
+                        reported_at=(
+                            stamp.timestamp()
+                            if isinstance(stamp, datetime)
+                            and stamp.utcoffset() is not None
+                            else None
+                        ),
                         physical_source_id=src_id,
                         source_id=room_channel,
                         temp_c=temp_c,
@@ -3843,6 +3865,9 @@ class PumpSteerSensor(RestoreEntity):
         return self._external_heat.update(
             now,
             indoor,
+            indoor_report=self._temperature_cycle.indoor_report_time
+            if self._temperature_cycle
+            else None,
             room_sources=room_readings,
             aux_sources=aux_readings,
         )
