@@ -1471,6 +1471,8 @@ class PumpSteerSensor(RestoreEntity):
         self._thermal_model.cancel_validation_session()
         self._thermal_learning_active = False
         self._external_heat.interrupt_replacement()
+        if self._cfg().get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION):
+            self._external_heat.observe_composition(None)
         self._thermal_learning_reason = "safe_mode"
         self._clear_heps_state()
         if not self._safe_mode_warned:
@@ -3106,6 +3108,10 @@ class PumpSteerSensor(RestoreEntity):
 
         ext_sources = self._get_external_heat_sources(cfg)
         has_ext_sources = bool(ext_sources)
+        if ext_heat_control_enabled and self._temperature_cycle is not None:
+            self._external_heat.observe_composition(
+                self._temperature_cycle.source_identity[0]
+            )
         ext_state = (
             self._read_external_heat_state(cfg, now, indoor, sources=ext_sources)
             if has_ext_sources
@@ -3334,9 +3340,12 @@ class PumpSteerSensor(RestoreEntity):
                 and self._current_price is not None
                 and self._current_price > 0
                 and rooms
-                and all(temp is not None for temp in rooms)
+                and len(rooms)
+                == sum(
+                    w > 0 for _, w in self._temperature_cycle.indoor_configured_weights
+                )
             )
-            if not eligible:
+            if holiday or not rooms:
                 self._external_heat.interrupt_replacement()
             replacement = self._external_heat.replacement_offset(
                 ext_state,

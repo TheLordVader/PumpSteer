@@ -977,3 +977,71 @@ def test_replacement_budget_and_observed_recovery():
     restored = ExternalHeatTracker()
     restored.restore_profiles(tracker.export_profiles())
     assert restored.profiles["stove"].recovery_shortfall_c == pytest.approx(0.2)
+
+
+@pytest.mark.parametrize("with_power", [False, True])
+def test_fireplace_replacement_through_detector_and_pi(
+    request, monkeypatch, with_power
+):
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+    options = sensor._config_entry.options
+    options.update(
+        {
+            "heps_external_heat_control_enabled": True,
+            "indoor_temp_entity_2": "sensor.cool",
+            "external_heat_sources": [
+                {
+                    "id": "stove",
+                    "kind": "fireplace",
+                    "temp_entity": "sensor.stove",
+                    "power_entity": "sensor.fan" if with_power else None,
+                }
+            ],
+        }
+    )
+    _set_intervals(sensor, [1.5] * 32, clock[0])
+
+    def cycle(warm, cool, stove, fan, contributors=None):
+        clock[0] += timedelta(minutes=10)
+        for entity, value in (
+            ("indoor", warm),
+            ("cool", cool),
+            ("outdoor", 2),
+            ("stove", stove),
+            ("fan", fan),
+        ):
+            states[f"sensor.{entity}"] = SimpleNamespace(
+                state=str(value),
+                attributes={"unit_of_measurement": "W" if entity == "fan" else "°C"},
+                last_reported=clock[0],
+                last_updated=clock[0],
+                last_changed=clock[0],
+            )
+        if contributors:
+            states["sensor.indoor"].attributes["source_weights"] = contributors
+        asyncio.run(sensor.async_update())
+        return sensor.extra_state_attributes["heps_replacement_offset_c"]
+
+    assert cycle(21.3, 20.7, 21, 0) == 0
+    assert cycle(21.3, 20.7, 24, 900) == 0
+    assert cycle(21.6, 21.0, 25, 900) > 0
+    assert sensor.extra_state_attributes["heps_reason"] == "fireplace_replacement"
+
+    # Lose comfort while the stove is still giving off heat.
+    for _ in range(6):
+        cycle(21.6, 21.0, 25, 900)
+    assert cycle(21.1, 20.5, 22.8, 0) == 0
+    assert cycle(21.1, 20.5, 22.4, 0) == 0
+    assert sensor.extra_state_attributes["external_heat_afterheat"]
+    profile = sensor._external_heat.profiles["stove:temp" if with_power else "stove"]
+    assert profile.recovery_shortfall_c == pytest.approx(0.2)
+    cycle(21.4, 20.8, 22.6, 0)
+    assert profile.recovery_shortfall_c == pytest.approx(0.2)
+
+    # Apparent jumps in the weighted mean are not heat spread.
+    assert cycle(21.4, "unavailable", 25, 900) == 0
+    assert cycle(21.4, 20.8, 25, 900) == 0
+    options["indoor_temp_weight_1"] = 5
+    assert cycle(21.4, 20.8, 25, 900) == 0
+    assert cycle(21.8, 20.8, 26, 900, {"sensor.a": 1, "sensor.b": 1}) == 0
+    assert cycle(22.0, 20.8, 27, 900, {"sensor.b": 1}) == 0

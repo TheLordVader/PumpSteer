@@ -546,3 +546,21 @@ test("Panel separates cached plan timestamp, thermal stage, opt-in influences, a
     assert.ok(learnHtml.includes(basisTxt));
   }
 });
+
+test("HEPS shows the fireplace adjustment separately from the observed heat gain", () => {
+  for (const [lang, heading, rounding] of [
+    ["sv", "Eldstadens tillägg", "före mottagarens avrundning"],
+    ["en", "Fireplace adjustment", "before receiver rounding"],
+  ]) {
+    const {p} = panel(lang);
+    const attrs = {control_strategy: "heps", heps_reason: "fireplace_replacement",
+      heps_external_heat_control_enabled: true, heps_replacement_offset_c: 0.25, external_heat_gain_c: 1.8};
+    assert.ok(p._hepsExplanation("pi", attrs).includes(rounding));
+    assert.ok(p._learning(attrs, {}).includes(heading));
+    assert.match(p._learning(attrs, {}), /0[.,]25 °C/);
+    attrs.heps_replacement_offset_c = 0;
+    assert.match(p._learning(attrs, {}), /0[.,]00 °C/);
+    attrs.heps_external_heat_control_enabled = false;
+    assert.ok(!p._learning(attrs, {}).includes(heading));
+  }
+});

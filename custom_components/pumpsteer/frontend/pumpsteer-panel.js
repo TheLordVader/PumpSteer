@@ -47,7 +47,7 @@ const TEXT = {
     optActive: "Aktiv påverkan",
     optThermal: "Tröghet",
     optSolar: "Sol", optEnabled: "Tillåten i planeringen",
-    optExtHeat: "Kompletterande värme",
+    optExtHeat: "Kompletterande värme", replacementLabel: "Eldstadens tillägg till styrtemperaturen före avrundning",
     extBasisLabel: "Profilgrund",
     sourcePhases: {active: "Aktiv", afterheat: "Eftervärme", idle: "Ingen aktivitet detekterad", unknown: "Okänd aktivitet"},
     extBases: {
@@ -220,7 +220,7 @@ const TEXT = {
     optActive: "Active influence",
     optThermal: "Inertia",
     optSolar: "Solar", optEnabled: "Enabled for planning",
-    optExtHeat: "Complementary heat",
+    optExtHeat: "Complementary heat", replacementLabel: "Fireplace adjustment to control temperature before rounding",
     extBasisLabel: "Profile basis",
     sourcePhases: {active: "Active", afterheat: "Residual heat", idle: "No activity detected", unknown: "Activity unknown"},
     extBases: {
@@ -887,7 +887,9 @@ class PumpSteerPanel extends HTMLElement {
       preheat_budget_reached: sv
         ? `Förvärmningens tidsbudget inför kommande dyrblock är förbrukad.`
         : `Preheating time budget for the upcoming expensive block has been reached.`,
-      fireplace_replacement: sv ? "Eldstaden värmer även komfortgivarna. PumpSteer minskar ordinarie värme." : "Fireplace heat is reaching the comfort sensors. PumpSteer is reducing normal heating.",
+      fireplace_replacement: sv
+        ? `Eldstadsvärmen höjer styrtemperaturen med ${this._fmt(a.heps_replacement_offset_c, 2)} °C före mottagarens avrundning för att minska värmebehovet från pumpen.`
+        : `Fireplace heat raises the control temperature by ${this._fmt(a.heps_replacement_offset_c, 2)} °C before receiver rounding to reduce the heating request.`,
       external_heat_active: sv
         ? `Kompletterande värmekälla ger värme just nu – onödig förvärmning pausas.`
         : `Complementary heat source is warming the home – unnecessary preheating is paused.`,
@@ -1787,8 +1789,10 @@ class PumpSteerPanel extends HTMLElement {
           `${esc(a.external_heat_source_name || a.external_heat_source || "–")}${num(a.external_heat_gain_c) !== null ? ` (+${this._fmt(a.external_heat_gain_c, 1)} °C)` : ""}${extBasisTxt ? ` · ${esc(extBasisTxt)}` : ""}`
         )
       : (extBasisTxt ? this._stat(t.extBasisLabel, esc(extBasisTxt)) : "");
+    const replacementTxt = extOn && num(a.heps_replacement_offset_c) !== null
+      ? this._stat(t.replacementLabel, this._fmt(a.heps_replacement_offset_c, 2) + " °C") : "";
     const hepsBlock = isHeps
-      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${t.hepsPassiveAdaptive} ${couplingTxt}</p>${this._stat(t.thermalStageLabel, esc(stageTxt))}${this._stat(t.hepsInfluenceLabel, esc(influencesTxt))}${extActiveTxt}`
+      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${t.hepsPassiveAdaptive} ${couplingTxt}</p>${this._stat(t.thermalStageLabel, esc(stageTxt))}${this._stat(t.hepsInfluenceLabel, esc(influencesTxt))}${replacementTxt}${extActiveTxt}`
       : "";
     const adaptation = !isHeps && enabled ? `<h3>${t.adaptive}</h3>${learned ?
       this._stat(t.piHours, this._fmt(learned.pi_hours, 0))

@@ -16,3 +16,9 @@ The synthetic regression can be run with `python -m pytest tests/test_external_h
 Evaluate a complete episode from before firing through active heat, residual heat and recovery, until comfort and heating demand have returned to comparable conditions. Mark unfinished or interrupted episodes separately. Sum purchased energy multiplied by its applicable price in each interval, including rebound heating and any metered change in other paid heat sources. Record comfort shortfall alongside cost. Account for incremental fuel cost if the comparison involves a different amount of fuel.
 
 Estimate net benefit only against a credible baseline with comparable initial comfort, weather, prices and source use. The reported replay ended during firing. Recovery cost and realized net savings remain unmeasured.
+
+## Review corrections
+
+Continuous detector-to-HEPS tests exercise a fireplace with temperature alone and with temperature plus power. Both cases cover ignition, heat reaching the comfort sensors, a 0.2 °C shortfall during residual heat, sensor loss and return, changed weights and a changed set of inputs inside a composite sensor. The panel reports the fireplace contribution to the control signal before receiver rounding, in Swedish and English.
+
+The corrected candidate passed 1,123 Python tests and 20 panel tests. With influence disabled, the 398-cycle replay matched the original candidate, including all 38 simulated commands. Enabling influence changed 11 of those commands on the same recorded inputs. The recording ends during firing, so it cannot establish the cost or comfort outcome through recovery.

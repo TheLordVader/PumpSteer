@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import isfinite
 
+from .const import HEPS_EXTERNAL_HEAT_CONTROL_OPTION
 from .settings import STARTUP_REPORT_GRACE_MINUTES
 from .utils import get_temperature, safe_float
 
@@ -194,7 +195,11 @@ def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
     indoor_contributors = []
     evidence = []
     adaptive = cfg.get("adaptive_control_enabled") is True
-    rooms_to_check = rows if adaptive or not multiple else ()
+    rooms_to_check = (
+        rows
+        if adaptive or not multiple or cfg.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION)
+        else ()
+    )
     for entity, _, _ in rooms_to_check:
         attrs = hass.states.get(entity).attributes
         weights = attrs.get("source_weights")

@@ -361,6 +361,9 @@ class ExternalHeatTracker:
     """Tracks complementary external heat sources and learns their thermal profiles."""
 
     def __init__(self) -> None:
+        self._indoor_identity = None
+        self._room_channels = {}
+        self._physical_ids = {}
         self._replacement_recovery = None
         self._profiles: dict[str, ExternalSourceProfile] = {}
         self._rooms: dict[str, _RoomTrackerState] = {}
@@ -423,6 +426,14 @@ class ExternalHeatTracker:
             else source_id
         )
 
+    def observe_composition(self, identity):
+        if identity != self._indoor_identity:
+            # Differences, slopes and episode peaks require the same indoor basis.
+            if self._indoor_identity is not None:
+                self._rooms.clear()
+                self.interrupt_replacement()
+            self._indoor_identity = identity
+
     def interrupt_replacement(self):
         self._replacement_recovery = None
 
@@ -430,7 +441,9 @@ class ExternalHeatTracker:
         self, state, now, indoor, target, kp, pi_demand, room_margin, limit
     ):
         """Use only the fireplace contribution still available after PI and comfort limits."""
-        sid = state.primary_source
+        physical = state.primary_source
+        sid = self._room_channels.get(physical, physical)
+        physical = self._physical_ids.get(sid, physical)
         tracker = self._rooms.get(sid)
         episode = tracker.episode if tracker else None
         recovery = self._replacement_recovery
@@ -442,18 +455,22 @@ class ExternalHeatTracker:
                 or state.sensor_health.get(source) != "ok"
                 or source not in self._profiles
                 or (sid and source != sid)
+                or any(
+                    phase != "idle"
+                    for key, phase in state.source_activity.items()
+                    if key not in (source, physical)
+                )
             ):
                 self._replacement_recovery = None
-            elif sid == source:
-                # The recovery window begins after the observed heat tail.
-                end = (
-                    now.timestamp()
-                    + self._profiles[source].afterheat_half_life_min * 60
-                )
-                self._replacement_recovery = (source, end, target, shortfall)
-            elif not state.active and not state.afterheat:
+            else:
+                if sid == source:
+                    end = (
+                        now.timestamp()
+                        + self._profiles[source].afterheat_half_life_min * 60
+                    )
                 shortfall = max(shortfall, target - indoor)
-                self._profiles[source].recovery_shortfall_c = shortfall
+                if shortfall > 0 or state.source_activity.get(source) != "active":
+                    self._profiles[source].recovery_shortfall_c = shortfall
                 self._replacement_recovery = (source, end, target, shortfall)
 
         if (
@@ -464,7 +481,7 @@ class ExternalHeatTracker:
             or any(
                 phase != "idle"
                 for key, phase in state.source_activity.items()
-                if key != sid
+                if key not in (sid, physical)
             )
         ):
             return 0.0
@@ -476,7 +493,7 @@ class ExternalHeatTracker:
         )
         remaining = kp * state.estimated_gain_c + min(0.0, pi_demand)
         offset = max(0.0, min(limit, kp * headroom, remaining))
-        if offset > 0:
+        if offset > 0 and self._replacement_recovery is None:
             end = now.timestamp() + profile.afterheat_half_life_min * 60
             self._replacement_recovery = (sid, end, target, 0.0)
         return offset
@@ -850,6 +867,11 @@ class ExternalHeatTracker:
         basis_map: dict[str, str] = {}
         physical_ids = {
             r.source_id: r.physical_source_id or r.source_id for r in room_sources
+        }
+
+        self._physical_ids = physical_ids
+        self._room_channels = {
+            physical: room for room, physical in physical_ids.items()
         }
 
         def phase(active: bool, afterheat: bool, health: str) -> str:
