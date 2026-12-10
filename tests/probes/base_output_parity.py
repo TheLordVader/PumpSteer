@@ -272,12 +272,31 @@ async def simulate(source, stubs, profile, restores):
     all_rows = []
     for scenario in scenarios():
         all_rows.extend(
-            await replay(mod, ohmigo, entity_registry, profile, restores, *scenario)
+            await replay(
+                mod,
+                ohmigo,
+                entity_registry,
+                profile,
+                restores,
+                *scenario,
+                forecast_calls=1 if source == ROOT else 2,
+            )
         )
     return all_rows
 
 
-async def replay(mod, ohmigo, entity_registry, profile, restores, name, prices, steps):
+async def replay(
+    mod,
+    ohmigo,
+    entity_registry,
+    profile,
+    restores,
+    name,
+    prices,
+    steps,
+    *,
+    forecast_calls,
+):
     clock = START
     mod.dt_util.now = lambda: clock
     mod.dt_util.utcnow = lambda: clock.astimezone(UTC)
@@ -509,10 +528,9 @@ async def replay(mod, ohmigo, entity_registry, profile, restores, name, prices, 
                 put("switch." + key, "on" if on else "off")
             await sensor.async_update()
         if "hourly" in inputs:
-            assert weather_requests == [
-                clock,
-                clock,
-            ]  # short horizon and 24-hour outlook
+            assert (
+                weather_requests == [clock] * forecast_calls
+            )  # Candidate reuses the 24-hour response.
             assert sensor._forecast_available_last is bool(inputs["hourly"])
         attrs = sensor.extra_state_attributes
         all_rows.append(

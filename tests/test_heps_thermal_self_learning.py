@@ -3,8 +3,6 @@
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 from test_heps_integration import _set_intervals, _setup_heps
@@ -89,7 +87,10 @@ def test_single_sensor_external_heat_rejection_and_robust_convergence():
             return 18.0 + 0.15 * ((m - 30) / 30.0)
         return 18.15 - 0.15 * ((m - 60) / 30.0)
 
-    assert _run_brake_session(model, t_night + timedelta(days=4), 90, _mid_warming) is False
+    assert (
+        _run_brake_session(model, t_night + timedelta(days=4), 90, _mid_warming)
+        is False
+    )
     assert model.last_session_status == "external_heat_suspected"
     assert model.external_heat_rejections == 2
 
@@ -236,24 +237,37 @@ def test_active_heps_thermal_coupling_and_fallback(request, monkeypatch):
     assert sensor._attributes["heps_tau_prior_hours"] == pytest.approx(20.0)
     assert sensor._attributes["heps_tau_active_hours"] > 50.0
     assert sensor._attributes["thermal_clean_sessions"] >= 4
-    assert sensor._attributes["thermal_tau_learned_hours"] == pytest.approx(80.0, abs=8.0)
+    assert sensor._attributes["thermal_tau_learned_hours"] == pytest.approx(
+        80.0, abs=8.0
+    )
 
     # Thermodynamically asymmetric tau check: fast learned tau (15h) on high prior (80h)
     # must NOT weaken braking recovery weighting (tau_brake stays 80h), while preheat horizon
     # adapts to shorter tau_preheat.
     from custom_components.pumpsteer.price_planner import plan_heps_step, PriceInterval
+
     t_plan = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
     # Moderate spread: 1.05 SEK now vs 0.65 SEK 6h later (ratio 1.05 / (0.65/0.88) = 1.42)
     # At tau=80h: exp(7/80)=1.091 -> eff=0.709 -> rec_cost=0.806 < 1.05 -> braking!
     # At symmetric tau=15h: exp(7/15)=1.595 -> eff=1.037 -> rec_cost=1.178 > 1.05 -> would falsely drop brake!
     asym_prices = [1.05] * 4 + [1.05] * 20 + [0.65] * 8 + [2.0] * 16
     asym_ivs = [
-        PriceInterval(start=t_plan + timedelta(minutes=15 * i), end=t_plan + timedelta(minutes=15 * (i + 1)), price=p)
+        PriceInterval(
+            start=t_plan + timedelta(minutes=15 * i),
+            end=t_plan + timedelta(minutes=15 * (i + 1)),
+            price=p,
+        )
         for i, p in enumerate(asym_prices)
     ]
     d_asym = plan_heps_step(
-        asym_ivs, t_plan, target_temp=21.0, outdoor_now=2.0, summer_threshold=15.0,
-        house_inertia=4.0, aggressiveness=3, tau_hours_override=15.0,
+        asym_ivs,
+        t_plan,
+        target_temp=21.0,
+        outdoor_now=2.0,
+        summer_threshold=15.0,
+        house_inertia=4.0,
+        aggressiveness=3,
+        tau_hours_override=15.0,
     )
     assert d_asym.action == "braking"
 
@@ -273,7 +287,9 @@ def test_restore_backwards_compatibility_and_clean_session_persistence():
         _run_brake_session(
             model, t0 + timedelta(days=i), 60, lambda m: 20.0 - 0.02 * 20.0 * (m / 60.0)
         )
-    _run_brake_session(model, t0 + timedelta(days=3), 60, lambda m: 20.0 + 0.2 * (m / 60.0))
+    _run_brake_session(
+        model, t0 + timedelta(days=3), 60, lambda m: 20.0 + 0.2 * (m / 60.0)
+    )
 
     exported = model.export_clean_sessions()
     assert len(exported) == 3
@@ -302,7 +318,11 @@ def test_thermal_model_active_hp_rejection_bounds_quartiles_and_oos_validation()
     model.start_validation_session(t0, 20.0, 0.0, sh_power_kw=0.90, compressor_on=True)
     for m in range(1, 61):
         model.update_validation_session(
-            t0 + timedelta(minutes=m), 20.0 - 0.1 * (m / 60.0), 0.0, sh_power_kw=0.90, compressor_on=True
+            t0 + timedelta(minutes=m),
+            20.0 - 0.1 * (m / 60.0),
+            0.0,
+            sh_power_kw=0.90,
+            compressor_on=True,
         )
     assert model.end_validation_session(t0 + timedelta(minutes=60), 19.9) is False
     assert model.last_session_status == "heatpump_active_during_brake"
@@ -313,21 +333,42 @@ def test_thermal_model_active_hp_rejection_bounds_quartiles_and_oos_validation()
         s_t = t0 + timedelta(days=day)
         model.reset_temp_history(s_t, 18.0)
         model.start_validation_session(
-            s_t, 18.0, 0.0, target_temp=18.0, fake_temp=5.0, solar_wm2=0.0, sh_power_kw=0.08, compressor_on=True
+            s_t,
+            18.0,
+            0.0,
+            target_temp=18.0,
+            fake_temp=5.0,
+            solar_wm2=0.0,
+            sh_power_kw=0.08,
+            compressor_on=True,
         )
         for m in range(1, 121):
             ind = 18.0 - (18.0 / 60.0) * (m / 60.0)
             t_cur = s_t + timedelta(minutes=m)
             model.record_temp(t_cur, ind)
             model.update_validation_session(
-                t_cur, ind, 0.0, target_temp=18.0, fake_temp=5.0, solar_wm2=0.0, sh_power_kw=0.08, compressor_on=True
+                t_cur,
+                ind,
+                0.0,
+                target_temp=18.0,
+                fake_temp=5.0,
+                solar_wm2=0.0,
+                sh_power_kw=0.08,
+                compressor_on=True,
             )
-        assert model.end_validation_session(s_t + timedelta(minutes=120), 18.0 - 2.0 * (18.0 / 60.0)) is True
+        assert (
+            model.end_validation_session(
+                s_t + timedelta(minutes=120), 18.0 - 2.0 * (18.0 / 60.0)
+            )
+            is True
+        )
 
     # Must use gross dT (NOT fake_temp=5.0 proxy!), label verified_passive_cooling, pass OOS vs prior=20h
     assert model.tau_learned_hours == pytest.approx(60.0, abs=4.0)
     assert model.tau_basis == "verified_passive_cooling"
-    assert model.tau_iqr_low_hours <= model.tau_learned_hours <= model.tau_iqr_high_hours
+    assert (
+        model.tau_iqr_low_hours <= model.tau_learned_hours <= model.tau_iqr_high_hours
+    )
     assert model.tau_at_bound is False
     assert model.clean_oos_validated_sessions == 3
     assert model.clean_oos_mae_c < model.clean_oos_prior_mae_c
@@ -337,14 +378,18 @@ def test_thermal_model_active_hp_rejection_bounds_quartiles_and_oos_validation()
     no_tel = ThermalModel()
     for day in range(3):
         s_t = t0 + timedelta(days=day)
-        _run_brake_session(no_tel, s_t, 90, lambda m: 18.0 - (18.0 / 50.0) * (m / 60.0), outdoor=0.0)
+        _run_brake_session(
+            no_tel, s_t, 90, lambda m: 18.0 - (18.0 / 50.0) * (m / 60.0), outdoor=0.0
+        )
     assert no_tel.tau_basis == "observed_brake_cooling"
 
     # Boundary-saturated sessions (tau >= 150h) set tau_at_bound=True and keep tau_valid=False
     bound_model = ThermalModel()
     for day in range(4):
         s_t = t0 + timedelta(days=day)
-        _run_brake_session(bound_model, s_t, 120, lambda m: 18.0 - 0.15 * (m / 120.0), outdoor=-2.0)
+        _run_brake_session(
+            bound_model, s_t, 120, lambda m: 18.0 - 0.15 * (m / 120.0), outdoor=-2.0
+        )
     assert bound_model.tau_at_bound is True
     assert bound_model.tau_valid is False
 
@@ -352,7 +397,13 @@ def test_thermal_model_active_hp_rejection_bounds_quartiles_and_oos_validation()
     noisy = ThermalModel()
     for day, k_val in enumerate((0.010, 0.075, 0.010, 0.075)):
         s_t = t0 + timedelta(days=day)
-        _run_brake_session(noisy, s_t, 60, lambda m, kv=k_val: 18.0 - kv * 18.0 * (m / 60.0), outdoor=0.0)
+        _run_brake_session(
+            noisy,
+            s_t,
+            60,
+            lambda m, kv=k_val: 18.0 - kv * 18.0 * (m / 60.0),
+            outdoor=0.0,
+        )
     assert noisy.tau_uncertainty_pct > 45.0
     assert noisy.tau_valid is False
 
@@ -412,12 +463,24 @@ def test_solar_irradiance_estimator_learning_gate_and_preheat_suppression():
         for i, p in enumerate(prices)
     ]
     d_dark = plan_heps_step(
-        ivs_dark, t_base, target_temp=18.0, outdoor_now=12.0, summer_threshold=15.0,
-        house_inertia=2.0, aggressiveness=3, preheat_enabled=True,
+        ivs_dark,
+        t_base,
+        target_temp=18.0,
+        outdoor_now=12.0,
+        summer_threshold=15.0,
+        house_inertia=2.0,
+        aggressiveness=3,
+        preheat_enabled=True,
     )
     d_sunny = plan_heps_step(
-        ivs_sunny, t_base, target_temp=18.0, outdoor_now=12.0, summer_threshold=15.0,
-        house_inertia=2.0, aggressiveness=3, preheat_enabled=True,
+        ivs_sunny,
+        t_base,
+        target_temp=18.0,
+        outdoor_now=12.0,
+        summer_threshold=15.0,
+        house_inertia=2.0,
+        aggressiveness=3,
+        preheat_enabled=True,
     )
     assert d_dark.action == "preheating"
     assert d_sunny.action == "normal"
@@ -435,8 +498,14 @@ def test_solar_irradiance_estimator_learning_gate_and_preheat_suppression():
         for i, p in enumerate(prices_mixed)
     ]
     d_mixed = plan_heps_step(
-        ivs_mixed, t_base, target_temp=18.0, outdoor_now=12.0, summer_threshold=15.0,
-        house_inertia=2.0, aggressiveness=3, preheat_enabled=True,
+        ivs_mixed,
+        t_base,
+        target_temp=18.0,
+        outdoor_now=12.0,
+        summer_threshold=15.0,
+        house_inertia=2.0,
+        aggressiveness=3,
+        preheat_enabled=True,
     )
     assert d_mixed.preheat_block_price == pytest.approx(1.20)
 
@@ -452,12 +521,39 @@ def test_post_stove_negative_pi_unwind_without_overshoot():
         ctrl._last_time = t0
 
     # When house cools below target (error = +0.5 C), HEPS unwinds 2.5x faster than Base
-    r_b = pi_base.compute(18.0, 17.5, 0.0, 1.0, t0 + timedelta(minutes=20), kp=2.4, ki=0.035, neg_unwind_gain=1.0)
-    r_h = pi_heps.compute(18.0, 17.5, 0.0, 1.0, t0 + timedelta(minutes=20), kp=2.4, ki=0.035, neg_unwind_gain=2.5)
+    r_b = pi_base.compute(
+        18.0,
+        17.5,
+        0.0,
+        1.0,
+        t0 + timedelta(minutes=20),
+        kp=2.4,
+        ki=0.035,
+        neg_unwind_gain=1.0,
+    )
+    r_h = pi_heps.compute(
+        18.0,
+        17.5,
+        0.0,
+        1.0,
+        t0 + timedelta(minutes=20),
+        kp=2.4,
+        ki=0.035,
+        neg_unwind_gain=2.5,
+    )
     assert r_b.i_term == pytest.approx(-3.2 + 0.035 * 0.5 * 20.0)
     assert r_h.i_term == pytest.approx(-3.2 + 0.035 * 2.5 * 0.5 * 20.0)
     assert r_h.i_term > r_b.i_term
 
     # Single large step never overshoots 0.0 during negative unwind
-    r_cap = pi_heps.compute(18.0, 10.0, 0.0, 1.0, t0 + timedelta(minutes=120), kp=2.4, ki=0.035, neg_unwind_gain=2.5)
+    r_cap = pi_heps.compute(
+        18.0,
+        10.0,
+        0.0,
+        1.0,
+        t0 + timedelta(minutes=120),
+        kp=2.4,
+        ki=0.035,
+        neg_unwind_gain=2.5,
+    )
     assert r_cap.i_term == 0.0

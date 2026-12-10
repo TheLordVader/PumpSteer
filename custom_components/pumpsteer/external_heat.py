@@ -187,6 +187,7 @@ class RoomSourceReading:
     valid: bool = True
     source_kind: str = "room_heat_source"
     source_name: Optional[str] = None
+    physical_source_id: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -300,6 +301,7 @@ class ExternalHeatState:
     sensor_health: dict[str, str]
     primary_source_name: Optional[str] = None
     primary_profile_basis: str = "heuristic_default"
+    source_activity: dict[str, str] = field(default_factory=dict)
     source_profile_basis: dict[str, str] = field(default_factory=dict)
 
 
@@ -369,11 +371,17 @@ class ExternalHeatTracker:
                 key=lambda item: (0 if item[1].episodes == 0 else 1, item[1].episodes),
             )[0]
             self._profiles.pop(victim, None)
+            self._rooms.pop(victim, None)
+            self._aux.pop(victim, None)
 
     def _get_profile(self, source_id: str, source_kind: str) -> ExternalSourceProfile:
         prof = self._profiles.get(source_id)
-        if prof is None:
-            self._evict_if_full()
+        if prof is None or prof.source_kind != source_kind:
+            if prof is None:
+                self._evict_if_full()
+            else:
+                self._rooms.pop(source_id, None)
+                self._aux.pop(source_id, None)
             default_hl = (
                 _LLVP_DEFAULT_TAIL_MINUTES
                 if source_kind == "aux_heatpump"
@@ -386,6 +394,28 @@ class ExternalHeatTracker:
             )
             self._profiles[source_id] = prof
         return prof
+
+    def room_channel(self, source_id: str, has_appliance: bool) -> str:
+        """Keep learned temperature history when other signals are added or removed."""
+        channel = f"{source_id}:temp"
+        if channel in self._profiles:
+            return channel
+        existing = self._profiles.get(source_id)
+        if (
+            has_appliance
+            and existing
+            and (existing.profile_basis == "learned" or source_id in self._rooms)
+        ):
+            existing.source_id = channel
+            self._profiles[channel] = self._profiles.pop(source_id)
+            if source_id in self._rooms:
+                self._rooms[channel] = self._rooms.pop(source_id)
+        return (
+            channel
+            if has_appliance
+            or (existing and existing.profile_basis == "partial_learned")
+            else source_id
+        )
 
     def export_profiles(self) -> dict[str, Any]:
         return {sid: p.to_dict() for sid, p in self._profiles.items()}
@@ -456,8 +486,8 @@ class ExternalHeatTracker:
         self, r: RoomSourceReading, now_ts: float, indoor_temp: float
     ) -> tuple[str, bool, bool, float, float, float]:
         """Return (health, active, afterheat, gain_c, remaining_h, half_life_h)."""
-        st = self._rooms.setdefault(r.source_id, _RoomTrackerState())
         prof = self._get_profile(r.source_id, r.source_kind)
+        st = self._rooms.setdefault(r.source_id, _RoomTrackerState())
 
         if not r.valid or r.temp_c is None or not math.isfinite(r.temp_c):
             if st.episode is not None:
@@ -663,8 +693,8 @@ class ExternalHeatTracker:
     def _update_aux(
         self, r: AuxApplianceReading, now_ts: float
     ) -> tuple[str, bool, bool, float, float, float]:
-        st = self._aux.setdefault(r.source_id, _AuxTrackerState())
         prof = self._get_profile(r.source_id, r.source_kind)
+        st = self._aux.setdefault(r.source_id, _AuxTrackerState())
         if not r.valid:
             st.active = False
             st.afterheat_until_ts = None
@@ -754,12 +784,25 @@ class ExternalHeatTracker:
         now_ts = now.timestamp()
         health: dict[str, str] = {}
         basis_map: dict[str, str] = {}
+        physical_ids = {
+            r.source_id: r.physical_source_id or r.source_id for r in room_sources
+        }
+
+        def phase(active: bool, afterheat: bool, health: str) -> str:
+            if active:
+                return "active"
+            if afterheat:
+                return "afterheat"
+            return "idle" if health == "ok" else "unknown"
+
+        activity = {}
         candidates: list[
             tuple[bool, bool, float, float, float, str, str, str, str]
         ] = []
 
         for r in room_sources:
             st_h, act, ah, gain, rem, hl = self._update_room(r, now_ts, indoor_temp)
+            activity[r.source_id] = phase(act, ah, st_h)
             health[r.source_id] = st_h
             b = self._get_profile(r.source_id, r.source_kind).profile_basis
             basis_map[r.source_id] = b
@@ -780,6 +823,7 @@ class ExternalHeatTracker:
 
         for a in aux_sources:
             st_h, act, ah, gain, rem, hl = self._update_aux(a, now_ts)
+            activity[a.source_id] = phase(act, ah, st_h)
             health[a.source_id] = st_h
             b = self._get_profile(a.source_id, a.source_kind).profile_basis
             basis_map[a.source_id] = b
@@ -814,6 +858,7 @@ class ExternalHeatTracker:
                 primary_source_name=None,
                 primary_profile_basis=idle_basis,
                 source_profile_basis=basis_map,
+                source_activity=activity,
             )
 
         # Prioritize active firing over afterheat, then highest thermal gain
@@ -831,7 +876,11 @@ class ExternalHeatTracker:
         ) = candidates[0]
         any_active = any(c[0] for c in candidates)
         any_afterheat = (not any_active) and any(c[1] for c in candidates)
-        total_gain = min(6.0, sum(c[2] for c in candidates))
+        gains = {}
+        for candidate in candidates:
+            source = physical_ids.get(candidate[5], candidate[5])
+            gains[source] = max(gains.get(source, 0.0), candidate[2])
+        total_gain = min(6.0, sum(gains.values()))
         max_rem = max(c[3] for c in candidates)
         learning_inhibited = any_active or (
             any_afterheat and total_gain >= _MIN_LEARNING_INHIBIT_GAIN_C
@@ -852,4 +901,5 @@ class ExternalHeatTracker:
             primary_source_name=sname_best,
             primary_profile_basis=basis_best,
             source_profile_basis=basis_map,
+            source_activity=activity,
         )

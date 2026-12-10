@@ -16,7 +16,7 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork prerelease review
 
-The 3.0.1-beta.1 review documents robust adaptive memory persistence, disturbance gating, and confirmed-action savings accounting. [Review guide](docs/review/3.0.1-beta.1/README.md)
+The 3.2.0-beta.3 review covers upgrade behaviour, passive heat-source observation and solar-aware learning. [Candidate review and screenshots](docs/review/3.2.0-beta.3/README.md)
 
 ### 🚀 Getting Started
 

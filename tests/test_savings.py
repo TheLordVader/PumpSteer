@@ -264,11 +264,16 @@ def test_heps_counterfactual_savings_and_transparent_method_transition(monkeypat
             "method": "shifted_kwh_x_price_minus_daily_mean",
         },
     )
-    monkeypatch.setattr(sensor, "async_get_last_state", AsyncMock(return_value=restored_state))
+    monkeypatch.setattr(
+        sensor, "async_get_last_state", AsyncMock(return_value=restored_state)
+    )
     asyncio.run(sensor.async_added_to_hass())
 
     assert sensor.native_value == 13.959
-    assert sensor.extra_state_attributes["method"] == "shifted_kwh_x_price_minus_daily_mean"
+    assert (
+        sensor.extra_state_attributes["method"]
+        == "shifted_kwh_x_price_minus_daily_mean"
+    )
     assert sensor.extra_state_attributes["previous_method"] is None
 
     sensor._handle_sample(
@@ -356,7 +361,9 @@ def test_heps_savings_energy_ledger_prevents_preheat_brake_double_counting(monke
     expected_decayed_credit = credited_preheat_kwh * math.exp(-(5.0 / 60.0) / 12.0)
     expected_unpaired = credited_preheat_kwh - expected_decayed_credit
     assert est.paired_kwh == pytest.approx(expected_decayed_credit, rel=1e-6)
-    assert brake_val == pytest.approx(expected_unpaired * (3.00 - 0.50 / 0.88), rel=1e-6)
+    assert brake_val == pytest.approx(
+        expected_unpaired * (3.00 - 0.50 / 0.88), rel=1e-6
+    )
     assert brake_val < 0.002
     assert est.total == pytest.approx(total_before_brake + brake_val)
 
@@ -386,7 +393,9 @@ def test_heps_savings_energy_ledger_prevents_preheat_brake_double_counting(monke
             "method": "heps_shifted_kwh_x_counterfactual",
         },
     )
-    monkeypatch.setattr(sensor, "async_get_last_state", AsyncMock(return_value=restored_state))
+    monkeypatch.setattr(
+        sensor, "async_get_last_state", AsyncMock(return_value=restored_state)
+    )
     asyncio.run(sensor.async_added_to_hass())
     attrs = sensor.extra_state_attributes
     assert attrs["paired_preheat_brake_kwh"] == pytest.approx(0.9)

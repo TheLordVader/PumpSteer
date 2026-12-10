@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 
+from uuid import uuid4
+
 import voluptuous as vol
 from homeassistant import config_entries, data_entry_flow
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -520,7 +522,11 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                 if entity_errors(
                     self.hass,
                     cfg,
-                    required=(INDOOR_KEYS[0], OUTDOOR_KEYS[0], "electricity_price_entity"),
+                    required=(
+                        INDOOR_KEYS[0],
+                        OUTDOOR_KEYS[0],
+                        "electricity_price_entity",
+                    ),
                 ):
                     errors["adaptive_control_enabled"] = "check_control_sources"
             if not errors:
@@ -581,7 +587,9 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                     "kind",
                     description=_desc("kind", EXTERNAL_HEAT_KIND_FIREPLACE),
                 ): choice(list(EXTERNAL_HEAT_KINDS), "external_heat_kind"),
-                vol.Optional("temp_entity", description=_desc("temp_entity")): TEMPERATURE,
+                vol.Optional(
+                    "temp_entity", description=_desc("temp_entity")
+                ): TEMPERATURE,
                 vol.Optional("power_entity", description=_desc("power_entity")): SENSOR,
                 vol.Optional(
                     "climate_entity", description=_desc("climate_entity")
@@ -595,7 +603,11 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
     def _validate_external_heat_form(self, raw_input, *, previous=None):
         errors = {}
         cleaned = {}
-        name = (raw_input.get("name") or "").strip() if isinstance(raw_input.get("name"), str) else ""
+        name = (
+            (raw_input.get("name") or "").strip()
+            if isinstance(raw_input.get("name"), str)
+            else ""
+        )
         if not name:
             errors["name"] = "required"
         kind = raw_input.get("kind")
@@ -635,12 +647,8 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             if not errors:
                 old = self._current
                 sources = normalize_external_heat_sources(old)
-                existing_ids = {s["id"] for s in sources}
-                idx = 1
-                while f"src_{idx}" in existing_ids:
-                    idx += 1
                 new_source = {
-                    "id": f"src_{idx}",
+                    "id": uuid4().hex,
                     "name": name,
                     "kind": kind,
                     **cleaned,

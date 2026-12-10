@@ -19,7 +19,7 @@ import math
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Deque, Optional, Sequence
+from typing import Any, Deque, Optional, Sequence
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -89,7 +89,7 @@ _OOS_MIN_VALIDATED_SESSIONS = 2
 _OOS_MAX_MAE_C = 0.35
 _OOS_PRIOR_MARGIN_C = 0.03
 _SOLAR_REJECT_WM2 = 150.0
-_SOLAR_DOWNWEIGHT_WM2 = 50.0
+SOLAR_DOWNWEIGHT_WM2 = 50.0
 _WARMING_NET_DRIFT_C = 0.05
 _WARMING_SLOPE_C_PER_HOUR = 0.08
 _SPATIAL_SENSOR_RISE_C = 0.4
@@ -214,7 +214,9 @@ class ThermalModel:
         self._clean_sessions: Deque[CleanThermalSession] = deque(
             maxlen=_MAX_CLEAN_SESSIONS
         )
-        self._clean_oos_errors: Deque[tuple[float, float]] = deque(maxlen=_OOS_MAX_ERRORS)
+        self._clean_oos_errors: Deque[tuple[float, float]] = deque(
+            maxlen=_OOS_MAX_ERRORS
+        )
         self._prior_tau_hours: float = 40.0
         self._external_heat_rejections: int = 0
         self._last_session_status: str = "none"
@@ -297,7 +299,9 @@ class ThermalModel:
     def set_prior_tau_hours(self, tau_hours: float) -> None:
         """Record configured static house-inertia prior (hours) for OOS comparison."""
         if math.isfinite(tau_hours) and tau_hours > 0.0:
-            self._prior_tau_hours = max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, float(tau_hours)))
+            self._prior_tau_hours = max(
+                _TAU_MIN_HOURS, min(_TAU_MAX_HOURS, float(tau_hours))
+            )
 
     def _clean_weighted_samples(self) -> list[tuple[float, float]]:
         return [
@@ -319,7 +323,10 @@ class ThermalModel:
         weighted = self._clean_weighted_samples()
         if not weighted:
             return None
-        kr = max(_K_ROBUST_MIN, min(_K_ROBUST_MAX, _weighted_quantile(weighted, _ROBUST_QUANTILE)))
+        kr = max(
+            _K_ROBUST_MIN,
+            min(_K_ROBUST_MAX, _weighted_quantile(weighted, _ROBUST_QUANTILE)),
+        )
         return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / kr))
 
     @property
@@ -467,7 +474,10 @@ class ThermalModel:
 
     def export_oos_errors(self) -> list[list[float]]:
         """Return compact JSON-serializable rolling OOS prediction errors."""
-        return [[round(l_err, 4), round(p_err, 4)] for l_err, p_err in self._clean_oos_errors]
+        return [
+            [round(l_err, 4), round(p_err, 4)]
+            for l_err, p_err in self._clean_oos_errors
+        ]
 
     def discard_pending_samples(self) -> None:
         """Clear pending sample buffer (e.g. after an external-heat session)."""
@@ -596,11 +606,7 @@ class ThermalModel:
                 dur = self._finite_or_none(row[1])
                 wt = self._finite_or_none(row[2])
                 if kv is not None and dur is not None and wt is not None and dur > 0.0:
-                    drop_c = (
-                        self._finite_or_none(row[3])
-                        if len(row) >= 4
-                        else None
-                    )
+                    drop_c = self._finite_or_none(row[3]) if len(row) >= 4 else None
                     tel_ver = bool(row[4]) if len(row) >= 5 else False
                     at_bnd = bool(row[5]) if len(row) >= 6 else False
                     restored.append(
@@ -708,7 +714,11 @@ class ThermalModel:
         if rate < _MIN_RATE_C_PER_HOUR or rate > _MAX_RATE_C_PER_HOUR:
             return False
 
-        if target_temp is not None or compressor_on is not None or sh_power_kw is not None:
+        if (
+            target_temp is not None
+            or compressor_on is not None
+            or sh_power_kw is not None
+        ):
             delta_t = _compute_delta_t_net(
                 indoor_temp,
                 outdoor_temp,
@@ -987,7 +997,10 @@ class ThermalModel:
                     deltas.append(delta)
                     if delta >= _SPATIAL_SENSOR_RISE_C:
                         session.localized_heat_detected = True
-            if len(deltas) >= 2 and (max(deltas) - min(deltas)) >= _SPATIAL_SENSOR_SPREAD_C:
+            if (
+                len(deltas) >= 2
+                and (max(deltas) - min(deltas)) >= _SPATIAL_SENSOR_SPREAD_C
+            ):
                 session.localized_heat_detected = True
         return True
 
@@ -1010,9 +1023,6 @@ class ThermalModel:
 
         net_rise = session.last_indoor - session.start_indoor
         actual_drop = max(0.0, session.start_indoor - session.last_indoor)
-        mean_outdoor = session.outdoor_sum / max(1, session.sample_count)
-        mean_indoor = 0.5 * (session.start_indoor + session.last_indoor)
-        delta_t_mean = max(0.0, mean_indoor - mean_outdoor)
         delta_t_net_mean = session.delta_t_net_sum / max(1, session.sample_count)
 
         predicted_drop = self._predict_drop_with_k(
@@ -1030,7 +1040,10 @@ class ThermalModel:
         )
         solar_rejected = session.solar_high_seen or (
             solar_mean is not None
-            and (session.solar_peak >= _SOLAR_REJECT_WM2 or solar_mean >= _SOLAR_REJECT_WM2)
+            and (
+                session.solar_peak >= _SOLAR_REJECT_WM2
+                or solar_mean >= _SOLAR_REJECT_WM2
+            )
         )
 
         # Evaluate external-heat guards against net cooling driving temperature
@@ -1047,9 +1060,8 @@ class ThermalModel:
                 anomalous_flat = True
 
         single_sensor_warming = (
-            (net_rise > _WARMING_NET_DRIFT_C and delta_t_net_mean >= _MIN_NET_DELTA_T_C)
-            or session.peak_warming_slope > _WARMING_SLOPE_C_PER_HOUR
-        )
+            net_rise > _WARMING_NET_DRIFT_C and delta_t_net_mean >= _MIN_NET_DELTA_T_C
+        ) or session.peak_warming_slope > _WARMING_SLOPE_C_PER_HOUR
 
         hp_active_during_brake = (
             session.hp_telemetry_samples > 0
@@ -1100,13 +1112,16 @@ class ThermalModel:
             actual_drop >= _FLAT_QUANTIZATION_MIN_DROP_C
             or duration_minutes >= _FLAT_QUANTIZATION_MIN_MINUTES
         )
-        if long_enough_clean and not_quantized_flat and delta_t_net_mean >= _MIN_NET_DELTA_T_C:
+        if (
+            long_enough_clean
+            and not_quantized_flat
+            and delta_t_net_mean >= _MIN_NET_DELTA_T_C
+        ):
             dur_h = duration_minutes / 60.0
             k_raw = actual_drop / (delta_t_net_mean * dur_h)
             tau_raw = (1.0 / k_raw) if k_raw > 1e-9 else (_TAU_MAX_HOURS * 2.0)
             at_bound = (
-                tau_raw <= _TAU_MIN_HOURS * 1.02
-                or tau_raw >= _TAU_MAX_HOURS * 0.98
+                tau_raw <= _TAU_MIN_HOURS * 1.02 or tau_raw >= _TAU_MAX_HOURS * 0.98
             )
             pre_tau = self._interim_tau_hours()
             if pre_tau is not None:
@@ -1122,7 +1137,7 @@ class ThermalModel:
                 )
             k_sess = max(_K_ROBUST_MIN, min(_K_ROBUST_MAX, k_raw))
             if solar_mean is not None:
-                weight = 0.4 if solar_mean >= _SOLAR_DOWNWEIGHT_WM2 else 1.0
+                weight = 0.4 if solar_mean >= SOLAR_DOWNWEIGHT_WM2 else 1.0
             else:
                 local_dt = (
                     session.start_time.astimezone()

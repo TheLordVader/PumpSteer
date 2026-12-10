@@ -28,28 +28,28 @@
         "title": "PumpSteer settings",
         "description": "Active strategy: {strategy}. Complementary heat sources: {sources_count}. Choose Base settings or optional optimization.",
         "menu_options": {
-          "basic_settings": "Basic settings (Base)",
-          "advanced_optimization": "Advanced optimization (HEPS & Thermal Intelligence)",
-          "external_heat_menu": "Complementary heat sources (observation only)"
+          "basic_settings": "Shared basic settings",
+          "advanced_optimization": "Optional · Advanced optimization",
+          "external_heat_menu": "Optional · Complementary heat sources"
         }
       },
       "basic_settings": {
-        "title": "Basic settings",
+        "title": "Shared basic settings",
         "description": "Open the sections you want to edit, then save your changes together.",
         "sections": {
           "basic": {
             "name": "Basic settings",
             "data": {
               "indoor_temp_entity": "Indoor sensor 1",
-              "indoor_temp_name_1": "Indoor sensor 1 display name",
-              "indoor_temp_weight_1": "Indoor sensor 1 weight",
+              "indoor_temp_name_1": "Optional · Indoor sensor 1 display name",
+              "indoor_temp_weight_1": "Optional · Indoor sensor 1 weight",
               "real_outdoor_entity": "Outdoor sensor",
-              "outdoor_temp_name_1": "Outdoor sensor display name",
+              "outdoor_temp_name_1": "Optional · Outdoor sensor display name",
               "electricity_price_entity": "Electricity price today",
-              "price_tomorrow_entity": "Separate sensor for tomorrow",
-              "weather_entity": "Weather forecast",
-              "ohmigo_entity": "Ohmigo setpoint",
-              "ohmigo_relay_entity": "Active/Bypass relay"
+              "price_tomorrow_entity": "Optional · Separate sensor for tomorrow",
+              "weather_entity": "Optional · Weather forecast",
+              "ohmigo_entity": "Optional · Ohmigo setpoint",
+              "ohmigo_relay_entity": "Optional · Active/Bypass relay"
             },
             "data_description": {
               "indoor_temp_name_1": "Leave empty to use the Home Assistant name.",
@@ -61,7 +61,7 @@
             }
           },
           "additional_sources": {
-            "name": "Basic settings · additional and backup sensors",
+            "name": "Optional · additional and backup sensors",
             "data": {
               "indoor_temp_entity_2": "Indoor sensor 2",
               "indoor_temp_name_2": "Indoor sensor 2 display name",
@@ -79,11 +79,13 @@
               "indoor_temp_weight_2": "An empty weight counts as 1. A sensor with weight 2 contributes twice as much as one with weight 1.",
               "indoor_temp_name_3": "Leave empty to use the Home Assistant name.",
               "indoor_temp_weight_3": "An empty weight counts as 1. A sensor with weight 2 contributes twice as much as one with weight 1.",
-              "outdoor_temp_name_2": "Leave empty to use the Home Assistant name."
+              "outdoor_temp_name_2": "Leave empty to use the Home Assistant name.",
+              "temperature_report_max_age_minutes": "Measured from the latest report to Home Assistant. An unchanged temperature can be reported again. Allow for the normal reporting interval.",
+              "outdoor_temperature_report_max_age_minutes": "Measured from the latest report to Home Assistant. An unchanged temperature can be reported again. Allow for the normal reporting interval."
             }
           },
           "output_settings": {
-            "name": "Basic settings · advanced outputs",
+            "name": "Optional · advanced outputs",
             "data": {
               "ohmigo_interval_minutes": "Push interval",
               "modbus_service": "Home Assistant action",
@@ -95,10 +97,11 @@
               "modbus_service": "For example, mqtt.publish or modbus.write_register.",
               "modbus_payload_template": "Supply the action’s YAML data. The variable fake_temp contains the control temperature.",
               "modbus_interval_minutes": "Default 5 minutes."
-            }
+            },
+            "description": "Configure an additional output only if your installation uses it. It sends the control temperature to the receiver."
           },
           "observations": {
-            "name": "Optional features · heat pump signals",
+            "name": "Optional · heat pump signals",
             "data": {
               "supply": "Supply temperature",
               "calculated_supply": "Target supply temperature",
@@ -114,22 +117,23 @@
               "space_heating": "Choose a signal active exclusively during space heating. It must exclude hot water and defrost.",
               "compressor": "Select the compressor status, frequency or load.",
               "valve_heat_state": "Enter the reported state for space heating, such as on or off for a binary sensor. The signals must distinguish space heating from hot water and defrost."
-            }
+            },
+            "description": "Use the available signals. Supply and return report water temperatures. Compressor and valve together can indicate space heating."
           },
           "calibration": {
-            "name": "Optional features · heat deficit calibration",
+            "name": "Optional · heat deficit calibration",
             "data": {
               "deficit_start": "Start easing at",
               "deficit_full": "Maximum easing at"
             },
-            "description": "Latest reading from the saved sensor: {balance_reading}. Limits use its unit automatically.",
+            "description": "Latest reading from the saved sensor: {balance_reading}. Limits use its unit automatically. Verify the sign, unit and scale against the pump display before entering limits.",
             "data_description": {
               "deficit_start": "At this deficit the pump signal begins contributing to the advice.",
               "deficit_full": "Enter a larger deficit of the same sign for full influence. Leave both limits blank to disable calibration."
             }
           },
           "display": {
-            "name": "Optional features · display",
+            "name": "Optional · display",
             "data": {
               "show_panel": "Show PumpSteer in the sidebar",
               "savings_kwh_per_c_hour": "Estimated kWh per degree and hour",
@@ -140,7 +144,7 @@
             }
           },
           "notifications": {
-            "name": "Optional features · notifications",
+            "name": "Optional · notifications",
             "data": {
               "notify_service": "Recipient",
               "notification_level": "Price alerts",
@@ -152,50 +156,55 @@
             "data_description": {
               "notify_service": "Select a recipient. Leave empty for a persistent Home Assistant notification.",
               "zone_notify_service": "Used by rooms without their own recipient. Leave empty to show room alerts only in PumpSteer."
-            }
+            },
+            "description": "Choose which events to report and who receives them. Room alerts can use a separate recipient."
           },
           "room_1": {
-            "name": "Optional features · Room 1{room_1}",
+            "name": "Optional · Room 1{room_1}",
             "data": {
               "zone_1_entity": "Room temperature sensor",
               "zone_1_name": "Display name",
               "zone_1_minimum_temperature": "Alarm limit",
               "zone_1_enabled": "Enable room alerts",
               "zone_1_alarm_delay_minutes": "Alert delay"
-            }
+            },
+            "description": "Monitors this room’s minimum temperature after the chosen delay. This selection assigns no comfort weight."
           },
           "room_2": {
-            "name": "Optional features · Room 2{room_2}",
+            "name": "Optional · Room 2{room_2}",
             "data": {
               "zone_2_entity": "Room temperature sensor",
               "zone_2_name": "Display name",
               "zone_2_minimum_temperature": "Alarm limit",
               "zone_2_enabled": "Enable room alerts",
               "zone_2_alarm_delay_minutes": "Alert delay"
-            }
+            },
+            "description": "Monitors this room’s minimum temperature after the chosen delay. This selection assigns no comfort weight."
           },
           "room_3": {
-            "name": "Optional features · Room 3{room_3}",
+            "name": "Optional · Room 3{room_3}",
             "data": {
               "zone_3_entity": "Room temperature sensor",
               "zone_3_name": "Display name",
               "zone_3_minimum_temperature": "Alarm limit",
               "zone_3_enabled": "Enable room alerts",
               "zone_3_alarm_delay_minutes": "Alert delay"
-            }
+            },
+            "description": "Monitors this room’s minimum temperature after the chosen delay. This selection assigns no comfort weight."
           },
           "room_4": {
-            "name": "Optional features · Room 4{room_4}",
+            "name": "Optional · Room 4{room_4}",
             "data": {
               "zone_4_entity": "Room temperature sensor",
               "zone_4_name": "Display name",
               "zone_4_minimum_temperature": "Alarm limit",
               "zone_4_enabled": "Enable room alerts",
               "zone_4_alarm_delay_minutes": "Alert delay"
-            }
+            },
+            "description": "Monitors this room’s minimum temperature after the chosen delay. This selection assigns no comfort weight."
           },
           "room_advanced": {
-            "name": "Optional features · advanced room settings",
+            "name": "Optional · advanced room settings",
             "data": {
               "zone_1_climate": "Room 1 · Room thermostat",
               "zone_1_notify_service": "Room 1 · Recipient",
@@ -210,29 +219,29 @@
         }
       },
       "advanced_optimization": {
-        "title": "Advanced optimization (HEPS & Thermal Intelligence)",
+        "title": "Optional · Advanced optimization",
         "description": "Basic control (Base) is the safe default. You can switch back to Base at any time without losing settings, complementary sources, or learned thermal data.",
         "data": {
           "control_strategy": "Control strategy",
-          "heps_thermal_coupling_enabled": "Opt-in: Use learned thermal inertia in HEPS control",
-          "heps_solar_planning_enabled": "Opt-in: Use solar forecast/gain in HEPS planning",
-          "heps_external_heat_control_enabled": "Opt-in: Let complementary heat suppress preheat & adjust PI",
+          "heps_thermal_coupling_enabled": "Optional · Use learned thermal inertia in HEPS control",
+          "heps_solar_planning_enabled": "Optional · Use solar forecast/gain in HEPS planning",
+          "heps_external_heat_control_enabled": "Optional · Let complementary heat suppress preheat & adjust PI",
           "solar_radiation_entity": "Solar irradiance sensor (optional)",
           "heatpump_power_entity": "Primary heat pump electrical power (optional)",
-          "adaptive_control_enabled": "Adaptive price control (legacy Base only)"
+          "adaptive_control_enabled": "Adaptive price control (Base only)"
         },
         "data_description": {
-          "control_strategy": "Base uses proven percentile thresholds. HEPS optimizes horizon cost; leave opt-ins off to preserve 3.1.0-beta.2 HEPS behavior.",
+          "control_strategy": "Base brakes when prices are relatively high. HEPS also considers the cost of reheating later. Both respect the same comfort target.",
           "heps_thermal_coupling_enabled": "When off, Thermal Intelligence observes passively while HEPS uses your configured inertia.",
-          "heps_solar_planning_enabled": "When off, solar irradiance is only observed for disturbance rejection without changing HEPS planning.",
+          "heps_solar_planning_enabled": "Enable to include expected sunlight in planning. Otherwise sunlight is used only to screen cooling observations.",
           "heps_external_heat_control_enabled": "When off, complementary heat sources are observed passively without suppressing preheat or changing PI limits.",
-          "solar_radiation_entity": "Optional horizontal irradiance sensor (W/m²) to refine solar gating and planning.",
+          "solar_radiation_entity": "Without a sensor, sunlight is estimated from location, time and forecast cloud cover. A snow-covered sensor may read low. Learning also checks forecast sunlight for possible solar heating.",
           "heatpump_power_entity": "Optional electrical power sensor for the main heat pump to reject active-compressor sessions.",
           "adaptive_control_enabled": "Only applies when Base strategy is selected."
         }
       },
       "external_heat_menu": {
-        "title": "Complementary heat sources",
+        "title": "Optional · Complementary heat sources",
         "description": "Configured sources ({sources_count}):\n{configured_sources}\n\nComplementary sources are strictly observed — PumpSteer never controls them.",
         "menu_options": {
           "add_external_heat": "Add heat source",
@@ -243,7 +252,7 @@
       },
       "add_external_heat": {
         "title": "Add complementary heat source",
-        "description": "Select at least one sensor to observe a stove, fireplace, air-to-air heat pump, or heated room. Room sensors do not affect the weighted comfort temperature unless also added as an indoor sensor.",
+        "description": "Group signals from one physical source here. A nearby temperature sensor for a stove, or power or operating status for a heat pump, is sufficient. The source is observed and receives no commands. Comfort weights are set separately.",
         "data": {
           "name": "Source name",
           "kind": "Source type",
@@ -268,7 +277,7 @@
       },
       "edit_external_heat_details": {
         "title": "Edit complementary heat source",
-        "description": "Update sensors or display name. Learned thermal characteristics for this source are preserved.",
+        "description": "Group signals from one physical source here. A nearby temperature sensor for a stove, or power or operating status for a heat pump, is sufficient. The source is observed and receives no commands. Comfort weights are set separately.",
         "data": {
           "name": "Source name",
           "kind": "Source type",

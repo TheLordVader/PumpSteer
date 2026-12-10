@@ -173,7 +173,9 @@ def test_distinct_profiles_learned_for_wood_stove_vs_heavy_kakelugn():
     t_base = datetime(2026, 11, 15, 16, 0, tzinfo=timezone.utc)
 
     # Kitchen wood stove: peaks in 60 min (+4.0 C excess), half-decay in ~45 min
-    def _run_room_episode(sid: str, peak_m: int, peak_c: float, half_m: int, end_m: int):
+    def _run_room_episode(
+        sid: str, peak_m: int, peak_c: float, half_m: int, end_m: int
+    ):
         for m in range(0, end_m + 5, 5):
             if m <= peak_m:
                 ex = peak_c * (m / peak_m)
@@ -195,9 +197,13 @@ def test_distinct_profiles_learned_for_wood_stove_vs_heavy_kakelugn():
                 ],
             )
 
-    _run_room_episode("sensor.kitchen_stove_temp", peak_m=60, peak_c=4.0, half_m=45, end_m=240)
+    _run_room_episode(
+        "sensor.kitchen_stove_temp", peak_m=60, peak_c=4.0, half_m=45, end_m=240
+    )
     # Heavy kakelugn in salon: peaks slowly at 120 min, long ~240 min half-decay
-    _run_room_episode("sensor.masonry_stove_temp", peak_m=120, peak_c=4.5, half_m=240, end_m=900)
+    _run_room_episode(
+        "sensor.masonry_stove_temp", peak_m=120, peak_c=4.5, half_m=240, end_m=900
+    )
 
     p_stove = tracker.profiles["sensor.kitchen_stove_temp"]
     p_kak = tracker.profiles["sensor.masonry_stove_temp"]
@@ -208,9 +214,9 @@ def test_distinct_profiles_learned_for_wood_stove_vs_heavy_kakelugn():
     # Roundtrip profile serialization
     restored = ExternalHeatTracker()
     restored.restore_profiles(json.loads(json.dumps(tracker.export_profiles())))
-    assert restored.profiles["sensor.masonry_stove_temp"].afterheat_half_life_min == pytest.approx(
-        p_kak.afterheat_half_life_min, abs=0.5
-    )
+    assert restored.profiles[
+        "sensor.masonry_stove_temp"
+    ].afterheat_half_life_min == pytest.approx(p_kak.afterheat_half_life_min, abs=0.5)
 
 
 def test_preheat_suppressed_by_active_or_afterheat_external_source():
@@ -227,13 +233,27 @@ def test_preheat_suppressed_by_active_or_afterheat_external_source():
     ]
 
     d_norm = plan_heps_step(
-        ivs, now, target_temp=18.0, outdoor_now=2.0, summer_threshold=15.0,
-        house_inertia=2.0, aggressiveness=3, preheat_enabled=True,
+        ivs,
+        now,
+        target_temp=18.0,
+        outdoor_now=2.0,
+        summer_threshold=15.0,
+        house_inertia=2.0,
+        aggressiveness=3,
+        preheat_enabled=True,
     )
     d_ext = plan_heps_step(
-        ivs, now, target_temp=18.0, outdoor_now=2.0, summer_threshold=15.0,
-        house_inertia=2.0, aggressiveness=3, preheat_enabled=True,
-        external_heat_active=True, external_heat_gain_c=2.5, external_heat_remaining_hours=4.0,
+        ivs,
+        now,
+        target_temp=18.0,
+        outdoor_now=2.0,
+        summer_threshold=15.0,
+        house_inertia=2.0,
+        aggressiveness=3,
+        preheat_enabled=True,
+        external_heat_active=True,
+        external_heat_gain_c=2.5,
+        external_heat_remaining_hours=4.0,
     )
     assert d_norm.action == "preheating"
     assert d_ext.action == "normal"
@@ -241,9 +261,17 @@ def test_preheat_suppressed_by_active_or_afterheat_external_source():
 
     # Build 24h plan with strong decaying afterheat -> near-term slots suppressed cleanly
     plan = build_heps_price_plan(
-        ivs, now, target_temp=18.0, outdoor_now=2.0, summer_threshold=15.0,
-        house_inertia=2.0, aggressiveness=3, preheat_enabled=True,
-        external_heat_active=True, external_heat_gain_c=2.5, external_heat_remaining_hours=3.0,
+        ivs,
+        now,
+        target_temp=18.0,
+        outdoor_now=2.0,
+        summer_threshold=15.0,
+        house_inertia=2.0,
+        aggressiveness=3,
+        preheat_enabled=True,
+        external_heat_active=True,
+        external_heat_gain_c=2.5,
+        external_heat_remaining_hours=3.0,
     )
     assert plan[0]["planned_action"] == "normal"
 
@@ -259,11 +287,26 @@ def test_pi_external_heat_clamp_without_base_change():
     for m in range(1, 181, 5):
         t = t0 + timedelta(minutes=m)
         r_h = pi_heps.compute(
-            18.0, 20.0, 0.0, 1.0, t, kp=2.4, ki=0.035, integral_clamp=6.0,
-            neg_unwind_gain=2.5, neg_integral_clamp=-1.5,
+            18.0,
+            20.0,
+            0.0,
+            1.0,
+            t,
+            kp=2.4,
+            ki=0.035,
+            integral_clamp=6.0,
+            neg_unwind_gain=2.5,
+            neg_integral_clamp=-1.5,
         )
         r_b = pi_base.compute(
-            18.0, 20.0, 0.0, 1.0, t, kp=2.4, ki=0.035, integral_clamp=6.0,
+            18.0,
+            20.0,
+            0.0,
+            1.0,
+            t,
+            kp=2.4,
+            ki=0.035,
+            integral_clamp=6.0,
         )
     assert r_h.i_term == pytest.approx(-1.5)
     assert r_b.i_term == pytest.approx(-6.0)
@@ -290,16 +333,24 @@ def test_quantized_short_session_guard_and_decoupled_tau_coupling(request, monke
         val = 18.0 - 0.60 * (m / 30.0)
         model.record_temp(t0 + timedelta(days=1, minutes=m), val)
         model.update_validation_session(t0 + timedelta(days=1, minutes=m), val, 0.0)
-    assert model.end_validation_session(t0 + timedelta(days=1, minutes=30), 17.40) is True
+    assert (
+        model.end_validation_session(t0 + timedelta(days=1, minutes=30), 17.40) is True
+    )
     assert model.clean_session_count == 1
 
     # Explicit external_heat_observed flag rejects even a flat/dropping session
     model.reset_temp_history(t0 + timedelta(days=2), 18.0)
-    model.start_validation_session(t0 + timedelta(days=2), 18.0, 0.0, external_heat_observed=True)
+    model.start_validation_session(
+        t0 + timedelta(days=2), 18.0, 0.0, external_heat_observed=True
+    )
     for m in range(1, 61):
         model.record_temp(t0 + timedelta(days=2, minutes=m), 17.8)
-        model.update_validation_session(t0 + timedelta(days=2, minutes=m), 17.8, 0.0, external_heat_observed=True)
-    assert model.end_validation_session(t0 + timedelta(days=2, minutes=60), 17.8) is False
+        model.update_validation_session(
+            t0 + timedelta(days=2, minutes=m), 17.8, 0.0, external_heat_observed=True
+        )
+    assert (
+        model.end_validation_session(t0 + timedelta(days=2, minutes=60), 17.8) is False
+    )
     assert model.last_session_status == "external_heat_observed"
 
     # Sensor integration: decoupled tau_valid activates heps_thermal_active even when legacy fit() hasn't run,
@@ -332,11 +383,17 @@ def test_quantized_short_session_guard_and_decoupled_tau_coupling(request, monke
     # Seed 3 clean sessions with tau_learned ~ 15h WITHOUT calling legacy fit() (is_valid stays False!)
     for d in range(3):
         ts = datetime(2026, 12, 1 + d, 22, 0, tzinfo=timezone.utc)
-        sensor._thermal_model.start_validation_session(ts, 18.0, 0.0, sh_power_kw=0.11, compressor_on=True)
+        sensor._thermal_model.start_validation_session(
+            ts, 18.0, 0.0, sh_power_kw=0.11, compressor_on=True
+        )
         for m in range(1, 31):
             val = 18.0 - 0.60 * (m / 30.0)
             sensor._thermal_model.update_validation_session(
-                ts + timedelta(minutes=m), val, 0.0, sh_power_kw=0.11, compressor_on=True
+                ts + timedelta(minutes=m),
+                val,
+                0.0,
+                sh_power_kw=0.11,
+                compressor_on=True,
             )
         sensor._thermal_model.end_validation_session(ts + timedelta(minutes=30), 17.40)
 
@@ -401,7 +458,13 @@ def test_options_flow_accepts_optional_external_heat_entities(monkeypatch):
     flow.async_create_entry = lambda **kwargs: kwargs
     states = {
         k: SimpleNamespace(state="18.0", attributes={"unit_of_measurement": "°C"})
-        for k in ("sensor.room", "sensor.out", "sensor.price", "sensor.kok", "sensor.hp_kw")
+        for k in (
+            "sensor.room",
+            "sensor.out",
+            "sensor.price",
+            "sensor.kok",
+            "sensor.hp_kw",
+        )
     }
     flow.hass = SimpleNamespace(
         states=states,
@@ -432,8 +495,15 @@ def test_options_flow_accepts_optional_external_heat_entities(monkeypatch):
             }
         )
     )
+    source_id = res_ext["data"]["external_heat_sources"][0]["id"]
+    assert len(source_id) == 32
     assert res_ext["data"]["external_heat_sources"] == [
-        {"id": "src_1", "name": "Köksspis", "kind": "fireplace", "temp_entity": "sensor.kok"}
+        {
+            "id": source_id,
+            "name": "Köksspis",
+            "kind": "fireplace",
+            "temp_entity": "sensor.kok",
+        }
     ]
 
 
@@ -487,7 +557,9 @@ def test_sparse_trv_quiescent_llvp_restore_and_base_invariance(request, monkeypa
     sensor1._thermal_model.start_validation_session(ts, 18.0, 0.0)
     for m in range(1, 31):
         val = 18.0 - 0.60 * (m / 30.0)
-        sensor1._thermal_model.update_validation_session(ts + timedelta(minutes=m), val, 0.0)
+        sensor1._thermal_model.update_validation_session(
+            ts + timedelta(minutes=m), val, 0.0
+        )
     sensor1._thermal_model.end_validation_session(ts + timedelta(minutes=30), 17.40)
     assert sensor1._thermal_model.is_valid is False
 
@@ -503,18 +575,23 @@ def test_sparse_trv_quiescent_llvp_restore_and_base_invariance(request, monkeypa
     # Simulate HA restart restoring onto fresh sensor2
     base2, states2, clock2 = _setup_heps(request, monkeypatch, preheat_on=False)
     base2._config_entry.add_update_listener = lambda f: lambda: None
+
     async def _get_last_state():
         return None
+
     async def _get_last_extra():
         return SimpleNamespace(as_dict=lambda: extra_data)
+
     base2.async_get_last_state = _get_last_state
     base2.async_get_last_extra_data = _get_last_extra
     base2.hass.is_running = False
-    base2.hass.bus = SimpleNamespace(async_listen_once=lambda ev, cb: (lambda: None))
+    base2.hass.bus = SimpleNamespace(async_listen_once=lambda ev, cb: lambda: None)
     asyncio.run(base2.async_added_to_hass())
     base2.hass.is_running = True
     assert base2._thermal_model.clean_session_count == 1
-    assert base2._external_heat.profiles["sensor.kok"].afterheat_half_life_min == pytest.approx(95.0)
+    assert base2._external_heat.profiles[
+        "sensor.kok"
+    ].afterheat_half_life_min == pytest.approx(95.0)
 
     # (d) Base strategy completely ignores external heat clamping and leaves PI unaffected
     base_only, s_b, c_b = _setup_heps(request, monkeypatch, preheat_on=False)
@@ -555,7 +632,12 @@ def test_unlimited_sources_afterheat_pi_clamp_solar_recorder_and_cache(
 
     # 2. Five+ simultaneous complementary sources + 20-source scalability without errors
     many_sources = [
-        {"id": f"r_{i}", "name": f"Rum {i}", "kind": "fireplace", "temp_entity": f"sensor.t_{i}"}
+        {
+            "id": f"r_{i}",
+            "name": f"Rum {i}",
+            "kind": "fireplace",
+            "temp_entity": f"sensor.t_{i}",
+        }
         for i in range(1, 16)
     ] + [
         {
@@ -567,7 +649,10 @@ def test_unlimited_sources_afterheat_pi_clamp_solar_recorder_and_cache(
         }
         for i in range(1, 6)
     ]
-    assert len(normalize_external_heat_sources({"external_heat_sources": many_sources})) == 20
+    assert (
+        len(normalize_external_heat_sources({"external_heat_sources": many_sources}))
+        == 20
+    )
 
     # 3. Afterheat maintains learning_inhibited when significant (>0.35 C) and clamps HEPS PI integral (when opted in)
     sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
@@ -588,18 +673,30 @@ def test_unlimited_sources_afterheat_pi_clamp_solar_recorder_and_cache(
                     "power_entity": "sensor.llvp_pwr",
                     "climate_entity": "climate.llvp",
                 },
-            ]
+            ],
         }
     )
     states["sensor.indoor"].state = "19.0"
     states["sensor.kamin_temp"] = SimpleNamespace(
-        state="19.5", attributes={}, last_reported=clock[0], last_updated=clock[0], last_changed=clock[0]
+        state="19.5",
+        attributes={},
+        last_reported=clock[0],
+        last_updated=clock[0],
+        last_changed=clock[0],
     )
     states["sensor.llvp_pwr"] = SimpleNamespace(
-        state="15", attributes={"unit_of_measurement": "W"}, last_reported=clock[0], last_updated=clock[0], last_changed=clock[0]
+        state="15",
+        attributes={"unit_of_measurement": "W"},
+        last_reported=clock[0],
+        last_updated=clock[0],
+        last_changed=clock[0],
     )
     states["climate.llvp"] = SimpleNamespace(
-        state="off", attributes={"hvac_action": "off"}, last_reported=clock[0], last_updated=clock[0], last_changed=clock[0]
+        state="off",
+        attributes={"hvac_action": "off"},
+        last_reported=clock[0],
+        last_updated=clock[0],
+        last_changed=clock[0],
     )
     _set_intervals(sensor, [1.5] * 32, clock[0])
 
@@ -613,7 +710,13 @@ def test_unlimited_sources_afterheat_pi_clamp_solar_recorder_and_cache(
     for m in range(15, 75, 15):
         clock[0] += timedelta(minutes=15)
         states["sensor.kamin_temp"].state = f"{19.5 + 4.5 * (m / 60.0):.2f}"
-        for eid in ("sensor.indoor", "sensor.outdoor", "sensor.kamin_temp", "sensor.llvp_pwr", "climate.llvp"):
+        for eid in (
+            "sensor.indoor",
+            "sensor.outdoor",
+            "sensor.kamin_temp",
+            "sensor.llvp_pwr",
+            "climate.llvp",
+        ):
             states[eid].last_reported = clock[0]
             states[eid].last_updated = clock[0]
             states[eid].last_changed = clock[0]
@@ -627,7 +730,13 @@ def test_unlimited_sources_afterheat_pi_clamp_solar_recorder_and_cache(
     for m in range(15, 75, 15):
         clock[0] += timedelta(minutes=15)
         states["sensor.kamin_temp"].state = f"{23.5 - 0.5 * (m / 60.0):.2f}"
-        for eid in ("sensor.indoor", "sensor.outdoor", "sensor.kamin_temp", "sensor.llvp_pwr", "climate.llvp"):
+        for eid in (
+            "sensor.indoor",
+            "sensor.outdoor",
+            "sensor.kamin_temp",
+            "sensor.llvp_pwr",
+            "climate.llvp",
+        ):
             states[eid].last_reported = clock[0]
             states[eid].last_updated = clock[0]
             states[eid].last_changed = clock[0]
@@ -641,10 +750,20 @@ def test_unlimited_sources_afterheat_pi_clamp_solar_recorder_and_cache(
     dt_nov = datetime(2026, 11, 17, 10, 45, tzinfo=timezone.utc)
     assert effective_window_solar_wm2(80.0, dt_nov, 59.3, 18.0) >= 150.0
     ghi_overcast = estimate_solar_wm2(dt_nov, 59.3, 18.0, 80.0)
-    assert effective_window_solar_wm2(ghi_overcast, dt_nov, 59.3, 18.0, cloud_coverage=80.0) < 150.0
+    assert (
+        effective_window_solar_wm2(
+            ghi_overcast, dt_nov, 59.3, 18.0, cloud_coverage=80.0
+        )
+        < 150.0
+    )
     dt_spring = datetime(2026, 4, 15, 11, 0, tzinfo=timezone.utc)
     ghi_spring = estimate_solar_wm2(dt_spring, 59.3, 18.0, 10.0)
-    assert effective_window_solar_wm2(ghi_spring, dt_spring, 59.3, 18.0, cloud_coverage=10.0) >= 300.0
+    assert (
+        effective_window_solar_wm2(
+            ghi_spring, dt_spring, 59.3, 18.0, cloud_coverage=10.0
+        )
+        >= 300.0
+    )
 
     # 5. Hourly 24h plan cache avoids rebuilding across 15m slots while pruning expired slots
     from custom_components.pumpsteer import sensor as sensor_mod
@@ -791,3 +910,40 @@ def test_stale_climate_does_not_override_fresh_power():
         )
         result = tracker.update(t0, indoor_temp=20.0, aux_sources=[reading])
         assert result.active, (state, action)
+
+
+def test_two_channels_share_one_gain_and_keep_independent_learning(monkeypatch):
+    tracker = ExternalHeatTracker()
+    profile = tracker._get_profile("stove", "fireplace")
+    profile.profile_basis = "learned"
+    profile.episodes = 5
+    channel = tracker.room_channel("stove", True)
+    assert tracker.room_channel("stove", False) == channel
+    assert tracker.profiles[channel].episodes == 5
+    monkeypatch.setattr(
+        tracker, "_update_room", lambda *args: ("ok", True, False, 2, 1, 1)
+    )
+    monkeypatch.setattr(
+        tracker, "_update_aux", lambda *args: ("ok", True, False, 1, 1, 1)
+    )
+    result = tracker.update(
+        datetime.now(timezone.utc),
+        20,
+        [
+            RoomSourceReading(
+                channel, 22, 0, 0, source_kind="fireplace", physical_source_id="stove"
+            )
+        ],
+        [
+            AuxApplianceReading("stove", source_kind="fireplace"),
+            AuxApplianceReading("second"),
+        ],
+    )
+    assert result.estimated_gain_c == 3
+    assert result.source_profile_basis[channel] == "learned"
+    assert result.source_profile_basis["stove"] == "heuristic_default"
+    assert result.source_activity == {
+        channel: "active",
+        "stove": "active",
+        "second": "active",
+    }

@@ -315,7 +315,9 @@ def _effective_outdoor(
         return None
     solar_c = 0.0
     if solar_wm2 is not None and math.isfinite(solar_wm2) and solar_wm2 > 0.0:
-        solar_c = min(8.0, max(0.0, min(2.5, solar_gain_c_per_100wm2)) * (solar_wm2 / 100.0))
+        solar_c = min(
+            8.0, max(0.0, min(2.5, solar_gain_c_per_100wm2)) * (solar_wm2 / 100.0)
+        )
     return base_out + min(8.0, solar_c + max(0.0, external_heat_gain_c))
 
 
@@ -331,7 +333,9 @@ def _decaying_external_gain(
     dt_h = max(0.0, (mid - now).total_seconds() / 3600.0)
     if dt_h > 2.5 * external_heat_remaining_hours:
         return 0.0
-    return external_heat_gain_c * math.exp(-dt_h / max(0.5, external_heat_remaining_hours))
+    return external_heat_gain_c * math.exp(
+        -dt_h / max(0.5, external_heat_remaining_hours)
+    )
 
 
 def _compute_reference_price(
@@ -363,10 +367,7 @@ def _compute_reference_price(
             if has_ext
             else 0.0
         )
-        eff_solar = (
-            solar_gain_c_per_100wm2 > 0.0
-            and iv.solar_wm2 is not None
-        )
+        eff_solar = solar_gain_c_per_100wm2 > 0.0 and iv.solar_wm2 is not None
         if not has_ext and not eff_solar:
             demand_w = (
                 max(1.0, target_temp - iv.outdoor_temp)
@@ -381,11 +382,7 @@ def _compute_reference_price(
                 solar_gain_c_per_100wm2,
                 external_heat_gain_c=ext_g,
             )
-            demand_w = (
-                max(0.5, target_temp - eff_out)
-                if eff_out is not None
-                else 1.0
-            )
+            demand_w = max(0.5, target_temp - eff_out) if eff_out is not None else 1.0
         w = dur * demand_w
         total_w += w
         total_wp += w * iv.price
@@ -460,9 +457,8 @@ def _evaluate_preheat(
             iv, now, external_heat_gain_c, external_heat_remaining_hours
         )
         if (
-            (iv.solar_wm2 is not None and iv.solar_wm2 > 0.0 and solar_gain_factor > 0.0)
-            or ext_g > 0.0
-        ):
+            iv.solar_wm2 is not None and iv.solar_wm2 > 0.0 and solar_gain_factor > 0.0
+        ) or ext_g > 0.0:
             iv_eff_out = _effective_outdoor(
                 iv.outdoor_temp if use_weather else None,
                 iv.solar_wm2 if solar_gain_factor > 0.0 else None,
@@ -507,12 +503,18 @@ def _evaluate_preheat(
     # Suppress or scale down preheating when forecast solar gain or external heat
     # covers heating demand during the upcoming expensive block.
     block_sol_vals = (
-        [iv.solar_wm2 for iv in block if iv.solar_wm2 is not None and iv.solar_wm2 > 0.0]
+        [
+            iv.solar_wm2
+            for iv in block
+            if iv.solar_wm2 is not None and iv.solar_wm2 > 0.0
+        ]
         if solar_gain_factor > 0.0
         else []
     )
     block_need_ratio = 1.0
-    if block_sol_vals or (external_heat_gain_c > 0.0 and external_heat_remaining_hours > 0.0):
+    if block_sol_vals or (
+        external_heat_gain_c > 0.0 and external_heat_remaining_hours > 0.0
+    ):
         eff_outs = [
             _effective_outdoor(
                 iv.outdoor_temp if use_weather else None,
@@ -661,9 +663,7 @@ def plan_heps_step(
                 iv for iv in intervals if iv.end > now and iv.start < horizon_end
             ]
             remaining_prof_min = _profitable_brake_minutes(clipped, rec_cost)
-            scheduled_prof_min = _profitable_brake_minutes(
-                unclipped_from_now, rec_cost
-            )
+            scheduled_prof_min = _profitable_brake_minutes(unclipped_from_now, rec_cost)
             gain_ratio = brake_save / scale
             can_start = (
                 remaining_prof_min >= HEPS_MIN_BLOCK_MINUTES
@@ -788,7 +788,9 @@ def build_heps_price_plan(
         step_outdoor = iv.outdoor_temp if iv.outdoor_temp is not None else outdoor_now
         dt_h = max(0.0, (step_now - now).total_seconds() / 3600.0)
         ext_rem = max(0.0, external_heat_remaining_hours - dt_h)
-        ext_act = bool(external_heat_active and dt_h <= min(1.5, external_heat_remaining_hours))
+        ext_act = bool(
+            external_heat_active and dt_h <= min(1.5, external_heat_remaining_hours)
+        )
         ext_gain = (
             external_heat_gain_c
             * math.exp(-dt_h / max(0.5, external_heat_remaining_hours))

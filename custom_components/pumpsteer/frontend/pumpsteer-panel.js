@@ -26,7 +26,7 @@ const TEXT = {
     primary: "Ordinarie", backup: "Reserv", used: "Används", standby: "Används inte", unconfirmed: "Urval okänt",
     weightedIndoor: "Viktad inomhustemperatur",
     usedIndoor: "innegivare används", noSources: "Uppgifter om valda källor saknas.", weight: "Vikt", weightHelp: "Rumstemperaturen är ett viktat medelvärde av de innegivare som används. Om en givare faller bort fördelas vikten mellan de övriga.", piDrift: "Typisk temperaturändring under observerade PI-timmar",
-    pumpInputs: "Signaler från värmepumpen", thermalModel: "Husets avsvalning", confidence: "Modellens tillförlitlighet",
+    pumpInputs: "Signaler från värmepumpen", thermalModel: "Husets avsvalning", confidence: "Modellens interna kvalitetsmått",
     sessions: "Verifierade perioder", piHours: "Observerade timmar med vanlig PI-styrning", recoveries: "Avslutade återhämtningar",
     recoveryShortfall: "Typiskt underskott under mål, andel av komfortmarginalen",
     adaptive: "Adaptiv styrning", baseOnly: "Base-styrning", waitingEvidence: "Väntar på inlärningsunderlag",
@@ -42,13 +42,14 @@ const TEXT = {
       learning: "Inlärd modell (passiv, ej inkopplad)",
       influencing: "Påverkar HEPS-styrningen aktivt",
     },
-    hepsInfluenceLabel: "Aktiva modellval",
+    hepsInfluenceLabel: "Modellernas roll i styrningen",
     optPassive: "Observation/passiv",
     optActive: "Aktiv påverkan",
     optThermal: "Tröghet",
-    optSolar: "Sol",
-    optExtHeat: "Tillsatsvärme",
+    optSolar: "Sol", optEnabled: "Tillåten i planeringen",
+    optExtHeat: "Kompletterande värme",
     extBasisLabel: "Profilgrund",
+    sourcePhases: {active: "Aktiv", afterheat: "Eftervärme", idle: "Ingen aktivitet detekterad", unknown: "Okänd aktivitet"},
     extBases: {
       heuristic_default: "Schablon",
       partial_learned: "Delvis inlärd (drifttid)",
@@ -80,8 +81,8 @@ const TEXT = {
     tech: "Tekniska uppgifter", baseSignal: "Ordinarie Base-signal", signalChange: "Adaptiv ändring",
     recentDecision: "Senaste styrbeslut", noRanges: "Elpriset saknas för perioden.", commandError: "Home Assistant kunde inte utföra ändringen.",
     safeReasons: { temperatures_changed: "Temperaturunderlaget ändrades under beräkningen.", starting: "Väntar på att Home Assistant startar.", missing_temperatures: "Temperaturunderlag saknas.", missing_prices: "Elprisunderlag saknas." },
-    telemetryLabels: { compressor: "Kompressor", valve: "Växelventil", supply: "Framledning", calculated_supply: "Beräknad framledning", return: "Retur", balance: "Pumpbalans", auxiliary: "Tillsats", space_heating: "Rumsvärme" },
-    yes: "På", no: "Av", planTitle: "Elpris och värmeplan", thresholds: "Prisgränser", outlookStates: { preheat: "Förvärmning kan löna sig", precool: "Risk för övervärme", idle: "Ingen särskild åtgärd" },
+    telemetryLabels: { power: "Värmepumpens eleffekt", compressor: "Kompressor", valve: "Växelventil", supply: "Framledning", calculated_supply: "Beräknad framledning", return: "Retur", balance: "Pumpbalans", auxiliary: "Tillsats", space_heating: "Rumsvärme" },
+    yes: "På", no: "Av", planTitle: "Elpris och värmeplan", thresholds: "Prisgränser", outlookStates: { preheat: "Vädret talar för förvärmning", precool: "Risk för övervärme", idle: "Ingen särskild åtgärd" },
     historyPoint: "Välj tidpunkt i diagrammet", temperatureDiff: "Skillnad mot ute",
     title: "PumpSteer",
     toPump: "Till värmepumpen",
@@ -101,9 +102,9 @@ const TEXT = {
     planNormal: "normal",
     noPlan: "Ingen prisplan ännu – väntar på nästa uppdatering.",
     why: "Varför?",
-    savings: "Uppskattad besparing (beta)",
-    savingsSub: "Uppskattad prisförskjutningsindikator (flyttad styrsignal mot kontrafaktiskt pris eller snitt). Visar inte verifierad energi- eller kostnadsjämförelse och påverkar inte styrningen.",
-    savedIn: "Sparat",
+    savings: "Uppskattad besparing",
+    savingsSub: "Beräknas från styrsignalen, antagen energiförskjutning och prisskillnaden. Verklig kostnadsbesparing kräver en oberoende jämförelse.",
+    savedIn: "Uppskattad besparing",
     perDay: "Snitt per dag",
     total: "Totalt sedan start",
     shifted: "Bromsad energi",
@@ -162,8 +163,8 @@ const TEXT = {
       summer_threshold: () =>
         "När den riktiga utetemperaturen är på eller över gränsen går PumpSteer i sommarläge och skickar den riktiga utetemperaturen vidare oförändrad. Ingen bromsning eller förvärmning sker.",
     },
-    ramp: "Bromsens ramptid",
-    rampSub: "Hur mjukt bromsen går in",
+    ramp: "Husets värmetröghet",
+    rampSub: "Styr bromsens ramptid och HEPS uppskattning av avsvalningen",
     status: "Status",
     updated: "Uppdaterad",
     learning: "Termisk inlärning",
@@ -198,7 +199,7 @@ const TEXT = {
     primary: "Primary", backup: "Backup", used: "In use", standby: "Not in use", unconfirmed: "Selection unknown",
     weightedIndoor: "Weighted indoor temperature",
     usedIndoor: "indoor sensors in use", noSources: "No source selection details available.", weight: "Weight", weightHelp: "Indoor temperature is the weighted average of the sensors in use. If one drops out, the remaining sensors share its weight.", piDrift: "Typical room temperature change during observed PI hours",
-    pumpInputs: "Heat pump signals", thermalModel: "House cooling", confidence: "Model confidence",
+    pumpInputs: "Heat pump signals", thermalModel: "House cooling", confidence: "Model quality score",
     sessions: "Validated periods", piHours: "Observed hours under ordinary PI control", recoveries: "Completed recoveries",
     recoveryShortfall: "Typical shortfall below target, as a share of the comfort margin",
     adaptive: "Adaptive control", baseOnly: "Base control", waitingEvidence: "Waiting for learning data",
@@ -218,9 +219,10 @@ const TEXT = {
     optPassive: "Observation/passive",
     optActive: "Active influence",
     optThermal: "Inertia",
-    optSolar: "Solar",
+    optSolar: "Solar", optEnabled: "Enabled for planning",
     optExtHeat: "Complementary heat",
     extBasisLabel: "Profile basis",
+    sourcePhases: {active: "Active", afterheat: "Residual heat", idle: "No activity detected", unknown: "Activity unknown"},
     extBases: {
       heuristic_default: "Heuristic default",
       partial_learned: "Partially learned (runtime)",
@@ -252,8 +254,8 @@ const TEXT = {
     tech: "Technical details", baseSignal: "Ordinary Base signal", signalChange: "Adaptive change",
     recentDecision: "Last control decision", noRanges: "No prices for this period.", commandError: "Home Assistant could not apply the change.",
     safeReasons: { temperatures_changed: "The temperature inputs changed during the calculation.", starting: "Waiting for Home Assistant to start.", missing_temperatures: "Temperature data is missing.", missing_prices: "Electricity price data is missing." },
-    telemetryLabels: { compressor: "Compressor", valve: "Diverter valve", supply: "Supply", calculated_supply: "Calculated supply", return: "Return", balance: "Pump balance", auxiliary: "Auxiliary heat", space_heating: "Space heating" },
-    yes: "On", no: "Off", planTitle: "Electricity price and heating plan", thresholds: "Price thresholds", outlookStates: { preheat: "Preheating may help", precool: "Overheating risk", idle: "No action indicated" },
+    telemetryLabels: { power: "Heat pump electrical power", compressor: "Compressor", valve: "Diverter valve", supply: "Supply", calculated_supply: "Calculated supply", return: "Return", balance: "Pump balance", auxiliary: "Auxiliary heat", space_heating: "Space heating" },
+    yes: "On", no: "Off", planTitle: "Electricity price and heating plan", thresholds: "Price thresholds", outlookStates: { preheat: "Weather favours preheating", precool: "Overheating risk", idle: "No action indicated" },
     historyPoint: "Select a point in the chart", temperatureDiff: "Difference from outdoor",
     title: "PumpSteer",
     toPump: "Sent to heat pump",
@@ -273,9 +275,9 @@ const TEXT = {
     planNormal: "normal",
     noPlan: "No price plan yet – waiting for the next update.",
     why: "Why?",
-    savings: "Estimated savings (beta)",
-    savingsSub: "Estimated price-shift indicator (shifted control signal vs counterfactual or mean price). Not a verified energy or cost comparison; does not affect control.",
-    savedIn: "Saved",
+    savings: "Estimated savings",
+    savingsSub: "Estimated from the control signal, assumed energy shifted and price difference. Verifying actual savings requires an independent comparison.",
+    savedIn: "Estimated savings",
     perDay: "Average per day",
     total: "Total since start",
     shifted: "Braked energy",
@@ -334,8 +336,8 @@ const TEXT = {
       summer_threshold: () =>
         "When the real outdoor temperature is at or above this threshold, PumpSteer enters summer mode and passes the real outdoor temperature through unchanged. No braking or preheating.",
     },
-    ramp: "Brake Ramp Time",
-    rampSub: "How softly the brake engages",
+    ramp: "House thermal inertia",
+    rampSub: "Sets the brake ramp and the initial HEPS cooling estimate",
     status: "Status",
     updated: "Updated",
     learning: "Thermal learning",
@@ -853,8 +855,8 @@ class PumpSteerPanel extends HTMLElement {
       : "";
     const reasons = {
       economic_brake: sv
-        ? `Elpriset (${price}) ger lönsam lastflytt mot återhämtningsfönstret.${recInfo}`
-        : `Price (${price}) justifies braking against the recovery window.${recInfo}`,
+        ? `HEPS bromsar vid ${price} eftersom återhämtningen beräknas bli billigare.${recInfo}`
+        : `HEPS brakes at ${price} because reheating later is estimated to cost less.${recInfo}`,
       recovery_hold: sv
         ? `Priset (${price}) är fortfarande för högt jämfört med kommande återhämtningsfönster – håller mjuk broms för att undvika dyr återhämtning.${recInfo}`
         : `Price (${price}) remains high compared to the upcoming recovery window – holding soft brake to avoid costly recovery.${recInfo}`,
@@ -891,7 +893,7 @@ class PumpSteerPanel extends HTMLElement {
     };
     const baseMsg = Object.hasOwn(reasons, a.heps_reason)
       ? reasons[a.heps_reason]
-      : (sv ? `HEPS-v4 reglerar mot målet (${price}).` : `HEPS-v4 is regulating towards target (${price}).`);
+      : (sv ? `HEPS reglerar mot måltemperaturen.` : `HEPS is regulating towards the temperature target.`);
     return `${baseMsg}${strengthInfo}`;
   }
 
@@ -1730,13 +1732,18 @@ class PumpSteerPanel extends HTMLElement {
     const extHealth = a.external_heat_sensor_health || {};
     const extRows = (cfg?.external_heat_sources || []).map((src) => {
       const ents = src.entities || [];
-      const primaryEid = ents[0]?.entity_id;
-      if (!primaryEid) return "";
-      const health = extHealth[src.id] || extHealth[`${src.id}:temp`];
-      const kindTxt = t.extHeatKinds?.[src.kind] || src.kind || "";
-      const healthTxt = health && health !== "ok" && t.extHealthLabels?.[health] ? ` · ${t.extHealthLabels[health]}` : "";
-      const roleCat = `${kindTxt}${ents.length > 1 ? ` · ${ents.map((e) => e.entity_id).join(", ")}` : ""}${healthTxt}`;
-      return sensor(primaryEid, roleCat, undefined, src.name);
+      const kind = t.extHeatKinds?.[src.kind] || src.kind || "";
+      return ents.map(({role, entity_id}) => {
+        const tempKey = `${src.id}:temp`;
+        const key = role === "temp_entity" && Object.hasOwn(extHealth, tempKey) ? tempKey : src.id;
+        const phase = t.sourcePhases[a.external_heat_source_activity?.[key]];
+        const basis = t.extBases[a.external_heat_source_basis?.[key]];
+        const duration = num(a.external_heat_source_duration_minutes?.[key]);
+        const typical = duration === null ? "" : `${t === TEXT.sv ? "Typisk varaktighet" : "Typical duration"} ${this._fmt(duration, 0)} min`;
+        const status = t.extHealthLabels[extHealth[key]];
+        const name = ents.length === 1 ? src.name : `${src.name} · ${stateOf(entity_id)?.attributes?.friendly_name || entity_id}`;
+        return sensor(entity_id, [kind, phase, basis, typical, status].filter(Boolean).join(" · "), undefined, name);
+      }).join("");
     }).join("");
     const body = (sources.length ? `<p class="small muted">${t.sourceIntro}</p>` + sources.join("") : `<p class="muted">${t.noSources}</p>`)
       + (indoors.length > 1 ? `<p class="small muted">${t.weightHelp}</p>` : "")
@@ -1765,13 +1772,13 @@ class PumpSteerPanel extends HTMLElement {
     const stageTxt = t.thermalStages?.[stageKey] || stageKey;
     const influencesTxt = [
       `${t.optThermal}: ${a.heps_thermal_active ? t.optActive : (couplingOn ? stageTxt : t.optPassive)}`,
-      `${t.optSolar}: ${solarOn ? t.optActive : t.optPassive}`,
-      `${t.optExtHeat}: ${extOn ? t.optActive : t.optPassive}`,
+      `${t.optSolar}: ${solarOn ? t.optEnabled : t.optPassive}`,
+      `${t.optExtHeat}: ${extOn ? t.optEnabled : t.optPassive}`,
     ].join(" · ");
     const couplingTxt = a.heps_thermal_active
       ? t.thermalCouplingActive
       : t.thermalCouplingPassive;
-    const extBasisKey = a.external_heat_profile_basis;
+    const extBasisKey = a.external_heat_source && a.external_heat_profile_basis;
     const extBasisTxt = extBasisKey ? (t.extBases?.[extBasisKey] || extBasisKey) : "";
     const extActiveTxt = a.external_heat_active || a.external_heat_afterheat
       ? this._stat(
@@ -1841,7 +1848,7 @@ class PumpSteerPanel extends HTMLElement {
     const weather = outlook && !["unavailable", "unknown"].includes(outlook.state)
       && [outlook.attributes?.night_min_temp, outlook.attributes?.day_max_temp].some((v) => num(v) !== null)
       ? `<div class="weather"><span class="section-icon">${this._icon("weather-night")}</span><span><strong>${t.outlook}</strong>
-      <small>${t.nightMin} ${this._temp(outlook.attributes?.night_min_temp)} · ${esc(t.outlookStates[outlook.state] || outlook.state)}</small></span></div>` : "";
+      <small>${num(outlook.attributes?.night_min_temp) !== null ? t.nightMin + " " + this._temp(outlook.attributes.night_min_temp) : (t === TEXT.sv ? "Dagsmaximum" : "Day high") + " " + this._temp(outlook.attributes.day_max_temp)} · ${esc(t.outlookStates[outlook.state] || outlook.state)}</small></span></div>` : "";
     const planTime = Date.parse(a.price_plan_computed_at);
     const planMeta = Number.isFinite(planTime)
       ? ` · ${t.planComputed} ${this._time(planTime)}${a.price_plan_cached ? ` (${t.planCachedTag})` : ""}`

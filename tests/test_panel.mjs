@@ -59,7 +59,7 @@ test("overview exposes the active target, current decision and native options wi
   p._view = "history";
   p._render();
   assert.deepEqual(requested.sort(), ["history/history_during_period", "recorder/statistics_during_period"]);
-  assert.match(p.shadowRoot.innerHTML, /Estimated savings \(beta\)/);
+  assert.match(p.shadowRoot.innerHTML, /Estimated savings/);
   p._view = "overview";
   p._hass.user.is_admin = false;
   states[ids.control].attributes = {mode: "normal", restored: true};
@@ -184,7 +184,7 @@ test("thermal confidence, adaptive memory, Base and fallback explanations reflec
   const a = {thermal_confidence_percent: 50, thermal_validated_sessions: 2,
     adaptive_learning: {recoveries: 3, pi_hours: 13, pi_change_c_per_hour: -0.2, recovery_shortfall_pct: 40}};
   const html = p._learning(a, {adaptive_enabled: true});
-  for (const text of ["13 PI hours", "3 completed recoveries", "Model confidence", "50 %", "-0.20 °C/h", "40 %"]) {
+  for (const text of ["13 PI hours", "3 completed recoveries", "Model quality score", "50 %", "-0.20 °C/h", "40 %"]) {
     assert.ok(html.includes(text), text);
   }
   assert.match(p._learning({}, {adaptive_enabled: true}), /Waiting for learning data/);
@@ -500,7 +500,11 @@ test("Base view stays free of HEPS noise while complementary heat sources render
       external_heat_gain_c: 2.1,
       external_heat_sensor_health: {src_1: "ok", src_2: "frozen"},
     };
+    a.external_heat_source_activity = {src_1:"afterheat", src_2:"unknown"};
+    a.external_heat_source_basis = {src_1:"learned", src_2:"heuristic_default"};
     const srcHtml = p._sources(a, cfg);
+    assert.ok(srcHtml.includes(lang === "sv" ? "Eftervärme" : "Residual heat"));
+    assert.ok(srcHtml.includes(lang === "sv" ? "Schablon" : "Heuristic"));
     assert.ok(srcHtml.includes(extHeading));
     assert.ok(srcHtml.includes("Köksspis"));
     assert.ok(srcHtml.includes(frozenTxt));
@@ -513,8 +517,8 @@ test("Base view stays free of HEPS noise while complementary heat sources render
 
 test("Panel separates cached plan timestamp, thermal stage, opt-in influences, and profile basis", () => {
   for (const [lang, cachedTxt, stageTxt, influenceTxt, basisTxt] of [
-    ["sv", "tidigare beräknad", "Inlärd modell (passiv, ej inkopplad)", "Aktiv påverkan", "Inlärd från rumsgivare"],
-    ["en", "cached", "Learned model (passive, not active)", "Active influence", "Learned from room sensor"],
+    ["sv", "tidigare beräknad", "Inlärd modell (passiv, ej inkopplad)", "Tillåten i planeringen", "Inlärd från rumsgivare"],
+    ["en", "cached", "Learned model (passive, not active)", "Enabled for planning", "Learned from room sensor"],
   ]) {
     const {p} = panel(lang);
     const attrs = {
@@ -526,6 +530,8 @@ test("Panel separates cached plan timestamp, thermal stage, opt-in influences, a
       heps_solar_planning_enabled: true,
       heps_external_heat_control_enabled: false,
       external_heat_profile_basis: "learned",
+      external_heat_source: "stove",
+      external_heat_afterheat: true,
       price_plan_computed_at: "2026-12-08T10:00:00Z",
       price_plan_cached: true,
       price_plan: [

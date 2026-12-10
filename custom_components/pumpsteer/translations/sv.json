@@ -28,28 +28,28 @@
         "title": "PumpSteers inställningar",
         "description": "Aktiv strategi: {strategy}. Kompletterande värmekällor: {sources_count}. Välj grundinställningar eller frivillig optimering.",
         "menu_options": {
-          "basic_settings": "Grundinställningar (Base)",
-          "advanced_optimization": "Avancerad optimering (HEPS & Thermal Intelligence)",
-          "external_heat_menu": "Kompletterande värmekällor (endast observation)"
+          "basic_settings": "Gemensamma grundinställningar",
+          "advanced_optimization": "Valfritt · Avancerad optimering",
+          "external_heat_menu": "Valfritt · Kompletterande värmekällor"
         }
       },
       "basic_settings": {
-        "title": "Grundinställningar",
+        "title": "Gemensamma grundinställningar",
         "description": "Öppna de avsnitt du vill ändra och spara alla ändringar tillsammans.",
         "sections": {
           "basic": {
             "name": "Grundinställningar",
             "data": {
               "indoor_temp_entity": "Innegivare 1",
-              "indoor_temp_name_1": "Visningsnamn för innegivare 1",
-              "indoor_temp_weight_1": "Vikt för innegivare 1",
+              "indoor_temp_name_1": "Valfritt · Visningsnamn för innegivare 1",
+              "indoor_temp_weight_1": "Valfritt · Vikt för innegivare 1",
               "real_outdoor_entity": "Utegivare",
-              "outdoor_temp_name_1": "Utegivarens visningsnamn",
+              "outdoor_temp_name_1": "Valfritt · Utegivarens visningsnamn",
               "electricity_price_entity": "Dagens elpris",
-              "price_tomorrow_entity": "Separat givare för morgondagens pris",
-              "weather_entity": "Väderprognos",
-              "ohmigo_entity": "Börvärde till Ohmigo",
-              "ohmigo_relay_entity": "Relä för Active/Bypass"
+              "price_tomorrow_entity": "Valfritt · Separat givare för morgondagens pris",
+              "weather_entity": "Valfritt · Väderprognos",
+              "ohmigo_entity": "Valfritt · Börvärde till Ohmigo",
+              "ohmigo_relay_entity": "Valfritt · Relä för Active/Bypass"
             },
             "data_description": {
               "indoor_temp_name_1": "Lämna tomt för att använda namnet från Home Assistant.",
@@ -61,7 +61,7 @@
             }
           },
           "additional_sources": {
-            "name": "Grundinställningar · fler givare och reservgivare",
+            "name": "Valfritt · fler givare och reservgivare",
             "data": {
               "indoor_temp_entity_2": "Innegivare 2",
               "indoor_temp_name_2": "Visningsnamn för innegivare 2",
@@ -79,11 +79,13 @@
               "indoor_temp_weight_2": "Tom vikt räknas som 1. En givare med vikt 2 påverkar medeltemperaturen dubbelt så mycket som en med vikt 1.",
               "indoor_temp_name_3": "Lämna tomt för att använda namnet från Home Assistant.",
               "indoor_temp_weight_3": "Tom vikt räknas som 1. En givare med vikt 2 påverkar medeltemperaturen dubbelt så mycket som en med vikt 1.",
-              "outdoor_temp_name_2": "Lämna tomt för att använda namnet från Home Assistant."
+              "outdoor_temp_name_2": "Lämna tomt för att använda namnet från Home Assistant.",
+              "temperature_report_max_age_minutes": "Räknas från senaste rapport till Home Assistant. Även oförändrad temperatur kan rapporteras. Anpassa till givarens normala rapportintervall.",
+              "outdoor_temperature_report_max_age_minutes": "Räknas från senaste rapport till Home Assistant. Även oförändrad temperatur kan rapporteras. Anpassa till givarens normala rapportintervall."
             }
           },
           "output_settings": {
-            "name": "Grundinställningar · avancerade styrutgångar",
+            "name": "Valfritt · avancerade styrutgångar",
             "data": {
               "ohmigo_interval_minutes": "Sändningsintervall",
               "modbus_service": "Åtgärd i Home Assistant",
@@ -95,10 +97,11 @@
               "modbus_service": "Exempelvis mqtt.publish eller modbus.write_register.",
               "modbus_payload_template": "Ange åtgärdens data i YAML. Variabeln fake_temp innehåller styrtemperaturen.",
               "modbus_interval_minutes": "Standard är 5 minuter."
-            }
+            },
+            "description": "Välj en extra utgång endast om installationen behöver den. Utgången skickar styrtemperaturen till mottagaren."
           },
           "observations": {
-            "name": "Tillval · värmepumpens signaler",
+            "name": "Valfritt · värmepumpens signaler",
             "data": {
               "supply": "Framledning",
               "calculated_supply": "Beräknad framledning",
@@ -114,22 +117,23 @@
               "space_heating": "Välj en signal som är aktiv enbart vid rumsvärme och utesluter varmvatten och avfrostning.",
               "compressor": "Välj kompressorns driftstatus eller dess frekvens eller belastning.",
               "valve_heat_state": "Ange det rapporterade tillstånd som betyder rumsvärme, exempelvis on eller off för en binär givare. Signalerna måste kunna skilja rumsvärme från varmvatten och avfrostning."
-            }
+            },
+            "description": "Välj de signaler som finns. Framledning och retur beskriver vattnets temperatur. Kompressor och växelventil kan tillsammans visa när huset värms."
           },
           "calibration": {
-            "name": "Tillval · kalibrera värmeunderskott",
+            "name": "Valfritt · kalibrera värmeunderskott",
             "data": {
               "deficit_start": "Börja mildra vid",
               "deficit_full": "Mildra maximalt vid"
             },
-            "description": "Senaste värde för den sparade givaren: {balance_reading}. Gränserna använder givarens enhet automatiskt.",
+            "description": "Senaste värde för den sparade givaren: {balance_reading}. Gränserna använder givarens enhet automatiskt. Kontrollera tecken, enhet och skala mot pumpens display innan du anger gränser.",
             "data_description": {
               "deficit_start": "Vid detta underskott börjar pumpens signal påverka rådet.",
               "deficit_full": "Ange ett större underskott med samma tecken för fullt genomslag. Lämna båda gränserna tomma för att avstå."
             }
           },
           "display": {
-            "name": "Tillval · visning",
+            "name": "Valfritt · visning",
             "data": {
               "show_panel": "Visa PumpSteer i sidomenyn",
               "savings_kwh_per_c_hour": "Uppskattade kWh per grad och timme",
@@ -140,7 +144,7 @@
             }
           },
           "notifications": {
-            "name": "Tillval · notifieringar",
+            "name": "Valfritt · notifieringar",
             "data": {
               "notify_service": "Mottagare",
               "notification_level": "Prisnotiser",
@@ -152,50 +156,55 @@
             "data_description": {
               "notify_service": "Välj en mottagare. Tomt ger en beständig notis i Home Assistant.",
               "zone_notify_service": "Gäller rum utan egen mottagare. Tomt visar rumslarm endast i PumpSteer."
-            }
+            },
+            "description": "Välj vilka händelser som ska meddelas och vem som ska få dem. Rumsvarningar kan ha egen mottagare."
           },
           "room_1": {
-            "name": "Tillval · Rum 1{room_1}",
+            "name": "Valfritt · Rum 1{room_1}",
             "data": {
               "zone_1_entity": "Rumsgivare",
               "zone_1_name": "Visningsnamn",
               "zone_1_minimum_temperature": "Larmgräns",
               "zone_1_enabled": "Aktivera rumslarm",
               "zone_1_alarm_delay_minutes": "Larmfördröjning"
-            }
+            },
+            "description": "Övervakar rummets egen minimitemperatur efter vald fördröjning. Givaren får ingen komfortvikt här."
           },
           "room_2": {
-            "name": "Tillval · Rum 2{room_2}",
+            "name": "Valfritt · Rum 2{room_2}",
             "data": {
               "zone_2_entity": "Rumsgivare",
               "zone_2_name": "Visningsnamn",
               "zone_2_minimum_temperature": "Larmgräns",
               "zone_2_enabled": "Aktivera rumslarm",
               "zone_2_alarm_delay_minutes": "Larmfördröjning"
-            }
+            },
+            "description": "Övervakar rummets egen minimitemperatur efter vald fördröjning. Givaren får ingen komfortvikt här."
           },
           "room_3": {
-            "name": "Tillval · Rum 3{room_3}",
+            "name": "Valfritt · Rum 3{room_3}",
             "data": {
               "zone_3_entity": "Rumsgivare",
               "zone_3_name": "Visningsnamn",
               "zone_3_minimum_temperature": "Larmgräns",
               "zone_3_enabled": "Aktivera rumslarm",
               "zone_3_alarm_delay_minutes": "Larmfördröjning"
-            }
+            },
+            "description": "Övervakar rummets egen minimitemperatur efter vald fördröjning. Givaren får ingen komfortvikt här."
           },
           "room_4": {
-            "name": "Tillval · Rum 4{room_4}",
+            "name": "Valfritt · Rum 4{room_4}",
             "data": {
               "zone_4_entity": "Rumsgivare",
               "zone_4_name": "Visningsnamn",
               "zone_4_minimum_temperature": "Larmgräns",
               "zone_4_enabled": "Aktivera rumslarm",
               "zone_4_alarm_delay_minutes": "Larmfördröjning"
-            }
+            },
+            "description": "Övervakar rummets egen minimitemperatur efter vald fördröjning. Givaren får ingen komfortvikt här."
           },
           "room_advanced": {
-            "name": "Tillval · avancerade rumsinställningar",
+            "name": "Valfritt · avancerade rumsinställningar",
             "data": {
               "zone_1_climate": "Rum 1 · Rumstermostat",
               "zone_1_notify_service": "Rum 1 · Mottagare",
@@ -210,29 +219,29 @@
         }
       },
       "advanced_optimization": {
-        "title": "Avancerad optimering (HEPS & Thermal Intelligence)",
+        "title": "Valfritt · Avancerad optimering",
         "description": "Grundstyrning (Base) är standard. Du kan alltid återgå till Base utan att förlora inställningar, värmekällor eller inlärda data.",
         "data": {
           "control_strategy": "Styrstrategi",
-          "heps_thermal_coupling_enabled": "Tillval: Använd inlärd värmetröghet i HEPS-styrning",
-          "heps_solar_planning_enabled": "Tillval: Använd solprognos och solvärme i HEPS-planering",
-          "heps_external_heat_control_enabled": "Tillval: Låt kompletterande värme pausa förvärmning & anpassa PI",
+          "heps_thermal_coupling_enabled": "Valfritt · Använd inlärd värmetröghet i HEPS-styrning",
+          "heps_solar_planning_enabled": "Valfritt · Använd solprognos och solvärme i HEPS-planering",
+          "heps_external_heat_control_enabled": "Valfritt · Låt kompletterande värme pausa förvärmning & anpassa PI",
           "solar_radiation_entity": "Solinstrålningsgivare (valfri)",
           "heatpump_power_entity": "Huvudvärmepumpens el-effekt (valfri)",
           "adaptive_control_enabled": "Adaptiv prisstyrning (endast Base)"
         },
         "data_description": {
-          "control_strategy": "Base använder beprövade percentiltrösklar. HEPS optimerar horisontkostnad; med tillvalen av bevaras HEPS 3.1.0-beta.2.",
+          "control_strategy": "Base bromsar när priset är högt i förhållande till övriga priser. HEPS väger även in priset när värmen behöver tas igen. Båda använder samma komfortmål.",
           "heps_thermal_coupling_enabled": "När detta är av observerar Thermal Intelligence passivt medan HEPS använder inställd tröghet.",
-          "heps_solar_planning_enabled": "När detta är av observeras solinstrålning bara för störningsavvisning utan att ändra HEPS-planeringen.",
+          "heps_solar_planning_enabled": "Aktivera för att väga in väntad solvärme vid planering. Annars används solinformationen endast vid bedömning av avsvalningen.",
           "heps_external_heat_control_enabled": "När detta är av observeras kompletterande värmekällor passivt utan att pausa förvärmning eller ändra PI.",
-          "solar_radiation_entity": "Valfri givare för global solinstrålning (W/m²) som förfinar solspärr och solplanering.",
+          "solar_radiation_entity": "Utan givare uppskattas solinstrålningen från plats, tid och prognostiserad molnighet. En snötäckt givare kan visa för lite. Vid inlärning används även prognosen för att upptäcka solvärme.",
           "heatpump_power_entity": "Valfri effektgivare för huvudvärmepumpen för att sortera bort aktiva värmepumpspass.",
           "adaptive_control_enabled": "Gäller endast när styrstrategin Base används."
         }
       },
       "external_heat_menu": {
-        "title": "Kompletterande värmekällor",
+        "title": "Valfritt · Kompletterande värmekällor",
         "description": "Konfigurerade källor ({sources_count}):\n{configured_sources}\n\nKompletterande källor observeras enbart – PumpSteer styr dem aldrig.",
         "menu_options": {
           "add_external_heat": "Lägg till värmekälla",
@@ -243,7 +252,7 @@
       },
       "add_external_heat": {
         "title": "Lägg till kompletterande värmekälla",
-        "description": "Välj minst en givare för att observera eldstad, kamin, luft-luftvärmepump eller uppvärmt rum. Detektionsgivare ingår inte i viktad inomhustemperatur om du inte också väljer dem som innegivare.",
+        "description": "Samla givare för samma värmekälla här. En rumsgivare nära eldstaden eller en effekt- eller driftsignal för värmepumpen räcker. Källan observeras och får inga styrkommandon. Komfortvikt väljs separat.",
         "data": {
           "name": "Namn på källa",
           "kind": "Typ av källa",
@@ -268,7 +277,7 @@
       },
       "edit_external_heat_details": {
         "title": "Ändra kompletterande värmekälla",
-        "description": "Uppdatera givare eller visningsnamn. Källans inlärda termiska profil bevaras.",
+        "description": "Samla givare för samma värmekälla här. En rumsgivare nära eldstaden eller en effekt- eller driftsignal för värmepumpen räcker. Källan observeras och får inga styrkommandon. Komfortvikt väljs separat.",
         "data": {
           "name": "Namn på källa",
           "kind": "Typ av källa",

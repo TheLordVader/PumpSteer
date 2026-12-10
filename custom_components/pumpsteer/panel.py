@@ -21,6 +21,7 @@ from .const import (
     CONTROL_STRATEGY_OPTION,
     DEFAULT_CONTROL_STRATEGY,
     DOMAIN,
+    HEATPUMP_POWER_ENTITY,
     HEPS_EXTERNAL_HEAT_CONTROL_OPTION,
     HEPS_SOLAR_PLANNING_OPTION,
     HEPS_THERMAL_COUPLING_OPTION,
@@ -127,6 +128,8 @@ def _panel_sources(hass, entry, can_read):
         "adaptive_enabled": cfg.get("adaptive_control_enabled") is True,
         "control_strategy": control_strategy,
     }
+    if power_entity := visible(cfg.get(HEATPUMP_POWER_ENTITY)):
+        result["telemetry"]["power"] = power_entity
     if ext_sources:
         result["external_heat_sources"] = ext_sources
     if solar_entity:

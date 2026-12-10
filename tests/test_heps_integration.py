@@ -433,7 +433,9 @@ def test_heps_savings_counterfactual_integration(request, monkeypatch):
     assert abs(sensor2._heps_savings_reference_price - 4.0) < 0.05
 
 
-def test_base_default_and_zero_loss_roundtrip_across_strategy_switch(request, monkeypatch):
+def test_base_default_and_zero_loss_roundtrip_across_strategy_switch(
+    request, monkeypatch
+):
     # New entries without explicit control_strategy default safely to Base
     base, states, clock = request.getfixturevalue("setup_sensor")
     clock[0] = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
@@ -446,12 +448,19 @@ def test_base_default_and_zero_loss_roundtrip_across_strategy_switch(request, mo
             "aggressiveness": 3,
             "target_temperature": 21.0,
             "external_heat_sources": [
-                {"id": "src_1", "name": "Braskamin", "kind": "fireplace", "temp_entity": "sensor.indoor"}
+                {
+                    "id": "src_1",
+                    "name": "Braskamin",
+                    "kind": "fireplace",
+                    "temp_entity": "sensor.indoor",
+                }
             ],
         }
     )
     s_default = PumpSteerSensor(base.hass, base._config_entry)
-    monkeypatch.setattr(s_default, "_forecast_temps", AsyncMock(return_value=[2.0] * 24))
+    monkeypatch.setattr(
+        s_default, "_forecast_temps", AsyncMock(return_value=[2.0] * 24)
+    )
     _set_intervals(s_default, [1.0] * 24, clock[0])
     assert s_default._control_strategy == "base"
     asyncio.run(s_default.async_update())
@@ -479,7 +488,12 @@ def test_base_default_and_zero_loss_roundtrip_across_strategy_switch(request, mo
         s_default._thermal_model.update_validation_session(
             t_s + timedelta(minutes=m), 20.0 - 0.5 * (m / 50.0), 0.0
         )
-    assert s_default._thermal_model.end_validation_session(t_s + timedelta(minutes=50), 19.5) is True
+    assert (
+        s_default._thermal_model.end_validation_session(
+            t_s + timedelta(minutes=50), 19.5
+        )
+        is True
+    )
 
     from homeassistant.helpers import restore_state
 
@@ -499,7 +513,7 @@ def test_base_default_and_zero_loss_roundtrip_across_strategy_switch(request, mo
     reloaded.async_get_last_state = _no_state
     reloaded.async_get_last_extra_data = _extra
     reloaded.hass.is_running = False
-    reloaded.hass.bus = SimpleNamespace(async_listen_once=lambda ev, cb: (lambda: None))
+    reloaded.hass.bus = SimpleNamespace(async_listen_once=lambda ev, cb: lambda: None)
     asyncio.run(reloaded.async_added_to_hass())
     reloaded.hass.is_running = True
     assert reloaded._thermal_model.clean_session_count == 1
@@ -544,7 +558,10 @@ def test_restore_hygiene_keeps_profiles_and_sessions_out_of_attributes(request):
         sensor._thermal_model.update_validation_session(
             t_s + timedelta(minutes=m), 20.0 - 0.6 * (m / 50.0), 0.0
         )
-    assert sensor._thermal_model.end_validation_session(t_s + timedelta(minutes=50), 19.4) is True
+    assert (
+        sensor._thermal_model.end_validation_session(t_s + timedelta(minutes=50), 19.4)
+        is True
+    )
 
     dumped = sensor.extra_restore_state_data.as_dict()
     thermal_dump = dumped["thermal_model"]
@@ -558,8 +575,12 @@ def test_restore_hygiene_keeps_profiles_and_sessions_out_of_attributes(request):
         return SimpleNamespace(
             state="20.1",
             attributes={
-                "external_heat_profiles_json": thermal_dump["external_heat_profiles_json"],
-                "thermal_clean_sessions_json": thermal_dump["thermal_clean_sessions_json"],
+                "external_heat_profiles_json": thermal_dump[
+                    "external_heat_profiles_json"
+                ],
+                "thermal_clean_sessions_json": thermal_dump[
+                    "thermal_clean_sessions_json"
+                ],
                 "thermal_k_valid": True,
             },
         )
@@ -570,7 +591,7 @@ def test_restore_hygiene_keeps_profiles_and_sessions_out_of_attributes(request):
     reloaded.async_get_last_state = _last_state
     reloaded.async_get_last_extra_data = _extra
     reloaded.hass.is_running = False
-    reloaded.hass.bus = SimpleNamespace(async_listen_once=lambda ev, cb: (lambda: None))
+    reloaded.hass.bus = SimpleNamespace(async_listen_once=lambda ev, cb: lambda: None)
     asyncio.run(reloaded.async_added_to_hass())
 
     assert "stove_a" in reloaded._external_heat.profiles
@@ -585,11 +606,7 @@ def test_heps_ramp_out_tail_does_not_hijack_subsequent_short_spike(
     request, monkeypatch
 ):
     sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
-    prices = (
-        [0.85, 0.85, 0.45, 0.68, 0.45, 0.45]
-        + [0.45] * 8
-        + [1.20] * 18
-    )
+    prices = [0.85, 0.85, 0.45, 0.68, 0.45, 0.45] + [0.45] * 8 + [1.20] * 18
     step = timedelta(minutes=15)
     t_start = clock[0]
     ivs = [
@@ -647,7 +664,12 @@ def test_upgrade_parity_default_optins_preserve_beta2_behavior(request, monkeypa
         {
             "house_inertia": 2.0,
             "external_heat_sources": [
-                {"id": "kamin", "name": "Kamin", "kind": "fireplace", "temp_entity": "sensor.kok"}
+                {
+                    "id": "kamin",
+                    "name": "Kamin",
+                    "kind": "fireplace",
+                    "temp_entity": "sensor.kok",
+                }
             ],
         }
     )
@@ -668,8 +690,15 @@ def test_upgrade_parity_default_optins_preserve_beta2_behavior(request, monkeypa
         upg._thermal_model.start_validation_session(ts, 20.0, 0.0, solar_wm2=0.0)
         for m in range(1, 91):
             val = 20.0 - (20.0 / 70.0) * (m / 60.0)
-            upg._thermal_model.update_validation_session(ts + timedelta(minutes=m), val, 0.0, solar_wm2=0.0)
-        assert upg._thermal_model.end_validation_session(ts + timedelta(minutes=90), 20.0 - 1.5 * (20.0 / 70.0)) is True
+            upg._thermal_model.update_validation_session(
+                ts + timedelta(minutes=m), val, 0.0, solar_wm2=0.0
+            )
+        assert (
+            upg._thermal_model.end_validation_session(
+                ts + timedelta(minutes=90), 20.0 - 1.5 * (20.0 / 70.0)
+            )
+            is True
+        )
     assert upg._thermal_model.tau_valid is True
 
     # Run identical overheating / preheat scenario on both
@@ -695,3 +724,47 @@ def test_upgrade_parity_default_optins_preserve_beta2_behavior(request, monkeypa
     assert au["heps_external_heat_control_enabled"] is False
     # Observation/learning stage stays visible without influencing control
     assert au["heps_thermal_stage"] == "learning"
+
+
+def test_implicit_heps_is_restored_before_first_control_cycle(request):
+    base, _, _ = request.getfixturevalue("setup_sensor")
+    entry = base._config_entry
+    entry.options.pop("control_strategy", None)
+    entry.add_update_listener = lambda callback: lambda: None
+
+    def update_entry(target, *, options):
+        target.options = options
+
+    base.hass.config_entries = SimpleNamespace(async_update_entry=update_entry)
+    base.hass.is_running = False
+    base.hass.bus = SimpleNamespace(async_listen_once=lambda *args: lambda: None)
+    for explicit, expected in ((None, "heps"), ("base", "base")):
+        if explicit:
+            entry.options["control_strategy"] = explicit
+        sensor = PumpSteerSensor(base.hass, entry)
+        sensor.async_get_last_state = AsyncMock(
+            return_value=SimpleNamespace(
+                state="0", attributes={"control_strategy": "heps"}
+            )
+        )
+        asyncio.run(sensor.async_added_to_hass())
+        assert entry.options["control_strategy"] == sensor._control_strategy == expected
+
+
+def test_snow_covered_solar_sensor_cannot_hide_forecast_sun(request):
+    sensor, states, _ = request.getfixturevalue("setup_sensor")
+    now = datetime(2026, 3, 21, 11, tzinfo=timezone.utc)
+    sensor.hass.config = SimpleNamespace(latitude=59, longitude=18)
+    sensor._last_forecast_points = [SimpleNamespace(timestamp=now, cloud_coverage=0)]
+    states["sensor.sun"] = SimpleNamespace(
+        state="0", attributes={"unit_of_measurement": "W/m²"}, last_reported=now
+    )
+    expected, guard = sensor._current_solar_wm2({}, now)
+    assert guard == expected and guard > 150
+    cfg = {"solar_radiation_entity": "sensor.sun"}
+    assert sensor._current_solar_wm2(cfg, now) == (0, guard)
+    states["sensor.sun"].last_reported -= timedelta(hours=2)
+    assert sensor._current_solar_wm2(cfg, now) == (expected, guard)
+    states["sensor.sun"].last_reported = now
+    sensor._last_forecast_points = []
+    assert sensor._current_solar_wm2(cfg, now) == (0, None)

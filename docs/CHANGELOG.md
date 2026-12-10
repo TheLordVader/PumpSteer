@@ -15,6 +15,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.2.0-beta.3] — Stabilization
+
+- Recover an implicit HEPS choice from the controller’s restored strategy. Explicit settings take precedence. When neither exists, check the previous installation before upgrading; an entry alone cannot distinguish the former HEPS and Base defaults.
+- Count a multi-sensor heat source once. Show signal activity and profile basis separately. New sources cannot accidentally inherit the identity of a deleted source.
+- Cross-check measured sunlight against available hourly forecast sunlight when screening cooling sessions. A low meter reading alone cannot rule out solar heat. Unknown power units are ignored.
+- Clarify shared settings, optional observations, comfort weights, weather advice, thermal inertia and estimated savings in Swedish and English.
+
 ## [3.2.0-beta.2] — Freshness of complementary heat signals
 
 - Expired climate status no longer overrides fresh power or changes the threshold used to detect heating. Fresh idle and off status retain precedence.

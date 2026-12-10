@@ -131,7 +131,12 @@ def test_sections_and_all_translations(flow):
     }
 
     flow.entry.options["external_heat_sources"] = [
-        {"id": "src_1", "name": "Kamin", "kind": "fireplace", "temp_entity": "sensor.room"}
+        {
+            "id": "src_1",
+            "name": "Kamin",
+            "kind": "fireplace",
+            "temp_entity": "sensor.room",
+        }
     ]
     ext_menu_pop = step(flow, "external_heat_menu")
     assert set(ext_menu_pop["menu_options"]) == {
@@ -190,7 +195,10 @@ def test_sections_and_all_translations(flow):
         assert set(steps["edit_external_heat_details"]["data"]) == edit_details_fields
         assert set(steps["remove_external_heat"]["data"]) == remove_fields
         assert "at_least_one_entity" in catalog["options"]["error"]
-        assert set(catalog["selector"]["control_strategy"]["options"]) == {"base", "heps"}
+        assert set(catalog["selector"]["control_strategy"]["options"]) == {
+            "base",
+            "heps",
+        }
         assert set(catalog["selector"]["external_heat_kind"]["options"]) == {
             "fireplace",
             "aux_heatpump",
@@ -334,9 +342,9 @@ def test_calibration_uses_current_unit_and_preserves_unrelated_roles(flow):
     flow.entry.options.update(saved["data"])
     step(flow, "basic_settings")
     assert (
-        step(flow, "basic_settings", {"observations": {"balance": "sensor.replacement"}})[
-            "errors"
-        ]["base"]
+        step(
+            flow, "basic_settings", {"observations": {"balance": "sensor.replacement"}}
+        )["errors"]["base"]
         == "clear_calibration"
     )
 
@@ -390,7 +398,11 @@ def test_unlimited_external_heat_sources_crud_shared_sensor_and_strategy_switch(
     # Add 4 sources, explicitly reusing sensor.room (same physical sensor as indoor_temp_entity)
     entries = [
         {"name": "Köksspis", "kind": "fireplace", "temp_entity": "sensor.kok"},
-        {"name": "Salong kakelugn", "kind": "fireplace", "temp_entity": "sensor.kakelugn"},
+        {
+            "name": "Salong kakelugn",
+            "kind": "fireplace",
+            "temp_entity": "sensor.kakelugn",
+        },
         {
             "name": "Hall LLVP",
             "kind": "aux_heatpump",
@@ -398,7 +410,11 @@ def test_unlimited_external_heat_sources_crud_shared_sensor_and_strategy_switch(
             "climate_entity": "climate.llvp_1",
         },
         {"name": "Vardagsrum kamin", "kind": "fireplace", "temp_entity": "sensor.room"},
-        {"name": "Källare LLVP", "kind": "aux_heatpump", "power_entity": "sensor.llvp_2"},
+        {
+            "name": "Källare LLVP",
+            "kind": "aux_heatpump",
+            "power_entity": "sensor.llvp_2",
+        },
     ]
     for item in entries:
         res = step(flow, "add_external_heat", item)
