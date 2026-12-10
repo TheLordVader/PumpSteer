@@ -336,6 +336,7 @@ class _RoomEpisode:
     peak_indoor: float
     firing: bool = True
     half_decayed_min: Optional[float] = None
+    replacement_start_indoor: Optional[float] = None
 
 
 @dataclass
@@ -436,6 +437,9 @@ class ExternalHeatTracker:
 
     def interrupt_replacement(self):
         self._replacement_recovery = None
+        for room in self._rooms.values():
+            if room.episode is not None:
+                room.episode.replacement_start_indoor = None
 
     def replacement_offset(
         self, state, now, indoor, target, kp, pi_demand, room_margin, limit
@@ -446,6 +450,9 @@ class ExternalHeatTracker:
         physical = self._physical_ids.get(sid, physical)
         tracker = self._rooms.get(sid)
         episode = tracker.episode if tracker else None
+        if episode is not None and episode.replacement_start_indoor is None:
+            # Credit only spread observed since influence was enabled in this episode.
+            episode.replacement_start_indoor = max(indoor, episode.start_indoor)
         recovery = self._replacement_recovery
         if recovery is not None:
             source, end, old_target, shortfall = recovery
@@ -488,7 +495,7 @@ class ExternalHeatTracker:
         profile = self._profiles[sid]
         headroom = min(
             indoor - target - profile.recovery_shortfall_c,
-            indoor - episode.start_indoor,
+            indoor - episode.replacement_start_indoor,
             room_margin,
         )
         remaining = kp * state.estimated_gain_c + min(0.0, pi_demand)

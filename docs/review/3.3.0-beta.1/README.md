@@ -22,3 +22,9 @@ Estimate net benefit only against a credible baseline with comparable initial co
 Continuous detector-to-HEPS tests exercise a fireplace with temperature alone and with temperature plus power. Both cases cover ignition, heat reaching the comfort sensors, a 0.2 °C shortfall during residual heat, sensor loss and return, changed weights and a changed set of inputs inside a composite sensor. The panel reports the fireplace contribution to the control signal before receiver rounding, in Swedish and English.
 
 The corrected candidate passed 1,123 Python tests and 20 panel tests. With influence disabled, the 398-cycle replay matched the original candidate, including all 38 simulated commands. Enabling influence changed 11 of those commands on the same recorded inputs. The recording ends during firing, so it cannot establish the cost or comfort outcome through recovery.
+
+## Switching influence during an episode
+
+Two controller tests change the existing option through the options listener during firing and during residual heat. On activation the current comfort temperature becomes the earliest reference for substitution. A later rise on comparable inputs permits an adjustment. Disabling influence removes the adjustment while observation continues. The tests also change and restore contributors of a composite comfort sensor while influence is off, then re-enable influence. The earlier episode cannot supply evidence of heat spread across that change.
+
+The two tests reproduce premature substitution on `22a2351`. The corrected candidate passes all 1,125 Python tests and 20 panel tests. The disabled replay matches all 398 cycles and 38 simulated commands of the preceding candidate.

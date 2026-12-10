@@ -57,6 +57,7 @@ class TemperatureInputs:
     indoor_report_time: float | None = None
     indoor_configured_weights: tuple[tuple[str, float], ...] = ()
     indoor_latest_report_time: float | None = None
+    indoor_composition: tuple = ()
 
     @property
     def sources(self):
@@ -195,12 +196,11 @@ def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
     indoor_contributors = []
     evidence = []
     adaptive = cfg.get("adaptive_control_enabled") is True
-    rooms_to_check = (
-        rows
-        if adaptive or not multiple or cfg.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION)
-        else ()
+    control_tracks_composition = (
+        adaptive or not multiple or cfg.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION)
     )
-    for entity, _, _ in rooms_to_check:
+    indoor_composition = components
+    for entity, _, _ in rows:
         attrs = hass.states.get(entity).attributes
         weights = attrs.get("source_weights")
         sources = weights or attrs.get("source_temperatures_used") or {}
@@ -210,14 +210,16 @@ def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
             sources = {}
         if sources:
             composition = tuple(sorted(sources.items() if weights else sources))
-            components = (
-                components,
+            indoor_composition = (
+                indoor_composition,
                 (entity, composition) if multiple else composition,
             )
-            if weights or adaptive:
+            if control_tracks_composition and (weights or adaptive):
                 indoor_contributors.extend(sources)
         if adaptive:
             evidence.append(_indoor_report_time(hass, entity, sources, indoor_cutoff))
+    if control_tracks_composition:
+        components = indoor_composition
     identity = (components, selected, outdoor_attrs.get("selected_source"))
     indoor_report_time = min(evidence) if evidence and None not in evidence else None
     indoor_latest_report_time = (
@@ -236,4 +238,5 @@ def read_inputs(hass, cfg, indoor_cutoff, outdoor_cutoff, prefer_backup=False):
         indoor_report_time,
         tuple(configured_weights),
         indoor_latest_report_time,
+        indoor_composition,
     )

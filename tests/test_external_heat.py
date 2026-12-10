@@ -1045,3 +1045,67 @@ def test_fireplace_replacement_through_detector_and_pi(
     assert cycle(21.4, 20.8, 25, 900) == 0
     assert cycle(21.8, 20.8, 26, 900, {"sensor.a": 1, "sensor.b": 1}) == 0
     assert cycle(22.0, 20.8, 27, 900, {"sensor.b": 1}) == 0
+
+
+@pytest.mark.parametrize("afterheat", [False, True])
+def test_switch_replacement_during_fire(request, monkeypatch, afterheat):
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+    entry = sensor._config_entry
+    entry.options.update(
+        {
+            "external_heat_sources": [
+                {"id": "stove", "kind": "fireplace", "temp_entity": "sensor.stove"}
+            ],
+            "indoor_temp_entity_2": "sensor.second",
+        }
+    )
+    _set_intervals(sensor, [1.5] * 40, clock[0])
+
+    def cycle(indoor, stove, *, enabled=None, sources=("a", "b")):
+        clock[0] += timedelta(minutes=10)
+        for key, value in (
+            ("indoor", indoor),
+            ("second", indoor),
+            ("stove", stove),
+            ("outdoor", 2),
+        ):
+            states["sensor." + key] = SimpleNamespace(
+                state=str(value),
+                attributes={"source_weights": dict.fromkeys(sources, 1)}
+                if key == "indoor"
+                else {},
+                last_reported=clock[0],
+                last_updated=clock[0],
+                last_changed=clock[0],
+            )
+        if enabled is None:
+            asyncio.run(sensor.async_update())
+        else:
+            entry.options["heps_external_heat_control_enabled"] = enabled
+            asyncio.run(sensor.async_options_update_listener(sensor.hass, entry))
+        return sensor.extra_state_attributes["heps_replacement_offset_c"]
+
+    cycle(21, 21)
+    for _ in range(7):
+        assert cycle(21, 25) == 0
+    stove = 24 if afterheat else 25
+    assert cycle(21.3, stove) == 0
+    phase = "external_heat_afterheat" if afterheat else "external_heat_active"
+    assert sensor.extra_state_attributes[phase]
+    assert cycle(21.3, stove, enabled=True) == 0
+    assert sensor.extra_state_attributes[phase]
+    if not afterheat:
+        stove += 1
+    assert cycle(21.5, stove) > 0
+    assert cycle(21.5, stove, enabled=False) == 0
+    assert sensor.extra_state_attributes[phase]
+    observed_episode = sensor._external_heat._rooms["stove"].episode
+    assert observed_episode is not None
+    assert cycle(21.65, stove, sources=("b",)) == 0
+    assert sensor._external_heat._rooms["stove"].episode is not observed_episode
+    assert cycle(21.55, stove) == 0
+    assert cycle(21.55, stove, enabled=True) == 0
+    assert cycle(21.55, stove) == 0
+    # Further warming on the same inputs can justify replacement again.
+    cycle(21.55, stove + 2)
+    assert cycle(21.75, stove + 2.5) > 0
