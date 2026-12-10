@@ -1,0 +1,18 @@
+# Fireplace heat substitution verification
+
+Implementation: `5180e8e5821a8fe8b5cd3e3db68a37500542f8f1`. Baseline: `d0b8a20330f6132d1ce6c0ca996459ed83c2c6e5`.
+
+## Offline results
+
+- The paired replay used the same recorded inputs for both versions. With complementary heat influence disabled, all 398 replayed cycles agreed on control output, operating mode and receiver commands.
+- With influence enabled, 10 of 38 simulated receiver commands changed after rounding, all towards lower primary heating demand. This establishes that the adjustment can reach the receiver interface. The replay holds measured temperatures fixed and cannot establish the energy, comfort or cost outcome of those alternative commands.
+- A synthetic test exercised residual heat, withdrawal of the adjustment when PI already covered the contribution, and a smaller subsequent adjustment after a comfort shortfall. The learned shortfall survived profile export and restore.
+- 1,121 Python tests and 19 panel tests passed. Ruff and the repository version check passed. The Base replay against official v2.3.0 retained the previously documented differences in startup grace, fallback, combined temperature inputs and the daylight-saving transition.
+
+The synthetic regression can be run with `python -m pytest tests/test_external_heat.py -k replacement_budget_and_observed_recovery`. Installation traces and operating data are excluded from this public evidence.
+
+## Economic evaluation
+
+Evaluate a complete episode from before firing through active heat, residual heat and recovery, until comfort and heating demand have returned to comparable conditions. Mark unfinished or interrupted episodes separately. Sum purchased energy multiplied by its applicable price in each interval, including rebound heating and any metered change in other paid heat sources. Record comfort shortfall alongside cost. Account for incremental fuel cost if the comparison involves a different amount of fuel.
+
+Estimate net benefit only against a credible baseline with comparable initial comfort, weather, prices and source use. The reported replay ended during firing. Recovery cost and realized net savings remain unmeasured.
