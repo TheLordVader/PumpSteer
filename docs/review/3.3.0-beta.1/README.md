@@ -36,3 +36,11 @@ The existing Home Assistant extra restore data now carries a small per-room obse
 Resuming fireplace observation requires matching source, kind and comfort inputs, with new source and comfort reports after restart. The detector reuses its 65-minute comparison horizon. A fresh comparison establishes the starting temperature for replacement. No previous command is applied. A pending comfort watch can resume within its original window, including after the fire ends. A missed change of target, uncertain source or comfort deficit already incurred during the gap cannot be attributed to an intervention. An interrupted burn cannot teach a full duration or spread. Thermal validation starts a new measured segment after restart.
 
 Offline tests cover firing, residual heat, post-fire recovery, changed inputs, stale or corrupt checkpoints, clock rollback and disabled adaptation. All 1,137 Python tests and 20 panel tests passed. The disabled Recorder replay matched all 398 cycles and 38 simulated commands of the preceding candidate. With 240 synthetic qualified samples, the compact JSON sample payload was approximately 5 KB. The implementation uses the existing HA restore mechanism without a new service, timer or database query.
+
+### Cold start with staggered sensors
+
+The isolated Core 2026.11.2 probe loads a synthetic post-fire comfort watch from HA restore storage and runs the normal Core start event. On `ed8ebfb`, the pre-start safe-mode poll erased the recovery record. The correction keeps the saved watch pending while required temperature reports arrive. Live replacement and active monitoring still stop in safe mode.
+
+With only the outdoor report, PumpSteer selected the outdoor fallback. With one of two comfort sensors it resumed ordinary regulation and kept the watch pending. After both comfort sensors and the stove reported on the original basis, the watch resumed with zero replacement offset and recorded a subsequent 0.2 °C shortfall. A later loss of both comfort sensors stopped live monitoring. The probe uses synthetic prices and readings and has no physical output destination.
+
+Run `python tests/probes/fireplace_restart_core.py` in an isolated Home Assistant Core environment. All 1,137 Python tests and 20 panel tests passed; the 398-cycle replay with influence disabled matched the preceding candidate.

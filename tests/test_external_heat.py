@@ -4,7 +4,7 @@ import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import voluptuous as vol
@@ -1155,7 +1155,32 @@ def test_fire_restart_requalifies_live_heat_and_rebases_pi(request, monkeypatch,
     sensor = PumpSteerSensor(sensor.hass, entry)
     _set_intervals(sensor, [1.5] * 40, clock[0])
     clock[0] += timedelta(minutes=1)
-    boot(sensor, monkeypatch, data)
+    if tail:
+        callbacks = {}
+
+        def listen(event, callback):
+            callbacks[event] = callback
+            return lambda: callbacks.pop(event)
+
+        sensor.hass.is_running = False
+        sensor.hass.bus = SimpleNamespace(async_listen_once=listen)
+        entry.add_update_listener = lambda callback: lambda: None
+        sensor.async_get_last_extra_data = AsyncMock(
+            return_value=SimpleNamespace(as_dict=lambda: data)
+        )
+        sensor.async_get_last_state = AsyncMock(return_value=None)
+        sensor.async_write_ha_state = lambda: None
+        asyncio.run(sensor.async_added_to_hass())
+        sensor.hass.is_running = True
+        asyncio.run(
+            callbacks["homeassistant_started"](SimpleNamespace(time_fired=clock[0]))
+        )
+        assert (
+            sensor.extra_state_attributes["safe_mode_reason"] == "missing_temperatures"
+        )
+        assert sensor._external_heat._replacement_recovery is None
+    else:
+        boot(sensor, monkeypatch, data)
     waiting = cycle(21.4, stove, report=False)
     assert (
         not waiting["external_heat_active"] and not waiting["external_heat_afterheat"]

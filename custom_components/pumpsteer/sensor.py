@@ -1484,7 +1484,10 @@ class PumpSteerSensor(RestoreEntity):
     ) -> None:
         self._thermal_model.cancel_validation_session()
         self._thermal_learning_active = False
-        self._external_heat.interrupt_replacement()
+        self._external_heat.interrupt_replacement(
+            keep_pending=reason_code
+            in ("starting", "missing_temperatures", "temperatures_changed")
+        )
         self._external_heat.observe_composition(None)
         self._thermal_learning_reason = "safe_mode"
         self._clear_heps_state()
@@ -3349,11 +3352,7 @@ class PumpSteerSensor(RestoreEntity):
                 and not decision.desired_strength
                 and self._current_price is not None
                 and self._current_price > 0
-                and rooms
-                and len(rooms)
-                == sum(
-                    w > 0 for _, w in self._temperature_cycle.indoor_configured_weights
-                )
+                and self._temperature_cycle.complete_indoor
             )
             if holiday or not rooms:
                 self._external_heat.interrupt_replacement()
@@ -3866,7 +3865,7 @@ class PumpSteerSensor(RestoreEntity):
             now,
             indoor,
             indoor_report=self._temperature_cycle.indoor_report_time
-            if self._temperature_cycle
+            if self._temperature_cycle and self._temperature_cycle.complete_indoor
             else None,
             room_sources=room_readings,
             aux_sources=aux_readings,

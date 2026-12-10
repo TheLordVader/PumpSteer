@@ -449,13 +449,14 @@ class ExternalHeatTracker:
             # Differences, slopes and episode peaks require the same indoor basis.
             if self._indoor_identity is not None:
                 self._rooms.clear()
-                self.interrupt_replacement()
+                self.interrupt_replacement(keep_pending=True)
             self._indoor_identity = identity
 
-    def interrupt_replacement(self):
+    def interrupt_replacement(self, *, keep_pending=False):
         self._replacement_recovery = None
-        for row in self._pending_rooms.values():
-            row.pop("recovery", None)
+        if not keep_pending:
+            for row in self._pending_rooms.values():
+                row.pop("recovery", None)
         for room in self._rooms.values():
             if room.episode is not None:
                 room.episode.replacement_start_indoor = None
@@ -567,7 +568,10 @@ class ExternalHeatTracker:
         if (
             row.get("entity") != r.entity_id
             or row.get("kind") != r.source_kind
-            or row.get("composition") != json.dumps(self._indoor_identity)
+            or (
+                indoor_report is not None
+                and row.get("composition") != json.dumps(self._indoor_identity)
+            )
             or not all(
                 type(v) in (float, int) and -math.inf < v < math.inf
                 for v in (last, baseline, peak, peak_ts)

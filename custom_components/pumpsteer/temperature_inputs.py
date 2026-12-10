@@ -60,6 +60,12 @@ class TemperatureInputs:
     indoor_composition: tuple = ()
 
     @property
+    def complete_indoor(self):
+        return bool(self.rows) and len(self.rows) == sum(
+            weight > 0 for _, weight in self.indoor_configured_weights
+        )
+
+    @property
     def sources(self):
         return tuple(row[0] for row in self.rows) + (
             (self.outdoor_entity,) if self.outdoor_entity else ()
