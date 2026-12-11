@@ -564,3 +564,49 @@ test("HEPS shows the fireplace adjustment separately from the observed heat gain
     assert.ok(!p._learning(attrs, {}).includes(heading));
   }
 });
+
+test("the indoor card separates detected heat, residual heat and applied replacement", () => {
+  for (const [language, observed, active, residual, applied, pending, amount] of [
+    ["sv", "Endast observation", "Eldning detekterad", "Eftervärme", "PumpSteer begär mindre värme", "Ingen värmeersättning just nu", "+0,588 °C"],
+    ["en", "Observation only", "Fire detected", "Residual heat", "Reduced heating request", "No heat replacement right now", "+0.588 °C"],
+  ]) {
+    const {p, ids, states} = panel(language);
+    p._entries[0].sources = {
+      indoor: [{entity_id: "sensor.room1"}, {entity_id: "sensor.room2"}],
+      external_heat_sources: [
+        {id: "fire", name: "Fireplace <A>", kind: "fireplace"},
+        {id: "other", name: "Fireplace B", kind: "fireplace"},
+      ],
+    };
+    const attrs = states[ids.control].attributes;
+    Object.assign(attrs, {
+      external_heat_source_activity: {fire: "idle", "fire:temp": "active", other: "afterheat"},
+      heps_external_heat_control_enabled: false,
+      heps_replacement_offset_c: 0.588,
+    });
+    function hero() {
+      p._lastSig = null;
+      p._render();
+      return p.shadowRoot.innerHTML.match(/<section class="card hero[^>]*>[\s\S]*?<\/section>/)[0];
+    }
+    let html = hero();
+    assert.ok(html.includes(observed));
+    assert.ok(html.includes(active));
+    assert.ok(html.includes(residual));
+    assert.equal(html.split("Fireplace &lt;A&gt;").length, 2);
+    assert.ok(!html.includes(amount));
+
+    attrs.heps_external_heat_control_enabled = true;
+    html = hero();
+    assert.ok(html.includes(applied));
+    assert.ok(html.includes(amount));
+    assert.ok(!html.includes(observed));
+
+    attrs.heps_replacement_offset_c = 0;
+    assert.ok(hero().includes(pending));
+    attrs.restored = true;
+    html = hero();
+    assert.ok(!html.includes(active));
+    assert.ok(!html.includes(applied));
+  }
+});

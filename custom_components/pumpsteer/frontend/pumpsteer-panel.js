@@ -25,6 +25,8 @@ const TEXT = {
     zone: "Zon", monitored: "Endast övervakning",
     primary: "Ordinarie", backup: "Reserv", used: "Används", standby: "Används inte", unconfirmed: "Urval okänt",
     weightedIndoor: "Viktad inomhustemperatur",
+    heroHeat: {fire: "Eldning detekterad", observe: "Endast observation", pending: "Ingen värmeersättning just nu",
+      applied: "PumpSteer begär mindre värme", rounding: "Styrtemperatur före avrundning"},
     usedIndoor: "innegivare används", noSources: "Uppgifter om valda källor saknas.", weight: "Vikt", weightHelp: "Rumstemperaturen är ett viktat medelvärde av de innegivare som används. Om en givare faller bort fördelas vikten mellan de övriga.", piDrift: "Typisk temperaturändring under observerade PI-timmar",
     pumpInputs: "Signaler från värmepumpen", thermalModel: "Husets avsvalning", confidence: "Modellens interna kvalitetsmått",
     sessions: "Verifierade perioder", piHours: "Observerade timmar med vanlig PI-styrning", recoveries: "Avslutade återhämtningar",
@@ -198,6 +200,8 @@ const TEXT = {
     zone: "Zone", monitored: "Monitoring only",
     primary: "Primary", backup: "Backup", used: "In use", standby: "Not in use", unconfirmed: "Selection unknown",
     weightedIndoor: "Weighted indoor temperature",
+    heroHeat: {fire: "Fire detected", observe: "Observation only", pending: "No heat replacement right now",
+      applied: "Reduced heating request", rounding: "Control temperature before rounding"},
     usedIndoor: "indoor sensors in use", noSources: "No source selection details available.", weight: "Weight", weightHelp: "Indoor temperature is the weighted average of the sensors in use. If one drops out, the remaining sensors share its weight.", piDrift: "Typical room temperature change during observed PI hours",
     pumpInputs: "Heat pump signals", thermalModel: "House cooling", confidence: "Model quality score",
     sessions: "Validated periods", piHours: "Observed hours under ordinary PI control", recoveries: "Completed recoveries",
@@ -1648,6 +1652,41 @@ class PumpSteerPanel extends HTMLElement {
     }).join("")}</ul>`;
   }
 
+  _heroHeat(a, cfg) {
+    const t = this._t;
+    const activity = a.external_heat_source_activity;
+    if (!activity) return "";
+    const sources = cfg?.external_heat_sources ?? (a.external_heat_source ? [{
+      id: a.external_heat_source, name: a.external_heat_source_name || a.external_heat_source,
+    }] : []);
+    if (!sources.length) return "";
+
+    const observed = sources.map(({id, name, kind}) => {
+      // A combined appliance can report its room-temperature phase separately.
+      const phases = [activity[id], activity[`${id}:temp`]];
+      const phase = ["active", "afterheat", "idle"].find((value) => phases.includes(value)) || "unknown";
+      return {name, phase, label: phase === "active" && kind === "fireplace" ? t.heroHeat.fire : t.sourcePhases[phase]};
+    });
+    const present = observed.filter(({phase}) => phase === "active" || phase === "afterheat");
+    const unknown = observed.filter(({phase}) => phase === "unknown");
+    const rows = [...present, ...unknown].map(({name, label}) =>
+      `<li><strong>${esc(name)}</strong><span>${label}</span></li>`).join("");
+    const enabled = a.heps_external_heat_control_enabled === true;
+    const offset = enabled ? num(a.heps_replacement_offset_c) : null;
+    const applied = offset > 0;
+    const impact = applied
+      ? `<strong>${t.heroHeat.applied}</strong><span>+${this._fmt(offset, 3)} °C · ${t.heroHeat.rounding}</span>`
+      : `<span>${enabled ? t.heroHeat.pending : t.heroHeat.observe}</span>`;
+    return `<div class="hero-heat${present.length ? " has-heat" : ""}${applied ? " is-applied" : ""}">
+      ${this._icon("fire")}
+      <div>
+        <h3>${t.optExtHeat}</h3>
+        ${rows ? `<ul>${rows}</ul>` : `<p>${t.sourcePhases.idle}</p>`}
+        <p class="heat-impact">${impact}</p>
+      </div>
+    </div>`;
+  }
+
   _hero(ctrl, a, mode, cfg) {
     const t = this._t;
     const sensors = cfg?.indoor || [];
@@ -1671,6 +1710,7 @@ class PumpSteerPanel extends HTMLElement {
       </div>
       ${comparison ? `<div class="difference">${comparison}</div>` : ""}
       ${weighted && sensors.length ? this._indoorReadings(a, sensors) : ""}
+      ${!warning && mode !== "unknown" ? this._heroHeat(a, cfg) : ""}
       <div class="decision">
         <div class="decision-line"><h3>${t.decision}</h3><span class="mode" style="--mode-color:${hue}"><i></i>${modeLabel}</span>${stamp}</div>
         <p>${this._explain(mode, a)}${this._adaptiveExplanation(a)}</p>
@@ -1983,6 +2023,18 @@ class PumpSteerPanel extends HTMLElement {
       .target-reading { border-left:1px solid var(--ps-border); padding-left:20px; display:grid; }
       .target-reading strong { font-size:24px; line-height:1.2; font-weight:550; }
       .difference { margin-top:5px; font-size:13px; color:var(--secondary-text-color); }
+      .hero-heat { --heat-accent:var(--secondary-text-color); display:grid; grid-template-columns:20px minmax(0,1fr);
+        gap:10px; align-items:start; margin-top:14px; padding:9px 11px; border-radius:9px;
+        border:1px solid var(--ps-border); background:color-mix(in srgb,var(--heat-accent) 8%,var(--ps-card)); }
+      .hero-heat.has-heat { --heat-accent:var(--warning-color,#c8792e); }
+      .hero-heat > ha-icon { color:var(--heat-accent); --mdc-icon-size:18px; }
+      .hero-heat h3 { font-size:13px; margin:0 0 3px; }
+      .hero-heat ul { list-style:none; margin:0; padding:0; }
+      .hero-heat li, .heat-impact { display:flex; flex-wrap:wrap; column-gap:9px; overflow-wrap:anywhere; }
+      .hero-heat li span, .hero-heat p { font-size:12px; color:var(--secondary-text-color); }
+      .hero-heat p { margin:0; }
+      .hero-heat .heat-impact { margin-top:4px; }
+      .hero-heat.is-applied .heat-impact strong { color:var(--primary-text-color); }
       .decision { padding:16px 0; margin-top:auto; }
       .updated { margin-inline-start:auto; color:var(--secondary-text-color); font-size:12px; }
       .decision-line { gap:10px; flex-wrap:wrap; }

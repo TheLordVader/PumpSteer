@@ -15,6 +15,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.3.0-beta.2] — Complementary heat at a glance
+
+- Show detected heat sources, residual heat and the HEPS fireplace adjustment in the indoor temperature card. The adjustment is the change in the control temperature before receiver rounding.
+
 ## [3.3.0-beta.1] — Experimental HEPS fireplace heat substitution
 
 - The existing complementary heat switch permits a bounded reduction of primary heating when a fireplace is detected, weighted indoor temperature rises and the normal price plan is neutral. Electric auxiliary sources remain observation and planning inputs. External equipment is never commanded.

@@ -16,7 +16,9 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork prerelease review
 
-The 3.2.0-beta.3 review covers upgrade behaviour, passive heat-source observation and solar-aware learning. [Candidate review and screenshots](docs/review/3.2.0-beta.3/README.md)
+See how 3.3.0-beta.2 presents complementary heat in the indoor temperature card. [Candidate review and screenshots](docs/review/3.3.0-beta.2/README.md)
+
+[Previous 3.2.0-beta.3 review](docs/review/3.2.0-beta.3/README.md)
 
 ### 🚀 Getting Started
 
