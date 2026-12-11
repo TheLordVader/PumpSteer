@@ -53,7 +53,7 @@ test("overview exposes the active target, current decision and native options wi
   assert.match(html, /20\.5<span>°C/);
   assert.match(html, /Active target<\/small><strong>21\.0°/);
   assert.match(html, /0\.5° below target/);
-  assert.match(html, /Current control/);
+  assert.match(html, /Control mode/);
   assert.match(html, /href="\/config\/integrations\/integration\/pumpsteer"/);
   assert.deepEqual(requested, []);
   p._view = "history";
@@ -548,18 +548,18 @@ test("Panel separates cached plan timestamp, thermal stage, opt-in influences, a
 });
 
 test("HEPS shows the fireplace adjustment separately from the observed heat gain", () => {
-  for (const [lang, heading, rounding] of [
-    ["sv", "Eldstadens tillägg", "före mottagarens avrundning"],
-    ["en", "Fireplace adjustment", "before receiver rounding"],
+  for (const [lang, heading, regulation] of [
+    ["sv", "Eldstadens tillägg", "reglerar mot måltemperaturen"],
+    ["en", "Fireplace adjustment", "regulates towards the temperature target"],
   ]) {
     const {p} = panel(lang);
     const attrs = {control_strategy: "heps", heps_reason: "fireplace_replacement",
       heps_external_heat_control_enabled: true, heps_replacement_offset_c: 0.25, external_heat_gain_c: 1.8};
-    assert.ok(p._hepsExplanation("pi", attrs).includes(rounding));
+    assert.ok(p._hepsExplanation("pi", attrs).includes(regulation));
     assert.ok(p._learning(attrs, {}).includes(heading));
-    assert.match(p._learning(attrs, {}), /0[.,]25 °C/);
+    assert.match(p._learning(attrs, {}), /0[.,]3 °C/);
     attrs.heps_replacement_offset_c = 0;
-    assert.match(p._learning(attrs, {}), /0[.,]00 °C/);
+    assert.match(p._learning(attrs, {}), /0[.,]0 °C/);
     attrs.heps_external_heat_control_enabled = false;
     assert.ok(!p._learning(attrs, {}).includes(heading));
   }
@@ -567,8 +567,8 @@ test("HEPS shows the fireplace adjustment separately from the observed heat gain
 
 test("the indoor card separates detected heat, residual heat and applied replacement", () => {
   for (const [language, observed, active, residual, applied, pending, amount] of [
-    ["sv", "Endast observation", "Eldning detekterad", "Eftervärme", "PumpSteer begär mindre värme", "Ingen värmeersättning just nu", "+0,588 °C"],
-    ["en", "Observation only", "Fire detected", "Residual heat", "Reduced heating request", "No heat replacement right now", "+0.588 °C"],
+    ["sv", "Endast observation", "Eldning detekterad", "Eftervärme", "PumpSteer begär mindre värme", "Ingen värmeersättning just nu", "+0,6 °C"],
+    ["en", "Observation only", "Fire detected", "Residual heat", "Reduced heating request", "No heat replacement right now", "+0.6 °C"],
   ]) {
     const {p, ids, states} = panel(language);
     p._entries[0].sources = {
@@ -597,11 +597,17 @@ test("the indoor card separates detected heat, residual heat and applied replace
     assert.ok(!html.includes(amount));
 
     attrs.heps_external_heat_control_enabled = true;
+    Object.assign(attrs, {control_strategy: "heps", heps_reason: "fireplace_replacement"});
     html = hero();
+    assert.match(html, /(?:Reglerläge|Control mode)<\/h3>.*>Normal<\/span>/);
+    assert.ok(html.includes(language === "sv" ? "Värmeersättningen justerar signalen" : "Heat replacement adjusts the signal"));
     assert.ok(html.includes(applied));
     assert.ok(html.includes(amount));
     assert.ok(!html.includes(observed));
 
+    assert.equal(attrs.heps_replacement_offset_c, 0.588);
+    attrs.heps_replacement_offset_c = 0.012;
+    assert.ok(hero().includes(language === "sv" ? "&lt;0,1 °C" : "&lt;0.1 °C"));
     attrs.heps_replacement_offset_c = 0;
     assert.ok(hero().includes(pending));
     attrs.restored = true;

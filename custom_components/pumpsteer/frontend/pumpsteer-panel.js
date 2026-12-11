@@ -18,7 +18,7 @@ const TEXT = {
     historyFailed: "Kunde inte läsa historiken från Home Assistant.", statsFailed: "Kunde inte läsa besparingsstatistiken från Home Assistant.", retry: "Försök igen", loadFailed: "Kunde inte hämta PumpSteers entiteter.",
     overview: "Översikt", historyTab: "Historik", navigation: "Panelvyer", installation: "Installation", entry: "Anläggning",
     comfort: "Temperatur inne", activeTarget: "Aktuellt mål", above: "över målet", below: "under målet", atTarget: "Vid målet",
-    decision: "Styrning just nu", unavailable: "Uppgift saknas", unknownMode: "Driftläge okänt",
+    decision: "Reglerläge", unavailable: "Uppgift saknas", unknownMode: "Driftläge okänt",
     noPumpSignals: "Inga extra pumpsignaler visas. PumpSteer kan styra värmen med temperaturgivarna ändå.", adaptiveOn: "Adaptiv styrning på", adaptiveOff: "Adaptiv styrning av",
     noDecision: "Väntar på ett aktuellt styrbeslut.", daily: "Värmestyrning", moreControls: "Fler reglage",
     signal: "Signal till pumpen", outdoor: "Utomhus", sensors: "Temperaturkällor", sourceIntro: "Värdena kommer från Home Assistant. Urvalet gäller det senaste styrbeslutet.", model: "Inlärning",
@@ -193,7 +193,7 @@ const TEXT = {
     historyFailed: "Could not read history from Home Assistant.", statsFailed: "Could not read savings statistics from Home Assistant.", retry: "Retry", loadFailed: "Could not load the PumpSteer entities.",
     overview: "Overview", historyTab: "History", navigation: "Panel views", installation: "Installation", entry: "Installation",
     comfort: "Indoor temperature", activeTarget: "Active target", above: "above target", below: "below target", atTarget: "At target",
-    decision: "Current control", unavailable: "Unavailable", unknownMode: "Mode unknown",
+    decision: "Control mode", unavailable: "Unavailable", unknownMode: "Mode unknown",
     noPumpSignals: "No extra heat pump signals are shown. PumpSteer can still control heating using the temperature sensors.", adaptiveOn: "Adaptive control on", adaptiveOff: "Adaptive control off",
     noDecision: "Waiting for a current control decision.", daily: "Heating controls", moreControls: "More controls",
     signal: "Signal to heat pump", outdoor: "Outdoor", sensors: "Temperature sources", sourceIntro: "Values come from Home Assistant. Source selection reflects the last control decision.", model: "Learning",
@@ -892,8 +892,8 @@ class PumpSteerPanel extends HTMLElement {
         ? `Förvärmningens tidsbudget inför kommande dyrblock är förbrukad.`
         : `Preheating time budget for the upcoming expensive block has been reached.`,
       fireplace_replacement: sv
-        ? `Eldstadsvärmen höjer styrtemperaturen med ${this._fmt(a.heps_replacement_offset_c, 2)} °C före mottagarens avrundning för att minska värmebehovet från pumpen.`
-        : `Fireplace heat raises the control temperature by ${this._fmt(a.heps_replacement_offset_c, 2)} °C before receiver rounding to reduce the heating request.`,
+        ? `HEPS reglerar mot måltemperaturen. Värmeersättningen justerar signalen till pumpen inom samma reglerläge.`
+        : `HEPS regulates towards the temperature target. Heat replacement adjusts the signal to the heat pump within the same control mode.`,
       external_heat_active: sv
         ? `Kompletterande värmekälla ger värme just nu – onödig förvärmning pausas.`
         : `Complementary heat source is warming the home – unnecessary preheating is paused.`,
@@ -1652,6 +1652,11 @@ class PumpSteerPanel extends HTMLElement {
     }).join("")}</ul>`;
   }
 
+  _replacementTemperature(offset) {
+    if (offset > 0 && offset < 0.05) return `&lt;${this._fmt(0.1)} °C`;
+    return `${offset > 0 ? "+" : ""}${this._fmt(offset)} °C`;
+  }
+
   _heroHeat(a, cfg) {
     const t = this._t;
     const activity = a.external_heat_source_activity;
@@ -1675,7 +1680,7 @@ class PumpSteerPanel extends HTMLElement {
     const offset = enabled ? num(a.heps_replacement_offset_c) : null;
     const applied = offset > 0;
     const impact = applied
-      ? `<strong>${t.heroHeat.applied}</strong><span>+${this._fmt(offset, 3)} °C · ${t.heroHeat.rounding}</span>`
+      ? `<strong>${t.heroHeat.applied}</strong><span>${this._replacementTemperature(offset)} · ${t.heroHeat.rounding}</span>`
       : `<span>${enabled ? t.heroHeat.pending : t.heroHeat.observe}</span>`;
     return `<div class="hero-heat${present.length ? " has-heat" : ""}${applied ? " is-applied" : ""}">
       ${this._icon("fire")}
@@ -1830,7 +1835,7 @@ class PumpSteerPanel extends HTMLElement {
         )
       : (extBasisTxt ? this._stat(t.extBasisLabel, esc(extBasisTxt)) : "");
     const replacementTxt = extOn && num(a.heps_replacement_offset_c) !== null
-      ? this._stat(t.replacementLabel, this._fmt(a.heps_replacement_offset_c, 2) + " °C") : "";
+      ? this._stat(t.replacementLabel, this._replacementTemperature(num(a.heps_replacement_offset_c))) : "";
     const hepsBlock = isHeps
       ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${t.hepsPassiveAdaptive} ${couplingTxt}</p>${this._stat(t.thermalStageLabel, esc(stageTxt))}${this._stat(t.hepsInfluenceLabel, esc(influencesTxt))}${replacementTxt}${extActiveTxt}`
       : "";
