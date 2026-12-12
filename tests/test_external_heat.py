@@ -968,7 +968,7 @@ def test_replacement_budget_and_observed_recovery():
     assert adjust(heat, 20) == 0
     assert adjust(heat, 20.25) == pytest.approx(0.5)
     assert adjust(heat, 20.25, -10) == 0
-    assert adjust(replace(heat, source_kind="aux_heatpump"), 20.25) == 0
+    assert adjust(replace(heat, fireplace_gains_c={}), 20.25) == 0
     tail = replace(heat, active=False, afterheat=True)
     assert adjust(tail, 20.15) == pytest.approx(0.3)
     idle = replace(NEUTRAL_EXTERNAL_HEAT_STATE, sensor_health={"stove": "ok"})
@@ -1178,7 +1178,7 @@ def test_fire_restart_requalifies_live_heat_and_rebases_pi(request, monkeypatch,
         assert (
             sensor.extra_state_attributes["safe_mode_reason"] == "missing_temperatures"
         )
-        assert sensor._external_heat._replacement_recovery is None
+        assert not sensor._external_heat._replacement_recovery
     else:
         boot(sensor, monkeypatch, data)
     waiting = cycle(21.4, stove, report=False)
@@ -1195,7 +1195,7 @@ def test_fire_restart_requalifies_live_heat_and_rebases_pi(request, monkeypatch,
     resumed = cycle(21.4, stove)
     assert resumed[phase] and resumed["heps_replacement_offset_c"] == 0
     assert not sensor._external_heat.awaiting_observations
-    assert sensor._external_heat._replacement_recovery is not None
+    assert sensor._external_heat._replacement_recovery
     assert cycle(21.55, stove)["heps_replacement_offset_c"] > 0
     cycle(20.8, 22.8)
     profile = sensor._external_heat.profiles["stove"]
@@ -1307,3 +1307,100 @@ def test_restart_resumes_comfort_watch_after_fire_has_ended():
     assert cycle(21.2, 21.2) == 0
     assert cycle(20.8, 20.8) == 0
     assert tracker.profiles["stove"].recovery_shortfall_c == pytest.approx(0.2)
+
+
+def test_overlapping_fireplaces_share_one_budget_and_keep_recovery():
+    tracker = ExternalHeatTracker()
+    now = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
+
+    def cycle(indoor, kitchen, lounge, *, demand=0, limit=10):
+        nonlocal now
+        now += timedelta(minutes=5)
+        rooms = [
+            RoomSourceReading(
+                name, temp, 0, 0, source_kind="fireplace", entity_id=f"sensor.{name}"
+            )
+            for name, temp in (("kitchen", kitchen), ("lounge", lounge))
+        ]
+        heat = tracker.update(now, indoor, rooms)
+        offset = tracker.replacement_offset(
+            heat, now, indoor, 18, 2.4, demand, 2, limit
+        )
+        return heat, offset
+
+    cycle(18.5, 18.5, 18.5)
+    cycle(18.5, 22, 18.5)
+    assert cycle(18.6, 23, 18.5)[1] == pytest.approx(0.24)
+    heat, offset = cycle(18.7, 23, 25, demand=-1.5)
+    assert heat.primary_source == "lounge"
+    assert offset == pytest.approx(0.48)
+    assert cycle(18.7, 23, 25, demand=-10)[1] == 0
+    assert cycle(18.7, 23, 25, limit=0)[1] == 0
+    for _ in range(10):
+        cycle(18.7, 23, 25, demand=-1.5)
+    cycle(18.65, 22.8, 24.7, demand=-1.5)
+    cycle(18.65, 22.5, 24, demand=-1.5)
+    heat, offset = cycle(18.6, 22, 23, demand=-1.5)
+    assert heat.afterheat
+    assert offset == pytest.approx(0.24)
+    assert cycle(17.8, 21, 22)[1] == 0
+    assert all(p.recovery_shortfall_c >= 0.19 for p in tracker.profiles.values())
+    assert cycle(17.8, 17.8, 17.8)[1] == 0
+
+
+def test_heps_applies_shared_fireplace_replacement_only_during_neutral_pricing(
+    request, monkeypatch
+):
+    sensor, states, clock = _setup_heps(
+        request, monkeypatch, preheat_on=False, adaptive_on=True
+    )
+    sensor._config_entry.options.update(
+        {
+            "heps_external_heat_control_enabled": True,
+            "external_heat_sources": [
+                {"id": name, "kind": "fireplace", "temp_entity": f"sensor.{name}"}
+                for name in ("kitchen", "lounge")
+            ],
+        }
+    )
+
+    def cycle(indoor, kitchen, lounge, prices):
+        clock[0] += timedelta(minutes=5)
+        _set_intervals(sensor, prices, clock[0])
+        for name, value in (
+            ("indoor", indoor),
+            ("outdoor", 2),
+            ("kitchen", kitchen),
+            ("lounge", lounge),
+        ):
+            states[f"sensor.{name}"] = SimpleNamespace(
+                state=str(value),
+                attributes={},
+                last_reported=clock[0],
+                last_updated=clock[0],
+                last_changed=clock[0],
+            )
+        asyncio.run(sensor.async_update())
+        return sensor.extra_state_attributes
+
+    flat = [1.5] * 40
+    cycle(21, 21, 21, flat)
+    cycle(21, 25, 21, flat)
+    shared = cycle(21.3, 25, 26, flat)
+    assert shared["external_heat_source_activity"] == {
+        "kitchen": "active",
+        "lounge": "active",
+    }
+    assert shared["heps_replacement_offset_c"] > 0
+    assert shared["price_offset_c"] == 0
+    braking = cycle(21.4, 25, 26, [5.0] * 8 + [1.0] * 32)
+    assert braking["price_offset_c"] > 0
+    assert braking["heps_replacement_offset_c"] == 0
+    assert set(sensor._external_heat._replacement_recovery) == {"kitchen", "lounge"}
+
+    saved = sensor._external_heat.export_observations()
+    assert all(saved[name]["recovery"] for name in ("kitchen", "lounge"))
+    sensor._config_entry.options["heps_external_heat_control_enabled"] = False
+    passive = cycle(21.4, 25, 26, flat)
+    assert passive["heps_replacement_offset_c"] == 0
+    assert not sensor._external_heat._replacement_recovery

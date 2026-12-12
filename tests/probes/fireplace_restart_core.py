@@ -102,7 +102,7 @@ async def main(config):
             ]["stove"]
             == watch
         )
-        assert sensor._external_heat._replacement_recovery is None
+        assert not sensor._external_heat._replacement_recovery
         assert not sensor.extra_state_attributes.get("heps_replacement_offset_c")
 
     def report(key, value):
@@ -137,7 +137,7 @@ async def main(config):
         report("room_b", 21.2)
         await sensor.async_update()
         assert not sensor._external_heat.awaiting_observations
-        assert sensor._external_heat._replacement_recovery is not None
+        assert sensor._external_heat._replacement_recovery
         assert sensor.extra_state_attributes["heps_replacement_offset_c"] == 0
         for key in ("room_a", "room_b", "stove"):
             report(key, 20.8)
@@ -150,7 +150,7 @@ async def main(config):
             report(room, "unavailable")
         await sensor.async_update()
         assert sensor.extra_state_attributes["mode"] == "safe_mode"
-        assert sensor._external_heat._replacement_recovery is None
+        assert not sensor._external_heat._replacement_recovery
         assert not sensor._external_heat.export_observations()
         print(
             "PASS Core",

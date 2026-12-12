@@ -15,8 +15,9 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [3.3.0-beta.2] — Complementary heat at a glance
+## [3.3.0-beta.2] — Complementary heat steering and visibility
 
+- Let overlapping fireplace episodes and residual heat share a single heat replacement adjustment during neutral price control. Use the strongest valid local estimate as a cap, credit the existing PI reduction and keep following comfort across source transitions.
 - Show detected heat sources, residual heat and the HEPS fireplace adjustment in the indoor temperature card. The adjustment is the change in the control temperature before receiver rounding.
 
 ## [3.3.0-beta.1] — Experimental HEPS fireplace heat substitution
