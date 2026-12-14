@@ -247,3 +247,14 @@ def test_transient_heatpump_activity_and_moderate_sun_allow_clean_target():
         )
         observe(model, minute)
     assert model.shadow_diagnostics()["60"]["completed"] == 1
+
+
+def test_disturbance_present_at_issue_never_starts_target():
+    model = fitted()
+    model.start_validation_session(START, 21, 1, solar_wm2=150)
+    observe(model, 0)
+    observe(model, 5)
+    for score in model.shadow_diagnostics().values():
+        assert score["status"] == "unavailable"
+        assert score["reason"] == "solar_gain_suspected"
+        assert score["unavailable"] == 1
