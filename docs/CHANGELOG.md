@@ -15,6 +15,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.3.0-beta.6] — Sidebar settings and diagnostics
+
+- Edit six settings groups through Home Assistant's existing administrator options flow. Preserve native validation, translations and conflict checks.
+- View PI contributions and thermal validation counts. Download selected diagnostic values locally.
+
 ## [3.3.0-beta.4] — Sensor contracts and configuration validation
 
 - Share temperature source keys and indoor weight assignments across setup, control, the panel and safety checks.

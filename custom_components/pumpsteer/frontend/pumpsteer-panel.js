@@ -1,7 +1,7 @@
 /*
  * PumpSteer sidebar panel.
  *
- * Display only: reads PumpSteer entities, calls the normal number/switch
+ * Uses native HA options flows for administrator edits. Reads PumpSteer entities, calls the normal number/switch
  * services for settings, and reads long-term statistics for the savings
  * chart. No build step, no external dependencies, fully local.
  */
@@ -15,6 +15,12 @@ const HOLIDAY_TEMP = 17;
 
 const TEXT = {
   sv: {
+    reloadOptions:"Sparandet kunde inte bekräftas. Öppna gruppen på nytt och kontrollera värdena.",
+    computed:"Beräknad styrtemperatur", proportional:"PI · Korrigering för aktuell avvikelse", integral:"PI · Korrigering för kvarstående avvikelse", verified:"Validerade termiska perioder",
+    debug:"Diagnostik", debugHelp:"Aktuellt styrbeslut. Signalen visar beräknad temperatur. Värmepumpens mottagna värde kan avvika. JSON-filen innehåller utvalda mätvärden och driftläge. Granska den före delning.", download:"Hämta diagnostik (JSON)",
+    configHelp:"Spara en grupp i taget. Ändringar kan påverka värmen direkt. Rum, kompletterande värmekällor och övriga val finns under Installation.",
+    groups:{basic:"Givare och mottagare",additional_sources:"Fler givare och rapportålder",output_settings:"Utgångar och intervall",display:"Visning och besparing",notifications:"Aviseringar",advanced_optimization:"Strategi och optimering"},
+    apply:"Spara denna grupp i Home Assistant? Ändringen kan påverka styrningen direkt.", saved:"Inställningarna har sparats.", cancelEdit:"Avbryt",saveEdit:"Spara grupp",
     historyFailed: "Kunde inte läsa historiken från Home Assistant.", statsFailed: "Kunde inte läsa besparingsstatistiken från Home Assistant.", retry: "Försök igen", loadFailed: "Kunde inte hämta PumpSteers entiteter.",
     overview: "Översikt", historyTab: "Historik", navigation: "Panelvyer", installation: "Installation", entry: "Anläggning",
     comfort: "Temperatur inne", activeTarget: "Aktuellt mål", above: "över målet", below: "under målet", atTarget: "Vid målet",
@@ -190,6 +196,12 @@ const TEXT = {
     },
   },
   en: {
+    reloadOptions:"Save could not be confirmed. Reopen this group and check the values.",
+    computed:"Calculated control temperature", proportional:"PI · Current error correction", integral:"PI · Accumulated error correction", verified:"Validated thermal periods",
+    debug:"Diagnostics", debugHelp:"Current decision. The calculated signal may differ from the temperature received by the heat pump. Review the selected readings and control mode in the JSON file before sharing.", download:"Download diagnostics (JSON)",
+    configHelp:"Save one group at a time. Changes may affect heating immediately. Use Installation for rooms, complementary heat sources and other options.",
+    groups:{basic:"Sensors and receivers",additional_sources:"More sensors and report age",output_settings:"Outputs and intervals",display:"Display and savings",notifications:"Notifications",advanced_optimization:"Strategy and optimisation"},
+    apply:"Save this group in Home Assistant? This may affect heating immediately.", saved:"Settings saved.",cancelEdit:"Cancel",saveEdit:"Save group",
     historyFailed: "Could not read history from Home Assistant.", statsFailed: "Could not read savings statistics from Home Assistant.", retry: "Retry", loadFailed: "Could not load the PumpSteer entities.",
     overview: "Overview", historyTab: "History", navigation: "Panel views", installation: "Installation", entry: "Installation",
     comfort: "Indoor temperature", activeTarget: "Active target", above: "above target", below: "below target", atTarget: "At target",
@@ -447,6 +459,7 @@ class PumpSteerPanel extends HTMLElement {
       ev.preventDefault();
       this._readHistory(Math.max(0, Math.min(last, this._chartIndex + keys[ev.key])));
     });
+    this.shadowRoot.addEventListener("submit", ev => ev.preventDefault());
     this.shadowRoot.addEventListener("input", (ev) => this._onInput(ev));
     this.shadowRoot.addEventListener("change", (ev) => this._onInput(ev));
     this.addEventListener("pointerleave", () => this._onHover(null));
@@ -457,6 +470,7 @@ class PumpSteerPanel extends HTMLElement {
     const registryChanged = this._hass && (
       hass.entities !== this._hass.entities || hass.devices !== this._hass.devices || hass.areas !== this._hass.areas
     );
+    if (this._editor && (changed || !hass.user?.is_admin || this._hass.user?.id !== hass.user?.id)) this._closeOptions();
     this._hass = hass;
     if (changed && this.isConnected) {
       this._watchConnection(hass.connection);
@@ -501,6 +515,7 @@ class PumpSteerPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    if (this._editor) this._closeOptions();
     this._watchConnection(null);
     this._entityRequest = null;
     window.removeEventListener("focus", this._refreshEntities);
@@ -535,6 +550,7 @@ class PumpSteerPanel extends HTMLElement {
       this._entries = entries;
       this._entryIndex = Math.max(0, index);
       const current = this._entries[this._entryIndex];
+      if (this._editor && current?.entry_id !== this._editor.id) this._closeOptions();
       if (prev && (prev.entry_id !== current?.entry_id || prev.entities.control !== current?.entities.control || prev.entities.savings !== current?.entities.savings)) {
         this._stats = null;
         this._statsKey = null;
@@ -673,6 +689,15 @@ class PumpSteerPanel extends HTMLElement {
     this._actionError = "";
     const hass = this._hass;
     try {
+      if (a === "edit-options") return await this._editOptions(el.dataset.value);
+      if (a === "save-options") return await this._saveOptions();
+      if (a === "cancel-options") return this._closeOptions();
+      if (a === "download-debug") return this._downloadDebug();
+      if (a === "entry" || a === "view") {
+        if (this._editor?.saving) return;
+        if (this._editor) this._closeOptions();
+        this._saved = false;
+      }
       if (a === "retry") {
         await this._loadEntities();
       } else if (a === "view") {
@@ -1408,6 +1433,10 @@ class PumpSteerPanel extends HTMLElement {
 
   _onInput(ev) {
     const el = ev.composedPath()[0];
+    if (this._editor?.fields && el?.form?.classList.contains("options-form")) {
+      el.dataset.edited = "yes";
+      return;
+    }
     const field = el?.dataset?.field;
     if (!field || !this._confirm) return;
     if (field === "mode") {
@@ -1909,6 +1938,192 @@ class PumpSteerPanel extends HTMLElement {
     </section>`;
   }
 
+  // Use HA's admin-only Options Flow for both validation and persistence.
+  // One complete section per save keeps other sections out of the request.
+  _closeOptions() {
+    const editor = this._editor;
+    this._editor = null;
+    if (editor?.path && !editor.saving) editor.hass.callApi("DELETE", editor.path).catch(() => {});
+    this._lastSig = null;
+    this._scheduleRender();
+  }
+
+  async _editOptions(group) {
+    const hass = this._hass;
+    const entry = this._entries?.[this._entryIndex];
+    if (!entry || !hass.user?.is_admin || this._editor || !Object.hasOwn(this._t.groups, group)) return;
+    this._saved = false;
+    const editor = this._editor = {group, hass, id: entry.entry_id};
+    this._lastSig = null;
+    this._scheduleRender();
+    try {
+      const root = "config/config_entries/options/flow";
+      const menu = await hass.callApi("POST", root, {handler: editor.id});
+      if (!menu.flow_id || menu.handler !== editor.id || menu.type !== "menu") throw Error();
+      editor.path = root + "/" + encodeURIComponent(menu.flow_id);
+      if (this._editor !== editor) {
+        await hass.callApi("DELETE", editor.path);
+        return;
+      }
+      const advanced = group === "advanced_optimization";
+      const step = advanced ? group : "basic_settings";
+      const [form, labels, choices] = await Promise.all([
+        hass.callApi("POST", editor.path, {next_step_id: step}),
+        hass.callWS({type:"frontend/get_translations", language:this._t === TEXT.sv ? "sv" : "en", category:"options", integration:["pumpsteer"]}),
+        hass.callWS({type:"frontend/get_translations", language:this._t === TEXT.sv ? "sv" : "en", category:"selector", integration:["pumpsteer"]}),
+      ]);
+      if (this._editor !== editor) return;
+      if (form.type !== "form" || form.step_id !== step || form.flow_id !== menu.flow_id || form.handler !== editor.id) throw Error();
+      const fields = advanced ? form.data_schema : form.data_schema.find(s => s.name === group)?.schema;
+      const prefix = "component.pumpsteer.options.step." + step + (advanced ? "" : ".sections." + group);
+      if (!fields?.length || !fields.every(f => f.selector && !Object.values(f.selector)[0]?.multiple &&
+          ["select","number","boolean","text","entity"].includes(Object.keys(f.selector)[0]) && labels.resources[prefix+".data."+f.name])) throw Error();
+      Object.assign(editor, {fields, prefix, labels:labels.resources, choices:choices.resources, advanced});
+      this._lastSig = null;
+      this._scheduleRender();
+    } catch {
+      if (this._editor !== editor) return;
+      this._actionError = this._t.commandError;
+      this._closeOptions();
+    }
+  }
+
+  _optionField(editor, field) {
+    const {name, selector, description} = field;
+    const label = editor.labels[editor.prefix + ".data." + name];
+    const help = editor.labels[editor.prefix + ".data_description." + name];
+    const value = description?.suggested_value ?? field.default ?? "";
+    const attr = `name="${esc(name)}" ${field.required ? "required" : ""}`;
+    let control;
+    if (selector.boolean) {
+      control = `<input type="checkbox" ${attr} ${value === true ? "checked" : ""}>`;
+    } else if (selector.select) {
+      const options = selector.select.options.map(o => [o.value ?? o, o.label ?? editor.choices?.["component.pumpsteer.selector."+selector.select.translation_key+".options."+o] ?? o]);
+      if (value !== "" && !options.some(([k]) => k === value)) options.push([value, value]);
+      control = `<select ${attr}>${value === "" || !selector.select.translation_key ? '<option value="">–</option>' : ""}
+        ${options.map(([k, v]) => `<option value="${esc(k)}" ${k === value ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>`;
+    } else if (selector.text?.multiline) {
+      control = `<textarea rows="4" ${attr}>${esc(value)}</textarea>`;
+    } else if (selector.number) {
+      const n = selector.number;
+      control = `<input type="number" step="${esc(n.step ?? "any")}" min="${esc(n.min)}" max="${esc(n.max)}" ${attr} value="${esc(value)}">`;
+    } else {
+      const domains = selector.entity?.domain;
+      const list = domains ? Object.keys(this._hass.states).filter(id => {
+        if (!domains.includes(id.split(".")[0])) return false;
+        const kind = this._hass.states[id].attributes?.device_class;
+        return !kind || !selector.entity.device_class || selector.entity.device_class.includes(kind);
+      }) : [];
+      control = `<input type="text" ${attr} value="${esc(value)}" ${domains ? `list="ids-${esc(name)}"` : ""}>
+        ${domains ? `<datalist id="ids-${esc(name)}">${list.map(id => `<option value="${esc(id)}">${esc(this._hass.states[id].attributes?.friendly_name)}</option>`).join("")}</datalist>` : ""}`;
+    }
+    return `<label><strong>${esc(label)} ${esc(selector.number?.unit_of_measurement)}</strong>${control}
+      ${help ? `<span class="muted small">${esc(help)}</span>` : ""}</label>`;
+  }
+
+  async _saveOptions() {
+    const e = this._editor;
+    if (!e?.fields || e.saving || !this._hass.user?.is_admin || e.id !== this._entries[this._entryIndex]?.entry_id) return;
+    const form = this.shadowRoot.querySelector(".options-form");
+    if (!form?.reportValidity()) return;
+    const values = {};
+    for (const f of e.fields) {
+      const input = form.elements.namedItem(f.name);
+      // Preserve untouched templates, aliases and optional defaults verbatim.
+      if (input.dataset && !input.dataset.edited) {
+        const original = f.description?.suggested_value ?? f.default;
+        if (original != null) values[f.name] = original;
+      } else if (f.selector.boolean) values[f.name] = input.checked;
+      else if (input.value !== "") values[f.name] = f.selector.number ? input.valueAsNumber : input.value;
+    }
+    if (!window.confirm(this._t.apply)) return;
+    e.saving = true;
+    form.querySelector("fieldset").disabled = true;
+    const alert = form.querySelector("[role=alert]");
+    try {
+      const result = await e.hass.callApi("POST", e.path, e.advanced ? values : {[e.group]:values});
+      if (this._editor !== e) return;
+      if (result.type === "create_entry") {
+        e.path = null;
+        this._saved = true;
+        this._closeOptions();
+        await this._loadEntities(true);
+        return;
+      }
+      const code = result.errors?.base;
+      if (!code || code === "settings_changed") {
+        this._actionError = e.labels["component.pumpsteer.options.error." + code] || this._t.commandError;
+        e.saving = false;
+        this._closeOptions();
+        return;
+      }
+      alert.textContent = e.labels["component.pumpsteer.options.error." + code] || this._t.commandError;
+    } catch {
+      // A lost conflict response may already have advanced the server snapshot.
+      if (this._editor === e) {
+        this._actionError = this._t.reloadOptions;
+        e.saving = false;
+        this._closeOptions();
+      }
+    } finally {
+      e.saving = false;
+      form.querySelector("fieldset").disabled = false;
+    }
+  }
+
+  _configuration() {
+    const t = this._t, e = this._editor;
+    if (!e) return `<section class="card"><h2>${t.settings}</h2><p class="muted">${t.configHelp}</p>
+      ${this._saved ? `<p role="status">${t.saved}</p>` : ""}
+      <div class="option-groups">${Object.entries(t.groups).map(([k,label]) =>
+        `<button class="btn" data-action="edit-options" data-value="${k}">${label}</button>`).join("")}</div></section>`;
+    if (!e.fields) return `<section class="card" role="status">${t.loading}</section>`;
+    return `<section class="card"><h2>${t.groups[e.group]}</h2><p class="muted">${t.configHelp}</p>
+      <form class="options-form" autocomplete="off"><fieldset>
+      <div class="option-grid">${e.fields.map(f => this._optionField(e,f)).join("")}</div>
+      <p class="action-error" role="alert"></p>
+      <div class="modal-actions"><button type="button" class="btn" data-action="cancel-options">${t.cancelEdit}</button>
+      <button type="button" class="btn primary" data-action="save-options">${t.saveEdit}</button></div>
+      </fieldset></form></section>`;
+  }
+
+  _diagnosticData(ctrl) {
+    const a = ctrl?.attributes;
+    if (!a || a.restored || ["unknown","unavailable"].includes(ctrl.state)) return {};
+    // Never serialize free text, entity IDs, raw attributes, templates or service data.
+    const keys = ["indoor_temperature","target_temperature","outdoor_temperature","fake_outdoor_temperature",
+      "pi_p_term","pi_i_term","price_offset_c","heps_applied_strength","heps_replacement_offset_c",
+      "thermal_learning_sessions","thermal_validated_sessions","thermal_confidence_percent"];
+    const data = Object.fromEntries(keys.filter(k => Number.isFinite(a[k])).map(k => [k,a[k]]));
+    if (Object.hasOwn(this._t.modes,a.mode) && typeof a.mode === "string") data.mode = a.mode;
+    if (["base","heps"].includes(a.control_strategy)) data.control_strategy = a.control_strategy;
+    return data;
+  }
+
+  _diagnostics(ctrl) {
+    const t = this._t, data = this._diagnosticData(ctrl);
+    if (!Object.keys(data).length) return `<section class="card">${t.noDecision}</section>`;
+    const a = ctrl.attributes;
+    return `<section class="card"><h2>${t.debug}</h2><p class="muted">${t.debugHelp}</p>
+      ${this._stat(t.computed,this._temp(data.fake_outdoor_temperature))}
+      ${this._stat(t.comfort,this._temp(data.indoor_temperature))}${this._stat(t.activeTarget,this._temp(data.target_temperature))}
+      ${this._stat(t.proportional,this._temp(data.pi_p_term))}${this._stat(t.integral,this._temp(data.pi_i_term))}
+      ${this._stat(t.priceOffset,this._temp(data.price_offset_c))}
+      ${this._stat(t.verified,esc(data.thermal_validated_sessions ?? "–"))}
+      <button class="btn" data-action="download-debug">${t.download}</button></section>
+      <div class="technical">${this._technical(ctrl,a,data.mode || "unknown")}</div>`;
+  }
+
+  _downloadDebug() {
+    const data = this._diagnosticData(this._state("control"));
+    if (!Object.keys(data).length) return;
+    const link = document.createElement("a");
+    link.download = "pumpsteer-diagnostics.json";
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)], {type:"application/json"}));
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href),1000);
+  }
+
   _render() {
     if (!this._hass) return;
     const t = this._t;
@@ -1917,6 +2132,7 @@ class PumpSteerPanel extends HTMLElement {
       this._loadStats();
       this._loadHistory();
     }
+    if (this._editor?.fields && this.shadowRoot.querySelector(".options-form")) return;
     const sig = this._signature();
     if (sig === this._lastSig || (this._confirm && this.shadowRoot.querySelector(".modal"))) return;
     this._lastSig = sig;
@@ -1926,8 +2142,10 @@ class PumpSteerPanel extends HTMLElement {
       .filter(({name}) => ["data-action", "data-key", "data-value", "data-dir", "data-focus"].includes(name))
       .map(({name, value}) => `[${name}="${CSS.escape(value)}"]`).join("");
     let body;
-    if (!ctrl && this._entityError) body = "";
+    if (this._view === "options" && this._hass.user?.is_admin && this._entries?.length) body = this._configuration();
+    else if (!ctrl && this._entityError) body = "";
     else if (!ctrl) body = `<section class="card muted" role="status">${this._entries === null ? t.loading : t.notFound}</section>`;
+    else if (this._view === "debug") body = this._diagnostics(ctrl);
     else if (this._view === "history") body = this._historySection() + this._savingsSection();
     else {
       const attrs = ctrl.attributes || {};
@@ -1967,7 +2185,7 @@ class PumpSteerPanel extends HTMLElement {
     return `<header><div class="masthead"><div class="title">${this._narrow ? "<ha-menu-button></ha-menu-button>" : ""}
       <span class="brand">${this._icon("heat-pump-outline")}</span><h1>${t.title}</h1>
       ${entries.length === 1 && entry?.title && entry.title !== t.title ? `<span class="entry-name">${esc(entry.title)}</span>` : ""}</div>${opts}</div>
-      ${entryTabs}<nav aria-label="${t.navigation}">${[["overview", t.overview], ["history", t.historyTab]].map(([view, label]) =>
+      ${entryTabs}<nav aria-label="${t.navigation}">${[["overview", t.overview], ["history", t.historyTab], ["debug",t.debug], ...(this._hass.user?.is_admin ? [["options",t.settings]] : [])].map(([view, label]) =>
         `<button class="nav-btn" data-action="view" data-value="${view}" aria-current="${this._view === view ? "page" : "false"}">${label}</button>`).join("")}</nav></header>`;
   }
 
@@ -2005,7 +2223,15 @@ class PumpSteerPanel extends HTMLElement {
       .entry-name { color:var(--secondary-text-color); padding-left:10px; border-left:1px solid var(--ps-border); overflow-wrap:anywhere; }
       .install { gap:7px; color:inherit; font-size:14px; text-decoration:none; padding:8px 10px; border-radius:9px; min-height:44px; }
       .install:hover, .nav-btn:hover { background:var(--ps-soft); }
-      nav { gap:8px; border-bottom:1px solid var(--ps-border); }
+      .options-form fieldset { border:0; margin:0; padding:0; min-width:0; }
+      .option-grid,.option-groups { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); gap:18px; margin:20px 0; }
+      .option-grid label { display:grid; gap:7px; align-content:start; overflow-wrap:anywhere; }
+      .option-grid input,.option-grid select,.option-grid textarea { width:100%; min-width:0; min-height:44px; border:1px solid var(--ps-border); border-radius:8px; padding:8px; background:var(--ps-card); color:inherit; font:inherit; }
+      .option-grid input[type=checkbox] { width:24px; accent-color:var(--ps-accent); margin:0; }
+      .option-grid .small { line-height:1.45; }
+      .options-form [role=alert]:empty { display:none; }
+      .option-groups button { text-align:left; height:auto; padding-block:14px; }
+      nav { flex-wrap:wrap; gap:8px; border-bottom:1px solid var(--ps-border); }
       .nav-btn { min-height:44px; border:0; border-bottom:3px solid transparent; background:transparent; padding:7px 15px; color:var(--secondary-text-color); font-weight:600; }
       .nav-btn[aria-current=page] { border-color:var(--ps-accent); color:var(--primary-text-color); }
       .entry-tabs { margin-bottom:8px; }
