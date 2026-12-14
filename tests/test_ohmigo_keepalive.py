@@ -220,3 +220,39 @@ def test_tenths_lost_during_unguarded_dispatch_requires_fresh_write(setup_push):
     assert not ready()
     attrs["max"] = 40
     assert not ready()
+
+
+def test_tenths_warning_once_per_outage_and_receiver(setup_push, caplog):
+    clock, _, entry = setup_push
+    entry.options["ohmigo_tenths"] = True
+    hass = _FakeHass(None)
+    runtime = {"tenths_receipt": (clock[0], "number.ohmigo_test", 21.5)}
+    hass.data = {"pumpsteer": {entry.entry_id: runtime}}
+    hass.states.get = lambda _: None
+    with caplog.at_level(logging.WARNING, logger=ohmigo.__name__):
+        for _ in range(4):
+            assert _push(hass, entry, None) is None
+            assert "tenths_receipt" not in runtime
+            clock[0] += timedelta(minutes=1)
+        assert not hass.services.calls
+        assert len(caplog.records) == 1
+        entry.options["ohmigo_entity"] = "number.second"
+        assert _push(hass, entry, None) is None
+        assert len(caplog.records) == 2
+        hass.states.get = lambda _: SimpleNamespace(
+            state="21.5",
+            attributes={
+                "min": -30,
+                "max": 40,
+                "step": 0.1,
+                "unit_of_measurement": "°C",
+            },
+        )
+        stamp = _push(hass, entry, None)
+        assert stamp == clock[0] and len(hass.services.calls) == 1
+        assert runtime["tenths_receipt"] == (stamp, "number.second", 21.5)
+        clock[0] += timedelta(minutes=5)
+        hass.states.get = lambda _: None
+        assert _push(hass, entry, stamp) is None
+        assert len(caplog.records) == 3
+        assert "tenths_receipt" not in runtime

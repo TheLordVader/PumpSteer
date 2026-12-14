@@ -181,3 +181,69 @@ def test_non_finite_measurements_cannot_corrupt_scores():
     observe(model, 60, indoor=float("nan"))
     assert model.shadow_diagnostics()["60"]["reason"] == "missing_sensor"
     json.dumps(model.shadow_state(), allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    ("signal", "reason"),
+    [
+        ({"solar_wm2": 150}, "solar_gain_suspected"),
+        ({"solar_high": True}, "solar_gain_suspected"),
+        ({"sensor_temps": {"room": 21.5}}, "localized_external_heat"),
+        ({"external_heat_observed": True}, "external_heat_observed"),
+        ({"external_afterheat_observed": True}, "external_afterheat_observed"),
+        ({"compressor_on": True}, "heatpump_active_during_brake"),
+        ({"sh_power_kw": 0.25}, "heatpump_active_during_brake"),
+    ],
+)
+def test_disturbance_excludes_shadow_without_mutating_learning(signal, reason):
+    model = fitted()
+    model.start_validation_session(START, 21, 1, sensor_temps={"room": 21})
+    observe(model, 0)
+    for minute in range(5, 61, 5):
+        now = START + timedelta(minutes=minute)
+        assert model.update_validation_session(now, 21, 1, **signal)
+        observe(model, minute)
+    for score in model.shadow_diagnostics().values():
+        assert score["reason"] == reason
+        assert score["interrupted"] == 1 and score["completed"] == 0
+        assert score["mae_c"] is None
+    assert model.validation_session_active and model.external_heat_rejections == 0
+    assert not model.end_validation_session(now, 21)
+    assert model.last_session_status == reason
+    assert model.external_heat_rejections == int(
+        reason != "heatpump_active_during_brake"
+    )
+
+
+def test_late_disturbance_keeps_completed_horizon_and_allows_next_episode():
+    model = fitted()
+    model.start_validation_session(START, 21, 1)
+    observe(model, 0)
+    for minute in range(5, 121, 5):
+        assert model.update_validation_session(
+            START + timedelta(minutes=minute),
+            21,
+            1,
+            solar_wm2=160 if minute == 65 else 0,
+        )
+        observe(model, minute)
+    scores = model.shadow_diagnostics()
+    assert scores["60"]["completed"] == 1
+    assert scores["120"]["interrupted"] == scores["180"]["interrupted"] == 1
+    model.end_validation_session(START + timedelta(minutes=120), 21)
+    model.end_shadow_episode()
+    model.start_validation_session(START + timedelta(minutes=125), 21, 1)
+    observe(model, 125)
+    assert model.shadow_diagnostics()["120"]["status"] == "pending"
+
+
+def test_transient_heatpump_activity_and_moderate_sun_allow_clean_target():
+    model = fitted()
+    model.start_validation_session(START, 21, 1, compressor_on=True)
+    observe(model, 0)
+    for minute in range(5, 61, 5):
+        assert model.update_validation_session(
+            START + timedelta(minutes=minute), 21, 1, compressor_on=False, solar_wm2=80
+        )
+        observe(model, minute)
+    assert model.shadow_diagnostics()["60"]["completed"] == 1

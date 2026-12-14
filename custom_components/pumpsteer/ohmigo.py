@@ -288,8 +288,13 @@ async def async_push_ohmigo(
 
     runtime.pop("tenths_receipt", None)
     if tenths and not supports_tenths(cur_state, new_val):
-        _LOGGER.warning("Ohmigo tenths unavailable or setpoint outside receiver range")
+        if runtime.get("tenths_warning_entity") != ohmigo_entity:
+            _LOGGER.warning(
+                "Ohmigo tenths unavailable or setpoint outside receiver range"
+            )
+            runtime["tenths_warning_entity"] = ohmigo_entity
         return None
+    runtime.pop("tenths_warning_entity", None)
 
     def receiver_valid():
         # The grant belongs to this write, never to a newly configured target.

@@ -297,6 +297,22 @@ class _ValidationSession:
     hp_telemetry_samples: int = 0
     hp_active_samples: int = 0
 
+    @property
+    def duration_minutes(self) -> float:
+        return (self.last_time.timestamp() - self.start_time.timestamp()) / 60.0
+
+    @property
+    def actual_drop(self) -> float:
+        return max(0.0, self.start_indoor - self.last_indoor)
+
+    @property
+    def delta_t_net_mean(self) -> float:
+        return self.delta_t_net_sum / max(1, self.sample_count)
+
+    @property
+    def solar_mean(self) -> float | None:
+        return self.solar_sum / self.solar_samples if self.solar_samples else None
+
 
 class ThermalModel:
     """Estimate and validate observed house cooling response during braking."""
@@ -1228,6 +1244,49 @@ class ThermalModel:
                 session.localized_heat_detected = True
         return True
 
+    def _disturbance_reason(
+        self, session: _ValidationSession, *, assess_window: bool
+    ) -> str | None:
+        """Read shared guards without committing or discarding learning samples."""
+        if (
+            assess_window
+            and session.hp_telemetry_samples
+            and session.hp_active_samples / session.hp_telemetry_samples
+            > _HP_ACTIVE_MAX_FRACTION
+        ):
+            return "heatpump_active_during_brake"
+        if session.localized_heat_detected:
+            return "localized_external_heat"
+        if session.external_heat_observed:
+            return "external_heat_observed"
+        if session.external_afterheat_observed:
+            return "external_afterheat_observed"
+        if session.peak_warming_slope > _WARMING_SLOPE_C_PER_HOUR:
+            return "external_heat_suspected"
+        if assess_window and session.delta_t_net_mean >= _MIN_NET_DELTA_T_C:
+            if session.last_indoor - session.start_indoor > _WARMING_NET_DRIFT_C:
+                return "external_heat_suspected"
+            kr = self.k_robust
+            if kr is not None:
+                predicted = (
+                    kr * session.delta_t_net_mean * (session.duration_minutes / 60.0)
+                )
+                if (
+                    predicted >= _ANOMALOUS_MIN_PREDICTED_DROP_C
+                    and session.actual_drop < _ANOMALOUS_DROP_RATIO * predicted
+                ):
+                    return "external_heat_suspected"
+        if (
+            session.solar_high_seen
+            or session.solar_peak >= _SOLAR_REJECT_WM2
+            or (
+                session.solar_mean is not None
+                and session.solar_mean >= _SOLAR_REJECT_WM2
+            )
+        ):
+            return "solar_gain_suspected"
+        return None
+
     def end_validation_session(self, now: datetime, indoor_temp: float) -> bool:
         """Finish a session, guard against external heat, and update clean k_robust.
 
@@ -1239,15 +1298,11 @@ class ThermalModel:
             return False
 
         # Do not attribute time after the last stable-brake observation.
-        duration_minutes = (
-            session.last_time.timestamp() - session.start_time.timestamp()
-        ) / 60.0
+        duration_minutes = session.duration_minutes
         if duration_minutes < _MIN_VALIDATION_SESSION_MINUTES:
             return False
-
-        net_rise = session.last_indoor - session.start_indoor
-        actual_drop = max(0.0, session.start_indoor - session.last_indoor)
-        delta_t_net_mean = session.delta_t_net_sum / max(1, session.sample_count)
+        actual_drop = session.actual_drop
+        delta_t_net_mean = session.delta_t_net_mean
 
         predicted_drop = self._predict_drop_with_k(
             session.prediction_k,
@@ -1256,72 +1311,15 @@ class ThermalModel:
             duration_minutes,
         )
 
-        # Evaluate solar irradiance guard first
-        solar_mean = (
-            session.solar_sum / session.solar_samples
-            if session.solar_samples > 0
-            else None
-        )
-        solar_rejected = session.solar_high_seen or (
-            solar_mean is not None
-            and (
-                session.solar_peak >= _SOLAR_REJECT_WM2
-                or solar_mean >= _SOLAR_REJECT_WM2
-            )
-        )
-
-        # Evaluate external-heat guards against net cooling driving temperature
-        existing_kr = self.k_robust
-        anomalous_flat = False
-        if existing_kr is not None and delta_t_net_mean >= _MIN_NET_DELTA_T_C:
-            pred_robust = max(
-                0.0, existing_kr * delta_t_net_mean * (duration_minutes / 60.0)
-            )
-            if (
-                pred_robust >= _ANOMALOUS_MIN_PREDICTED_DROP_C
-                and actual_drop < _ANOMALOUS_DROP_RATIO * pred_robust
-            ):
-                anomalous_flat = True
-
-        single_sensor_warming = (
-            net_rise > _WARMING_NET_DRIFT_C and delta_t_net_mean >= _MIN_NET_DELTA_T_C
-        ) or session.peak_warming_slope > _WARMING_SLOPE_C_PER_HOUR
-
-        hp_active_during_brake = (
-            session.hp_telemetry_samples > 0
-            and (session.hp_active_samples / session.hp_telemetry_samples)
-            > _HP_ACTIVE_MAX_FRACTION
-        )
-        if hp_active_during_brake:
-            self._last_session_status = "heatpump_active_during_brake"
-            self.discard_pending_samples()
-            return False
-        if session.localized_heat_detected:
-            self._external_heat_rejections += 1
-            self._last_session_status = "localized_external_heat"
-            self.discard_pending_samples()
-            return False
-        if session.external_heat_observed:
-            self._external_heat_rejections += 1
-            self._last_session_status = "external_heat_observed"
-            self.discard_pending_samples()
-            return False
-        if session.external_afterheat_observed:
-            self._external_heat_rejections += 1
-            self._last_session_status = "external_afterheat_observed"
-            self.discard_pending_samples()
-            return False
-        if single_sensor_warming or anomalous_flat:
-            self._external_heat_rejections += 1
-            self._last_session_status = "external_heat_suspected"
-            self.discard_pending_samples()
-            return False
-        if solar_rejected:
-            self._external_heat_rejections += 1
-            self._last_session_status = "solar_gain_suspected"
+        reason = self._disturbance_reason(session, assess_window=True)
+        if reason:
+            if reason != "heatpump_active_during_brake":
+                self._external_heat_rejections += 1
+            self._last_session_status = reason
             self.discard_pending_samples()
             return False
 
+        solar_mean = session.solar_mean
         if session.braking_samples:
             for sample in list(self._samples)[-session.braking_samples :]:
                 sample.validated_segment = True
@@ -1579,6 +1577,12 @@ class ThermalModel:
                     score.issue(None, None, reason)
                 return
 
+            if self._session is not None:
+                reason = self._disturbance_reason(self._session, assess_window=False)
+                if reason:
+                    for score in self._scores.values():
+                        score.issue(None, None, reason)
+                    return
             try:
                 self._shadow = self._freeze_shadow(
                     timestamp, indoor, outdoor, points, factor, depth, floor
@@ -1608,6 +1612,17 @@ class ThermalModel:
             return
         self._shadow_last = timestamp
         elapsed = (timestamp - forecast.start) / 60
+        if self._session is not None:
+            # Fractions and net drift need a full horizon. Latched flags do not.
+            due = any(
+                score.status == "pending"
+                and h <= elapsed <= h + THERMAL_SHADOW_TOLERANCE_MINUTES
+                for h, score in self._scores.items()
+            )
+            reason = self._disturbance_reason(self._session, assess_window=due)
+            if reason:
+                self.interrupt_shadow(reason)
+                return
         for h, score in self._scores.items():
             if score.status != "pending" or elapsed < h:
                 continue
