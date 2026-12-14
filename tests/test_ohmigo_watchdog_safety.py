@@ -595,3 +595,96 @@ def test_specific_source_list_latches_change_during_number_write(rig, monkeypatc
     assert [call[0] for call in receiver.calls] == ["number"]
     assert not receiver.active
     assert not watched
+
+
+@pytest.mark.parametrize("stage", ["number", "stabilize", "verify"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "clock",
+        "temperature",
+        "source",
+        "weights",
+        "restored",
+        "unit",
+        "lost",
+        "unknown_attribute",
+    ],
+)
+def test_report_clock_during_guarded_write(rig, monkeypatch, stage, change):
+    sensor, states, clock, manager, receiver = rig
+    entity = "sensor.outdoor"
+    original = states[entity]
+    original.attributes = {
+        "source_report_clock": "09:22:00",
+        "unit_of_measurement": "°C",
+    }
+    if stage == "verify":
+        states["switch.relay"].state = "on"
+    listeners = []
+
+    def subscribe(hass, entities, listener):
+        assert entity in entities
+        listeners.append(listener)
+        return lambda: listeners.remove(listener)
+
+    monkeypatch.setattr(relay_guard, "async_track_state_change_event", subscribe)
+    events = []
+    samples = []
+    monkeypatch.setattr(
+        sensor, "_send_savings_sample", lambda *args, **kwargs: samples.append(kwargs)
+    )
+
+    def report():
+        attrs = {**original.attributes, "source_report_clock": "09:23:00"}
+        attrs.update(
+            {
+                "source": {"selected_source": "sensor.other"},
+                "weights": {"source_weights": {"sensor.other": 1}},
+                "restored": {"restored": True},
+                "unit": {"unit_of_measurement": "°F"},
+                "unknown_attribute": {"quality": "bad"},
+            }.get(change, {})
+        )
+        value = {"temperature": "-3.2", "lost": "unavailable"}.get(
+            change, original.state
+        )
+        new = SimpleNamespace(state=value, attributes=attrs)
+        # Deliver both edges even if the current HA value has already recovered.
+        for old_state, new_state in ((original, new), (new, original)):
+            states[entity] = new_state
+            for listener in list(listeners):
+                events.append(new_state)
+                listener(
+                    SimpleNamespace(
+                        data={
+                            "entity_id": entity,
+                            "old_state": old_state,
+                            "new_state": new_state,
+                        }
+                    )
+                )
+            if change == "clock":
+                break
+
+    dispatch = sensor.hass.services.async_call
+    sleep = relay_guard.asyncio.sleep
+
+    async def write(domain, service, data, blocking=False):
+        await dispatch(domain, service, data, blocking)
+        if domain == "number" and stage == "number":
+            report()
+
+    async def wait(seconds):
+        if (stage, seconds) in (("stabilize", 2), ("verify", 3)):
+            report()
+        await sleep(seconds)
+
+    sensor.hass.services.async_call = write
+    monkeypatch.setattr(relay_guard.asyncio, "sleep", wait)
+    asyncio.run(update(sensor, manager))
+    assert events and not listeners
+    confirmed = manager.confirms_output(sensor._ohmigo_last_push, clock[0])
+    assert confirmed is (change == "clock")
+    assert samples[-1]["action_confirmed"] is confirmed
+    assert receiver.active is (stage == "verify" or change == "clock")

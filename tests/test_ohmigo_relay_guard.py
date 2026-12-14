@@ -534,3 +534,38 @@ def test_old_guard_cannot_activate_previous_target_during_reload(
     entry.options["ohmigo_relay_entity"] = replacement
     assert _run(manager.async_check("reload_pending")) == "disarmed"
     assert not _turn_on_calls(hass)
+
+
+@pytest.mark.parametrize("failure", ["error", "invalid", "removed"])
+def test_later_clock_report_cannot_restore_revoked_grant(
+    guard_setup, monkeypatch, failure
+):
+    _, _, guard = guard_setup
+    listeners = []
+
+    def track(hass, sources, callback):
+        listeners.append(callback)
+        return listeners.clear
+
+    monkeypatch.setattr(relay_guard, "async_track_state_change_event", track)
+    old = SimpleNamespace(state="0", attributes={"source_report_clock": "10:00"})
+    new = SimpleNamespace(state="0", attributes={"source_report_clock": "10:01"})
+    event = SimpleNamespace(data={"old_state": old, "new_state": new})
+
+    def check():
+        if failure == "error":
+            raise ValueError("unreadable input")
+        return failure != "invalid"
+
+    with guard.temperature_write(check, source_entities=("sensor.outdoor",)) as valid:
+        if failure == "error":
+            with pytest.raises(ValueError):
+                listeners[0](event)
+        elif failure == "removed":
+            listeners[0](SimpleNamespace(data={"old_state": old, "new_state": None}))
+        else:
+            listeners[0](event)
+        failure = None
+        listeners[0](event)
+        assert not valid()
+    assert not listeners

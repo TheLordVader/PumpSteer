@@ -15,8 +15,9 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [3.3.0-beta.3] — Outdoor sensor recovery
+## [3.3.0-beta.3] — Outdoor sensor recovery and Relay Guard
 
+- Preserve a guarded output receipt when only the temperature sensor’s `source_report_clock` changes during an otherwise valid write. Changes to values, sources or other attributes still interrupt confirmation.
 - Require two valid control cycles from the same primary outdoor sensor before leaving a working backup. If the backup fails, a valid primary still takes over immediately.
 - Accept a reporting backup when selecting an unavailable primary or enabling adaptation. Existing temperature and report age checks still apply.
 

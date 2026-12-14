@@ -19,7 +19,7 @@ from homeassistant.helpers.event import (
 
 from .const import DOMAIN, OHMIGO_RELAY_ENTITY
 from .settings import OHMIGO_DEFAULT_INTERVAL_MINUTES
-from .utils import safe_float
+from .utils import safe_float, temperature_from_state
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -57,6 +57,26 @@ def create_relay_guard(
     if not relay_entity:
         return None
     return OhmigoRelayGuard(hass, entry, relay_entity)
+
+
+def _report_clock_only(event) -> bool:
+    """Recognize a heartbeat without losing either edge of a transient change."""
+    data = getattr(event, "data", {})
+    old = data.get("old_state")
+    new = data.get("new_state")
+    if old is None or new is None or old.state != new.state:
+        return False
+
+    before = dict(old.attributes)
+    after = dict(new.attributes)
+    key = "source_report_clock"
+    return (
+        key in before
+        and key in after
+        and before.pop(key) != after.pop(key)
+        and before == after
+        and temperature_from_state(new) is not None
+    )
 
 
 class OhmigoRelayGuard:
@@ -102,7 +122,12 @@ class OhmigoRelayGuard:
         @callback
         def changed(event):
             nonlocal interrupted
+            if interrupted:
+                return
+            # Revoke first so a failed callback cannot leave a valid grant.
             interrupted = True
+            if _report_clock_only(event) and check():
+                interrupted = False
 
         def valid():
             return not interrupted and check()

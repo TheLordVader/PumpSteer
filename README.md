@@ -16,7 +16,7 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork candidate review
 
-[Review 3.3.0-beta.3 and the outdoor sensor recovery fix](docs/review/3.3.0-beta.3/README.md)
+[Review 3.3.0-beta.3 and the outdoor sensor and Relay Guard fixes](docs/review/3.3.0-beta.3/README.md)
 
 See how 3.3.0-beta.2 presents complementary heat in the indoor temperature card. [Candidate review and screenshots](docs/review/3.3.0-beta.2/README.md)
 
