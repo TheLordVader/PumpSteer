@@ -473,3 +473,47 @@ def test_unlimited_external_heat_sources_crud_shared_sensor_and_strategy_switch(
     assert flow.entry.options["control_strategy"] == "base"
     assert flow.entry.options["solar_radiation_entity"] == "sensor.solrum"
     assert len(flow.entry.options["external_heat_sources"]) == 4
+
+
+@pytest.mark.parametrize("outage", ["unknown", "unavailable"])
+def test_backup_covers_changed_primary_and_adaptive_activation(flow, outage):
+    from datetime import timedelta
+    from homeassistant.util import dt as dt_util
+
+    flow.hass.states["sensor.new"] = SimpleNamespace(state=outage, attributes={})
+    backup = SimpleNamespace(
+        state="0",
+        attributes={"unit_of_measurement": "°C"},
+        last_reported=dt_util.now() - timedelta(minutes=30),
+    )
+    flow.hass.states["sensor.backup"] = backup
+    values = {"basic": {**flow.entry.data, "real_outdoor_entity": "sensor.new"}}
+    assert (
+        step(flow, "basic_settings", values)["errors"]["base"] == "entity_unavailable"
+    )
+    values["additional_sources"] = {"outdoor_temp_entity_2": "sensor.backup"}
+    for attr, value in (("unit_of_measurement", "°F"), ("restored", True)):
+        backup.attributes[attr] = value
+        assert (
+            step(flow, "basic_settings", values)["errors"]["base"]
+            == "entity_unavailable"
+        )
+        backup.attributes.pop(attr)
+    backup.last_reported -= timedelta(hours=4)
+    assert (
+        step(flow, "basic_settings", values)["errors"]["base"] == "entity_unavailable"
+    )
+    backup.last_reported += timedelta(hours=4)
+    flow.entry.options = step(flow, "basic_settings", values)["data"]
+    assert flow.entry.options["real_outdoor_entity"] == "sensor.new"
+    assert flow.entry.options["outdoor_temp_entity_2"] == "sensor.backup"
+    enable = {"adaptive_control_enabled": True}
+    backup.state = "unknown"
+    assert (
+        step(flow, "advanced_optimization", enable)["errors"]["base"]
+        == "check_control_sources"
+    )
+    backup.state = "-2"
+    assert step(flow, "advanced_optimization", enable)["data"][
+        "adaptive_control_enabled"
+    ]

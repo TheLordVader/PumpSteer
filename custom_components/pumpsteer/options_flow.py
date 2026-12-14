@@ -8,6 +8,7 @@ import voluptuous as vol
 from homeassistant import config_entries, data_entry_flow
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.helpers.selector import selector
+from homeassistant.util import dt as dt_util
 
 from .const import (
     AUX_HEAT_CLIMATE_ENTITY,
@@ -47,8 +48,8 @@ from .notify import (
     recipient_selector,
 )
 from .extra_zones import zone_minimum_temperature
-from .temperature_inputs import INDOOR_AGE, INDOOR_KEYS, OUTDOOR_AGE
-from .utils import safe_float
+from .temperature_inputs import INDOOR_AGE, INDOOR_KEYS, OUTDOOR_AGE, report_cutoff
+from .utils import get_temperature, safe_float
 
 _LEGACY_AUX_KEYS = (
     AUX_TEMP_ENTITY_1,
@@ -81,7 +82,21 @@ OBSERVATIONS = "heatpump_observations"
 OUTDOOR_KEYS = ("real_outdoor_entity", "outdoor_temp_entity_2")
 
 
-def entity_errors(hass, values, *, required=(), optional=(), previous=None):
+def _live_outdoor_backup(hass, cfg):
+    primary, backup = (cfg.get(key) for key in OUTDOOR_KEYS)
+    if (
+        not isinstance(backup, str)
+        or not backup.startswith("sensor.")
+        or backup == primary
+    ):
+        return False
+    cutoff = report_cutoff(cfg, dt_util.now(), None, outdoor=True)
+    return get_temperature(hass, backup, cutoff) is not None
+
+
+def entity_errors(
+    hass, values, *, required=(), optional=(), previous=None, allow_backup=False
+):
     """Check newly selected entities. Required sources must be reporting a state."""
     errors = {}
     for key in (*required, *optional):
@@ -96,6 +111,12 @@ def entity_errors(hass, values, *, required=(), optional=(), previous=None):
         if state is None:
             errors[key] = "entity_not_found"
         elif key in required and state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            if (
+                allow_backup
+                and key == OUTDOOR_KEYS[0]
+                and _live_outdoor_backup(hass, values)
+            ):
+                continue
             errors[key] = "entity_unavailable"
     return errors
 
@@ -218,7 +239,12 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             OHMIGO_RELAY_ENTITY,
         )
         errors = entity_errors(
-            self.hass, cfg, required=required, optional=optional, previous=old
+            self.hass,
+            cfg,
+            required=required,
+            optional=optional,
+            previous=old,
+            allow_backup=True,
         )
         for group in (INDOOR_KEYS, OUTDOOR_KEYS):
             for key in group:
@@ -522,6 +548,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                 if entity_errors(
                     self.hass,
                     cfg,
+                    allow_backup=True,
                     required=(
                         INDOOR_KEYS[0],
                         OUTDOOR_KEYS[0],
