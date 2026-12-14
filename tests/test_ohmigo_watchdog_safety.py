@@ -99,6 +99,7 @@ async def update(sensor, manager):
 @pytest.mark.parametrize("replacement", [None, "number.other_output"])
 def test_output_changed_during_number_await_cannot_authorize_active(rig, replacement):
     sensor, states, clock, manager, receiver = rig
+    states["number.other_output"] = states["number.ohmigo_test"]
     original = sensor.hass.services.async_call
 
     async def scenario():
@@ -688,3 +689,31 @@ def test_report_clock_during_guarded_write(rig, monkeypatch, stage, change):
     assert confirmed is (change == "clock")
     assert samples[-1]["action_confirmed"] is confirmed
     assert receiver.active is (stage == "verify" or change == "clock")
+
+
+def test_reload_keeps_receiver_evidence_but_never_restores_a_grant(rig, monkeypatch):
+    from unittest.mock import AsyncMock
+    from homeassistant.helpers import restore_state
+
+    sensor, states, _, _, receiver = rig
+    entry = sensor._config_entry
+    entity = entry.options["ohmigo_entity"]
+    runtime = sensor.hass.data["pumpsteer"][entry.entry_id]
+    runtime["declared_receiver"] = entity
+    monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
+    snapshot = sensor.extra_restore_state_data.as_dict()
+    assert snapshot["declared_receiver"] == entity
+    del runtime["declared_receiver"]
+    sensor.hass.is_running = True
+    sensor.hass.bus = SimpleNamespace(async_listen_once=lambda *args: lambda: None)
+    entry.add_update_listener = lambda callback: lambda: None
+    sensor.async_get_last_state = AsyncMock(return_value=None)
+    sensor.async_get_last_extra_data = AsyncMock(
+        return_value=SimpleNamespace(as_dict=lambda: snapshot)
+    )
+    states[entity].attributes = {"unit_of_measurement": "°C", "min": -40, "max": 60}
+    asyncio.run(sensor.async_added_to_hass())
+    assert (
+        sensor.extra_state_attributes["ohmigo_resolution"]["status"] == "metadata_lost"
+    )
+    assert receiver.calls == [] and "receiver_receipt" not in runtime

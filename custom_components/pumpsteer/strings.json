@@ -94,15 +94,13 @@
               "ohmigo_interval_minutes": "Push interval",
               "modbus_service": "Home Assistant action",
               "modbus_payload_template": "YAML data template",
-              "modbus_interval_minutes": "Send interval",
-              "ohmigo_tenths": "Send tenths of a degree to Ohmigo"
+              "modbus_interval_minutes": "Send interval"
             },
             "data_description": {
               "ohmigo_interval_minutes": "Default 5 minutes. The current setpoint is resent when due to keep the Ohmigo watchdog active.",
               "modbus_service": "For example, mqtt.publish or modbus.write_register.",
               "modbus_payload_template": "Supply the action’s YAML data. The variable fake_temp contains the control temperature.",
-              "modbus_interval_minutes": "Default 5 minutes.",
-              "ohmigo_tenths": "Off sends 0.5 °C steps. On requires a 0.1 °C step in Home Assistant. Check the receiver first. Writes stop if support is lost. Physical resolution is unverified."
+              "modbus_interval_minutes": "Default 5 minutes."
             },
             "description": "Configure an additional output only if your installation uses it. It sends the control temperature to the receiver."
           },
@@ -321,8 +319,7 @@
       "check_control_sources": "Check the configured temperature and price sensors before enabling adaptation.",
       "positive_number": "Enter a number greater than zero.",
       "settings_changed": "These settings changed while this form was open. Review the updated values before saving.",
-      "at_least_one_entity": "Select at least one sensor or status entity for the heat source.",
-      "incompatible_tenths": "Select an available Ohmigo with °C, valid bounds and a 0.1 °C step."
+      "at_least_one_entity": "Select at least one sensor or status entity for the heat source."
     }
   },
   "entity": {

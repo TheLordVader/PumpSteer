@@ -695,3 +695,19 @@ test("passive thermal diagnostics use fixed horizons and exclude free text", () 
     assert.doesNotMatch(view,/19[.,]10/);
   }
 });
+
+test("automatic Ohmigo resolution shows limitations without exporting receiver data", () => {
+  for (const language of ["sv","en"]) {
+    const {p}=panel(language);
+    const r={status:"compatible",selected_step_c:0.1,declared_step:0.1,physical_verified:true,entity:"private"};
+    const ctrl={state:"0",attributes:{ohmigo_resolution:r}};
+    const safe=p._diagnosticData(ctrl);
+    assert.equal(safe.ohmigo_resolution.physical_verified,false);
+    assert.doesNotMatch(JSON.stringify(safe),/private/);
+    assert.match(p._ohmigoCard(safe),/0[.,]1 °C.*(inte verifierad|unverified)/s);
+    r.status="metadata_lost"; r.selected_step_c=null;
+    assert.match(p._ohmigoCard(p._diagnosticData(ctrl)),/Skrivning spärrad|Write blocked/);
+    r.status="private";
+    assert.equal(p._ohmigoCard(p._diagnosticData(ctrl)),"");
+  }
+});

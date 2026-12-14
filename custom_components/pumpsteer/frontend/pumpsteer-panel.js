@@ -2103,6 +2103,13 @@ class PumpSteerPanel extends HTMLElement {
       "thermal_prediction_mae_c","thermal_validation_mean_drop_c","thermal_validation_drop_count",
       "thermal_relative_prediction_error","thermal_expected_drop_c_per_hour"];
     const data = Object.fromEntries(keys.filter(k => Number.isFinite(a[k])).map(k => [k,a[k]]));
+    const r = a.ohmigo_resolution;
+    if (["compatible","legacy","unavailable","metadata_lost","step","unit","bounds","range"].includes(r?.status)) {
+      data.ohmigo_resolution = {
+        status:r.status, selected_step_c:[0.1,0.5].includes(r.selected_step_c) ? r.selected_step_c : null,
+        declared_step:Number.isFinite(r.declared_step) ? r.declared_step : null, physical_verified:false
+      };
+    }
     if (Object.hasOwn(this._t.modes,a.mode) && typeof a.mode === "string") data.mode = a.mode;
     if (["base","heps"].includes(a.control_strategy)) data.control_strategy = a.control_strategy;
     for (const h of [60,120,180]) {
@@ -2139,6 +2146,29 @@ class PumpSteerPanel extends HTMLElement {
       </section>`;
   }
 
+  _ohmigoCard(data) {
+    const r = data.ohmigo_resolution;
+    if (!r) return "";
+    const sv = this._t === TEXT.sv;
+    const reasons = {
+      compatible: sv ? "Kompatibel" : "Compatible",
+      legacy: sv ? "Äldre mottagare utan deklarerat steg" : "Legacy receiver without a declared step",
+      unavailable: sv ? "Mottagaren saknar giltigt aktuellt värde" : "No valid live receiver value",
+      metadata_lost: sv ? "Tidigare deklarerat steg saknas" : "Previously declared step missing",
+      step: sv ? "Steget stöds inte" : "Unsupported step",
+      unit: sv ? "Enheten måste vara °C" : "Unit must be °C",
+      bounds: sv ? "Ogiltigt intervall eller förskjutet steg" : "Invalid range or misaligned step",
+      range: sv ? "Senaste börvärdet låg utanför intervallet" : "Last setpoint outside range"
+    };
+    const number = v => v == null ? "–" : v.toLocaleString(this._lang,{maximumSignificantDigits:15});
+    const blocked = !["compatible","legacy"].includes(r.status);
+    return `<section class="card ohmigo"><h2>Ohmigo · ${sv ? "Automatisk upplösning" : "Automatic resolution"}</h2>
+      ${this._stat(sv ? "Deklarerat steg i HA" : "HA declared step",number(r.declared_step))}
+      ${this._stat(sv ? "Valt styrsteg" : "Selected step",r.selected_step_c ? number(r.selected_step_c)+" °C" : "–")}
+      <p>${blocked ? (sv ? "Skrivning spärrad. " : "Write blocked. ") : ""}${reasons[r.status]}.</p>
+      <p class="muted">${sv ? "Värmepumpens fysiska respons är inte verifierad." : "Physical heat pump response is unverified."}</p></section>`;
+  }
+
   _diagnostics(ctrl) {
     const t = this._t, data = this._diagnosticData(ctrl);
     if (!Object.keys(data).length) return `<section class="card">${t.noDecision}</section>`;
@@ -2150,6 +2180,7 @@ class PumpSteerPanel extends HTMLElement {
       ${this._stat(t.priceOffset,this._temp(data.price_offset_c))}
       ${this._stat(t.verified,esc(data.thermal_validated_sessions ?? "–"))}
       <button class="btn" data-action="download-debug">${t.download}</button></section>
+      ${this._ohmigoCard(data)}
       ${this._thermalForecast(data)}
       <div class="technical">${this._technical(ctrl,a,data.mode || "unknown")}</div>`;
   }
@@ -2196,6 +2227,7 @@ class PumpSteerPanel extends HTMLElement {
       const cfg = this._entries[this._entryIndex]?.sources;
       body = `<div class="overview-top">${this._hero(ctrl, a, mode, cfg)}${this._settings()}</div>
         <section class="insights">${this._sources(a, cfg)}${this._learning(a, cfg)}</section>
+        ${this._ohmigoCard(this._diagnosticData(ctrl))}
         ${this._plan(a)}<div class="technical">${this._technical(ctrl, a, mode)}</div>`;
     }
     this.shadowRoot.innerHTML = `${this._style()}<div class="page">${this._header()}

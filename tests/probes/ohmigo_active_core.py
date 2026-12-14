@@ -45,7 +45,6 @@ async def main():
         options={
             "indoor_temp_entity": "sensor.indoor",
             "real_outdoor_entity": "sensor.outdoor",
-            "ohmigo_tenths": tenths,
             "ohmigo_entity": "number.receiver",
             "ohmigo_relay_entity": "switch.relay",
             "ohmigo_interval_minutes": 5,
@@ -64,6 +63,9 @@ async def main():
     guard = relay_guard.OhmigoRelayGuard(hass, entry, "switch.relay")
     hass.data["pumpsteer"] = {entry.entry_id: {"relay_guard": guard}}
     sensor = PumpSteerSensor(hass, entry)
+    from custom_components.pumpsteer.ohmigo import watch_receiver
+
+    watch_receiver(hass, entry)
     sensor.async_write_ha_state = lambda: None
 
     async def prices(*args):
@@ -78,7 +80,12 @@ async def main():
     applied = [None]
     fail = [False]
 
-    caps = {"unit_of_measurement": "°C", "min": -60, "max": 60, "step": 0.1}
+    caps = {
+        "unit_of_measurement": "°C",
+        "min": -60,
+        "max": 60,
+        "step": 0.1 if tenths else 0.5,
+    }
     hass.states.async_set("number.receiver", "0", caps)
 
     async def number(call):
@@ -143,6 +150,30 @@ async def main():
         result["scenarios"].append("next_successful_write_requalifies")
         assert applied[0] == (-3.3 if tenths else -3.5)
         result["setpoint"] = applied[0]
+        from custom_components.pumpsteer.ohmigo import adaptive_output_ready
+
+        def ready():
+            return adaptive_output_ready(
+                hass,
+                entry,
+                entry.options,
+                sensor._ohmigo_last_push,
+                sensor._ohmigo_last_push,
+            )
+
+        assert ready()
+        hass.states.async_set(
+            "number.receiver", "0", {**caps, "friendly_name": "Updated"}
+        )
+        await hass.async_block_till_done()
+        assert ready()
+        hass.states.async_set(
+            "number.receiver", "0", {**caps, "step": 0.5 if tenths else 0.1}
+        )
+        hass.states.async_set("number.receiver", "0", caps)
+        await hass.async_block_till_done()
+        assert not ready()
+        result["scenarios"].append("step_round_trip_revokes_receipt")
         result["calls"] = calls
         result["physical_ack_verified"] = False
         print(json.dumps(result, indent=2))

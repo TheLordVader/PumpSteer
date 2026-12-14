@@ -656,7 +656,7 @@ def test_bad_price_metadata_is_rejected_before_save(flow, attrs):
     flow.hass.config_entries.async_update_entry.assert_not_called()
 
 
-def test_tenths_requires_explicit_compatible_receiver(flow):
+def test_ohmigo_has_no_resolution_option(flow):
     receiver = SimpleNamespace(
         state="1",
         attributes={"unit_of_measurement": "°C", "min": -40, "max": 60, "step": 0.5},
@@ -664,10 +664,18 @@ def test_tenths_requires_explicit_compatible_receiver(flow):
     flow.hass.states["number.out"] = receiver
     values = {
         "basic": {**flow.entry.data, "ohmigo_entity": "number.out"},
-        "output_settings": {"ohmigo_tenths": True},
     }
-    assert step(flow, "basic_settings", values)["errors"] == {
-        "base": "incompatible_tenths"
-    }
-    receiver.attributes["step"] = 0.1
-    assert step(flow, "basic_settings", values)["data"]["ohmigo_tenths"] is True
+    assert "ohmigo_tenths" not in step(flow, "basic_settings", values)["data"]
+
+
+def test_old_tenths_evidence_does_not_follow_replacement_receiver(flow):
+    flow.entry.options.update(ohmigo_entity="number.old", ohmigo_tenths=True)
+    flow.hass.states["number.new"] = SimpleNamespace(state="0", attributes={})
+    result = step(
+        flow,
+        "basic_settings",
+        {"basic": {**flow.entry.data, "ohmigo_entity": "number.new"}},
+    )
+    assert result["data"]["ohmigo_entity"] == "number.new"
+    assert "ohmigo_tenths" not in result["data"]
+    assert result["data"]["future_setting"] == {"keep": ["me"]}

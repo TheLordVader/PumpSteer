@@ -47,7 +47,6 @@ from .notify import (
     _notification_cooldown_minutes,
     recipient_selector,
 )
-from .ohmigo import supports_tenths
 from .extra_zones import zone_minimum_temperature
 from .temperature_inputs import (
     INDOOR_AGE,
@@ -237,7 +236,6 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             },
             "output_settings": {
                 "ohmigo_interval_minutes": INTERVAL,
-                "ohmigo_tenths": BOOLEAN,
                 "modbus_service": TEXT,
                 "modbus_payload_template": selector({"text": {"multiline": True}}),
                 "modbus_interval_minutes": INTERVAL,
@@ -306,19 +304,6 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             previous=old,
             allow_backup=True,
         )
-        if (
-            cfg.get("ohmigo_tenths") is True
-            and (
-                old.get("ohmigo_tenths") is not True
-                or cfg.get("ohmigo_entity") != old.get("ohmigo_entity")
-            )
-            and (
-                not cfg.get("ohmigo_entity")
-                or "ohmigo_entity" in errors
-                or not supports_tenths(self.hass.states.get(cfg["ohmigo_entity"]))
-            )
-        ):
-            errors["ohmigo_tenths"] = "incompatible_tenths"
         for group in (INDOOR_KEYS, OUTDOOR_KEYS):
             for key in group:
                 if (
@@ -399,7 +384,6 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         sections = self._sections(old)
         defaults = {
             SHOW_PANEL_OPTION: False,
-            "ohmigo_tenths": False,
             SHOW_ESTIMATED_SAVINGS_OPTION: True,
             NOTIFICATION_LEVEL_OPTION: "all",
             NOTIFICATION_COOLDOWN_OPTION: "0",
@@ -511,6 +495,9 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                 )
             errors.update(self._validate(cfg, old, obs, previous))
             if not errors:
+                if cfg.get("ohmigo_entity") != old.get("ohmigo_entity"):
+                    # RC.1 evidence belongs only to the original receiver.
+                    cfg.pop("ohmigo_tenths", None)
                 if obs or OBSERVATIONS in old:
                     cfg[OBSERVATIONS] = obs
                 return self._save_cfg(old, cfg)

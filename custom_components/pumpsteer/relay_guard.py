@@ -156,7 +156,6 @@ class OhmigoRelayGuard:
         return (
             cfg.get("ohmigo_entity"),
             configured_relay_entity(self.entry),
-            cfg.get("ohmigo_tenths") is True,
             safe_float(
                 cfg.get("ohmigo_interval_minutes", OHMIGO_DEFAULT_INTERVAL_MINUTES)
             ),

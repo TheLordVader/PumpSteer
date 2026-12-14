@@ -32,11 +32,17 @@ class _Template:
 def setup_sensor(monkeypatch):
     clock = [datetime(2026, 10, 11, 12, tzinfo=timezone.utc)]
     states = {
+        "number.ohmigo_test": SimpleNamespace(state="0", attributes={}),
+        "number.changed": SimpleNamespace(state="0", attributes={}),
         "sensor.indoor": SimpleNamespace(state="21", attributes={}),
         "sensor.outdoor": SimpleNamespace(state="-3.3", attributes={}),
         "switch.push": SimpleNamespace(state="on", attributes={}),
     }
-    hass = SimpleNamespace(states=SimpleNamespace(get=states.get), services=_Services())
+    hass = SimpleNamespace(
+        data={"pumpsteer": {"safe-mode-test": {}, "candidate": {}}},
+        states=SimpleNamespace(get=states.get),
+        services=_Services(),
+    )
     entry = SimpleNamespace(
         entry_id="safe-mode-test",
         data={},

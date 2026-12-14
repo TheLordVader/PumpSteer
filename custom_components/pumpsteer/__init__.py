@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN
 from .notify import async_setup_notifications
-from .ohmigo import clear_output_state
+from .ohmigo import clear_output_state, watch_receiver
 from .relay_guard import configured_relay_entity, create_relay_guard
 
 _LOGGER = logging.getLogger(__name__)
@@ -34,6 +34,8 @@ async def _async_sync_panel(
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Reload only when the optional relay entity itself changes."""
     runtime = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if isinstance(runtime, dict):
+        watch_receiver(hass, entry)
     if isinstance(runtime, dict) and (guard := runtime.get("relay_guard")) is not None:
         guard.output_configuration_changed()
     await _async_sync_panel(hass)
@@ -78,13 +80,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime["relay_guard"] = create_relay_guard(hass, entry)
 
     try:
+        watch_receiver(hass, entry)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         runtime["options_unsub"] = entry.add_update_listener(_async_options_updated)
         relay_guard = runtime["relay_guard"]
         if relay_guard is not None:
             relay_guard.async_start()
     except Exception:
-        for key in ("options_unsub", "notification_unsub"):
+        for key in ("options_unsub", "notification_unsub", "receiver_unsub"):
             callback = runtime.get(key)
             if callable(callback):
                 with suppress(Exception):
@@ -112,7 +115,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if relay_guard is not None:
             await relay_guard.async_stop()
 
-        for key in ("options_unsub", "notification_unsub"):
+        for key in ("options_unsub", "notification_unsub", "receiver_unsub"):
             callback = runtime.get(key)
             if callable(callback):
                 with suppress(Exception):

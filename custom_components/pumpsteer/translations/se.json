@@ -94,15 +94,13 @@
               "ohmigo_interval_minutes": "Sändningsintervall",
               "modbus_service": "Åtgärd i Home Assistant",
               "modbus_payload_template": "Mall för åtgärdsdata i YAML",
-              "modbus_interval_minutes": "Sändningsintervall",
-              "ohmigo_tenths": "Skicka tiondels grader till Ohmigo"
+              "modbus_interval_minutes": "Sändningsintervall"
             },
             "data_description": {
               "ohmigo_interval_minutes": "Standard är 5 minuter. Börvärdet skickas på nytt när intervallet löper ut för att hålla Ohmigos watchdog aktiv.",
               "modbus_service": "Exempelvis mqtt.publish eller modbus.write_register.",
               "modbus_payload_template": "Ange åtgärdens data i YAML. Variabeln fake_temp innehåller styrtemperaturen.",
-              "modbus_interval_minutes": "Standard är 5 minuter.",
-              "ohmigo_tenths": "Av ger 0,5 °C. På kräver 0,1 °C i Home Assistant. Kontrollera mottagaren först. Om stödet försvinner stoppas skrivningen. Fysisk upplösning är inte bekräftad."
+              "modbus_interval_minutes": "Standard är 5 minuter."
             },
             "description": "Välj en extra utgång endast om installationen behöver den. Utgången skickar styrtemperaturen till mottagaren."
           },
@@ -321,8 +319,7 @@
       "check_control_sources": "Kontrollera konfigurerade temperatur- och prisgivare innan du aktiverar adaptiv styrning.",
       "positive_number": "Ange ett tal större än noll.",
       "settings_changed": "Inställningarna ändrades medan formuläret var öppet. Kontrollera de nya värdena innan du sparar.",
-      "at_least_one_entity": "Välj minst en givare eller statusentitet för värmekällan.",
-      "incompatible_tenths": "Välj en tillgänglig Ohmigo med °C, giltigt intervall och steg 0,1 °C."
+      "at_least_one_entity": "Välj minst en givare eller statusentitet för värmekällan."
     }
   },
   "entity": {

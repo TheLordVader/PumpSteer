@@ -95,6 +95,10 @@ from .ohmigo import (
     adaptive_output_ready,
     async_push_ohmigo,
     ohmigo_setpoint,
+    declared_receiver,
+    restore_receiver,
+    uses_tenths,
+    receiver_diagnostics,
     output_destinations,
     output_receipts,
 )
@@ -359,6 +363,10 @@ class PumpSteerSensor(RestoreEntity):
     @property
     def extra_state_attributes(self) -> dict:
         attrs = dict(self._attributes)
+        if entity := self._cfg().get("ohmigo_entity"):
+            attrs["ohmigo_resolution"] = receiver_diagnostics(
+                self.hass, self._config_entry, entity
+            )
         if self._zone_diagnostics:
             attrs["extra_temperature_zones"] = self._zone_diagnostics
         if self._temperature_cycle is not None and self._input_temperatures:
@@ -451,6 +459,8 @@ class PumpSteerSensor(RestoreEntity):
             shadow = None
         zones = zone_restore_data(self._zone_diagnostics or self._zone_restore)
 
+        receiver = declared_receiver(self.hass, self._config_entry)
+
         class _BrakeData(ExtraStoredData):
             def __init__(
                 self,
@@ -480,6 +490,7 @@ class PumpSteerSensor(RestoreEntity):
                     _RESTORE_LAST_CONTROL_T: last_control.isoformat()
                     if last_control
                     else None,
+                    **({"declared_receiver": receiver} if receiver else {}),
                     "thermal_shadow": shadow,
                     "thermal_model": thermal,
                     _RESTORE_WAS_BRAKING: self.was_braking,
@@ -543,6 +554,7 @@ class PumpSteerSensor(RestoreEntity):
                     for key, value in last.attributes.items()
                     if key
                     not in (
+                        "ohmigo_resolution",
                         "thermal_shadow",
                         "temperature_sources",
                         "friendly_name",
@@ -560,6 +572,9 @@ class PumpSteerSensor(RestoreEntity):
             _LOGGER.warning("Base starting without saved ramp data", exc_info=True)
             data = {}
         if isinstance(data, dict) and data:
+            restore_receiver(
+                self.hass, self._config_entry, data.get("declared_receiver")
+            )
             # Older timestamps also record pre-brake/precool requests, so they
             # cannot prove that an expensive braking phase actually occurred.
             self._was_braking_last_cycle = data.get(_RESTORE_WAS_BRAKING) is True
@@ -778,10 +793,6 @@ class PumpSteerSensor(RestoreEntity):
             self._control_strategy_mode(self._options_snapshot), dt_util.now()
         )
         self._adaptive_transport_ok = False
-        if (previous.get("ohmigo_tenths") is True) != (
-            self._options_snapshot.get("ohmigo_tenths") is True
-        ):
-            self._confirmed_output_destinations.pop("ohmigo", None)
         destinations = output_destinations(self._options_snapshot)
         self._confirmed_output_destinations = {
             path: target
@@ -2261,7 +2272,7 @@ class PumpSteerSensor(RestoreEntity):
                 pi,
                 fraction,
                 ohmigo=bool(cfg.get("ohmigo_entity")),
-                tenths=cfg.get("ohmigo_tenths") is True,
+                tenths=uses_tenths(self.hass, self._config_entry, cfg),
             )
             if valid
             else base
@@ -4695,7 +4706,7 @@ class PumpSteerSensor(RestoreEntity):
                 )
                 oldest_reported_at = inputs.indoor_report_time
                 sent = {}
-                tenths = cfg.get("ohmigo_tenths") is True
+                tenths = uses_tenths(self.hass, self._config_entry, cfg)
                 for path in written:
                     sent[path] = (
                         (

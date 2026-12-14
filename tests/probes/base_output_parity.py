@@ -389,12 +389,12 @@ async def replay(
         }
         calls.append([clock.isoformat(), domain, service, dict(data), blocking])
         if domain == "number":
-            put(data["entity_id"], data["value"])
+            put(data["entity_id"], data["value"], states[data["entity_id"]].attributes)
 
     hass = SimpleNamespace(
         states=SimpleNamespace(get=states.get),
         is_running=False,
-        data={},
+        data={"pumpsteer": {name: {}}},
         services=SimpleNamespace(async_call=receive),
         bus=SimpleNamespace(async_listen_once=lambda *args: lambda: None),
     )
@@ -489,6 +489,11 @@ async def replay(
                 TEMP_IDS[3:], [inputs.get("out", 1.9), inputs.get("backup", -2.1)]
             ):
                 put(entity, value, {"unit_of_measurement": "°C"}, report)
+            put(
+                "number.receiver",
+                0,
+                {"unit_of_measurement": "°C", "min": -60, "max": 60, "step": 0.5},
+            )
             day = list(prices)
             if inputs.get("broken_prices"):
                 day[0] = None

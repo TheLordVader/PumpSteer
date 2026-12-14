@@ -103,13 +103,13 @@ def test_push_off_sends_nothing(setup_push, monkeypatch):
 
 
 @pytest.mark.parametrize("current_state", [None, "unknown", "unavailable", "invalid"])
-def test_missing_or_invalid_state_still_pushes(setup_push, current_state):
+def test_missing_or_invalid_state_blocks(setup_push, current_state):
     clock, logbook_calls, entry = setup_push
     hass = _FakeHass(current_state)
 
-    assert _push(hass, entry, None) == clock[0]
-    assert hass.services.calls == [_expected_call()]
-    assert len(logbook_calls) == 1
+    assert _push(hass, entry, None) is None
+    assert hass.services.calls == []
+    assert logbook_calls == []
 
 
 @pytest.mark.parametrize(
@@ -157,7 +157,7 @@ def test_both_transports_use_elapsed_minutes_at_dst(
 @pytest.mark.parametrize(
     "bad",
     [
-        {"step": 0.5},
+        {"step": 0.2},
         {"min": -10.05},
         {"max": 1},
         {"unit_of_measurement": "°F"},
@@ -226,13 +226,13 @@ def test_tenths_warning_once_per_outage_and_receiver(setup_push, caplog):
     clock, _, entry = setup_push
     entry.options["ohmigo_tenths"] = True
     hass = _FakeHass(None)
-    runtime = {"tenths_receipt": (clock[0], "number.ohmigo_test", 21.5)}
+    runtime = {"receiver_receipt": (clock[0], "number.ohmigo_test", 21.5)}
     hass.data = {"pumpsteer": {entry.entry_id: runtime}}
     hass.states.get = lambda _: None
     with caplog.at_level(logging.WARNING, logger=ohmigo.__name__):
         for _ in range(4):
             assert _push(hass, entry, None) is None
-            assert "tenths_receipt" not in runtime
+            assert "receiver_receipt" not in runtime
             clock[0] += timedelta(minutes=1)
         assert not hass.services.calls
         assert len(caplog.records) == 1
@@ -250,9 +250,62 @@ def test_tenths_warning_once_per_outage_and_receiver(setup_push, caplog):
         )
         stamp = _push(hass, entry, None)
         assert stamp == clock[0] and len(hass.services.calls) == 1
-        assert runtime["tenths_receipt"] == (stamp, "number.second", 21.5)
+        assert runtime["receiver_receipt"][:2] == (stamp, "number.second")
         clock[0] += timedelta(minutes=5)
         hass.states.get = lambda _: None
         assert _push(hass, entry, stamp) is None
         assert len(caplog.records) == 3
-        assert "tenths_receipt" not in runtime
+        assert "receiver_receipt" not in runtime
+
+
+@pytest.mark.parametrize("old", [None, False, True])
+def test_auto_resolution_round_trip_and_metadata_loss(setup_push, old):
+    clock, _, entry = setup_push
+    if old is not None:
+        entry.options["ohmigo_tenths"] = old
+    hass = _FakeHass(None)
+    runtime = {}
+    hass.data = {"pumpsteer": {entry.entry_id: runtime}}
+    attrs = {"min": -30, "max": 40, "step": 0.5, "unit_of_measurement": "°C"}
+    entity = entry.options["ohmigo_entity"]
+    hass.states.get = lambda _: SimpleNamespace(state="0", attributes=attrs)
+    stamp = None
+
+    def ready():
+        return ohmigo.adaptive_output_ready(hass, entry, entry.options, stamp, clock[0])
+
+    def push():
+        return asyncio.run(ohmigo.async_push_ohmigo(hass, entry, -3.27, stamp))
+
+    for step in (0.5, 0.1, 0.5):
+        attrs["step"] = step
+        assert not ready()
+        if stamp:
+            assert push() == stamp and not ready()
+        clock[0] += timedelta(minutes=5)
+        stamp = push()
+        assert ready()
+        assert ohmigo.receiver_diagnostics(hass, entry, entity) == {
+            "declared_step": step,
+            "selected_step_c": step,
+            "status": "compatible",
+            "physical_verified": False,
+        }
+    assert [c[2]["value"] for c in hass.services.calls] == [-3.5, -3.3, -3.5]
+    del attrs["step"]
+    assert not ready()
+    saved = ohmigo.declared_receiver(hass, entry)
+    runtime.clear()
+    ohmigo.restore_receiver(hass, entry, saved)
+    clock[0] += timedelta(minutes=5)
+    assert push() is None
+    assert ohmigo.receiver_diagnostics(hass, entry, entity)["status"] == "metadata_lost"
+    assert len(hass.services.calls) == 3
+
+
+def test_rc1_explicit_tenths_without_declaration_stays_blocked(setup_push):
+    _, _, entry = setup_push
+    entry.options["ohmigo_tenths"] = True
+    hass = _FakeHass("21")
+    assert _push(hass, entry, None) is None
+    assert not hass.services.calls

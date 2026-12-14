@@ -291,11 +291,12 @@ def test_guard_and_non_price_modes_retain_base(pair):
     from custom_components.pumpsteer.ohmigo import adaptive_output_ready
 
     now = candidate._ohmigo_last_push
-    candidate.hass.data = {"pumpsteer": {"candidate": {"relay_guard": guard}}}
+    runtime = candidate.hass.data["pumpsteer"]["candidate"]
+    runtime["relay_guard"] = guard
     assert not adaptive_output_ready(
         candidate.hass, candidate._config_entry, candidate._cfg(), now, now
     )
-    candidate.hass.data.clear()
+    del runtime["relay_guard"]
     cats[:] = ["normal"] * len(cats)
     original, adapted = tick(20.8)
     assert original == adapted and candidate.extra_state_attributes["mode"] == "normal"

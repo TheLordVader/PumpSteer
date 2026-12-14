@@ -379,6 +379,7 @@ def guarded_output(guard_setup, monkeypatch):
     hass, entry, manager = guard_setup
     manager._temperature_check = None
     manager._started = True
+    hass.states.set("number.output", SimpleNamespace(state="0", attributes={}))
     entry.options.update(ohmigo_entity="number.output", ohmigo_interval_minutes=5)
     hass.data = {"pumpsteer": {ENTRY_ID: {"relay_guard": manager}}}
     clock = [datetime(2026, 11, 1, tzinfo=UTC)]
@@ -573,7 +574,6 @@ def test_later_clock_report_cannot_restore_revoked_grant(
 
 def test_tenths_guard_requires_compatible_receiver_during_write(guarded_output):
     hass, entry, manager, clock, _, ready = guarded_output
-    entry.options["ohmigo_tenths"] = True
     receiver = SimpleNamespace(
         state="0",
         attributes={"unit_of_measurement": "°C", "step": 0.1, "min": -40, "max": 50},
@@ -590,16 +590,11 @@ def test_tenths_guard_requires_compatible_receiver_during_write(guarded_output):
         stamp = await send(None)
         assert ready(stamp)
         assert hass.services.calls[0][2]["value"] == -3.1
-        entry.options["ohmigo_tenths"] = False
-        manager.output_configuration_changed()
+        receiver.attributes["step"] = 0.5
         assert not ready(stamp)
-        entry.options["ohmigo_tenths"] = True
+        receiver.attributes["step"] = 0.1
         assert not ready(stamp)
         clock[0] += timedelta(minutes=5)
-        receiver.attributes["step"] = 0.5
-        assert await send(stamp) is None
-        assert len(hass.services.calls) == 2
-        receiver.attributes["step"] = 0.1
         hass.services.on_call = lambda _: receiver.attributes.update(step=0.5)
         changed = await send(stamp)
         assert not ready(changed)
