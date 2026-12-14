@@ -14,7 +14,9 @@ It reduces energy costs during peak price hours while maintaining indoor comfort
 
 Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://johanalvedal.github.io/PumpSteer/)**
 
-### Fork prerelease review
+### Fork candidate review
+
+[Review 3.3.0-beta.3 and the outdoor sensor recovery fix](docs/review/3.3.0-beta.3/README.md)
 
 See how 3.3.0-beta.2 presents complementary heat in the indoor temperature card. [Candidate review and screenshots](docs/review/3.3.0-beta.2/README.md)
 

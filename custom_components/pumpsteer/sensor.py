@@ -233,7 +233,7 @@ class PumpSteerSensor(RestoreEntity):
         self._remove_start_listener = None
         self._temperature_unloaded = False
         self._temperature_cycle = None
-        self._primary_recovery = 0
+        self._recovering_primary: Optional[str] = None
         self._update_in_progress = False
         self._options_update_pending = False
 
@@ -709,7 +709,7 @@ class PumpSteerSensor(RestoreEntity):
         self._watch_zone_entities(frozenset())
         self._schedule_zone_alarm(None, dt_util.now())
         self._temperature_cycle = None
-        self._primary_recovery = 0
+        self._recovering_primary = None
         pending = list(getattr(self, "_zone_notify_tasks", {}).values())
         for _, task in pending:
             task.cancel()
@@ -1577,13 +1577,16 @@ class PumpSteerSensor(RestoreEntity):
         previous = self._temperature_cycle
         backup = cfg.get("outdoor_temp_entity_2")
         was_backup = bool(previous and backup and previous.outdoor_entity == backup)
+        primary = cfg.get("real_outdoor_entity")
         inputs = self._read_temperature_inputs(
-            cfg, prefer_backup=was_backup and self._primary_recovery < 1
+            cfg, prefer_backup=was_backup and self._recovering_primary != primary
         )
-        if was_backup and inputs.primary_good and inputs.backup_good:
-            self._primary_recovery += 1
-        else:
-            self._primary_recovery = 0
+        # Only the same primary can complete its second valid cycle.
+        self._recovering_primary = (
+            primary
+            if was_backup and inputs.outdoor_entity == backup and inputs.primary_good
+            else None
+        )
         if previous and inputs.source_identity != previous.source_identity:
             self._thermal_model.cancel_validation_session()
             self._thermal_model.record_temp(now, None)

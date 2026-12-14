@@ -392,3 +392,39 @@ def test_relay_watches_reported_components_of_single_composite(control, monkeypa
         "sensor.two",
         "sensor.outdoor",
     }
+
+
+@pytest.mark.parametrize("backup_available", [True, False])
+def test_new_primary_needs_its_own_recovery_cycles(control, backup_available):
+    sensor, states, clock = control
+    entry = sensor._config_entry
+    entry.options.update(
+        outdoor_temp_entity_2="sensor.backup",
+        indoor_temp_entity_2="sensor.room2",
+        indoor_temp_weight_1=3,
+    )
+    for name, value in (("backup", "-4"), ("new", "-2"), ("room2", "17")):
+        states[f"sensor.{name}"] = SimpleNamespace(
+            state=value, attributes={}, last_reported=clock[0], last_changed=clock[0]
+        )
+    _report(states, clock)
+    for value in ("unavailable", "-3.3"):
+        states["sensor.outdoor"].state = value
+        states["sensor.outdoor"].last_reported = clock[0]
+        asyncio.run(sensor.async_update())
+        assert sensor.extra_state_attributes["outdoor_temperature"] == -4
+        clock[0] += timedelta(minutes=1)
+
+    if not backup_available:
+        states["sensor.backup"].state = "unavailable"
+    entry.options["real_outdoor_entity"] = "sensor.new"
+    asyncio.run(sensor.async_options_update_listener(sensor.hass, entry))
+    assert sensor.extra_state_attributes["indoor_temperature"] == 20
+    assert sensor.extra_state_attributes["outdoor_temperature"] == (
+        -4 if backup_available else -2
+    )
+
+    # A second valid cycle can reuse the same sparse sensor report.
+    clock[0] += timedelta(minutes=1)
+    asyncio.run(sensor.async_update())
+    assert sensor.extra_state_attributes["outdoor_temperature"] == -2

@@ -15,6 +15,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.3.0-beta.3] — Outdoor sensor recovery
+
+- Require two valid control cycles from the same primary outdoor sensor before leaving a working backup. If the backup fails, a valid primary still takes over immediately.
+
 ## [3.3.0-beta.2] — Complementary heat steering and visibility
 
 - Let overlapping fireplace episodes and residual heat share a single heat replacement adjustment during neutral price control. Use the strongest valid local estimate as a cap, credit the existing PI reduction and keep following comfort across source transitions.
