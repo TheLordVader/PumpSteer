@@ -616,3 +616,64 @@ test("the indoor card separates detected heat, residual heat and applied replace
     assert.ok(!html.includes(applied));
   }
 });
+
+test("settings use only the selected entry's native HA flow and require admin", async () => {
+  const {p, click} = panel();
+  const calls = [];
+  p._hass.callApi = async (method,path,data) => {
+    calls.push({method,path,data});
+    if (method === "DELETE") return;
+    if (data.handler) return {type:"menu",handler:"house",flow_id:"A"};
+    return {type:"form",handler:"house",flow_id:"A",step_id:"basic_settings",
+      data_schema:[{name:"basic",schema:[{name:"indoor_temp_entity",selector:{entity:{domain:["sensor"]}},
+        description:{suggested_value:'sensor.<script>'}}]}]};
+  };
+  p._hass.callWS = async () => ({resources:{"component.pumpsteer.options.step.basic_settings.sections.basic.data.indoor_temp_entity":"Indoor"}});
+  p._hass.user.is_admin = false;
+  await click("edit-options",{value:"basic"});
+  assert.equal(calls.length,0);
+  p._hass.user.is_admin = true;
+  await click("view",{value:"options"});
+  await click("edit-options",{value:"basic"});
+  assert.deepEqual(calls.map(c=>c.data),[{handler:"house"},{next_step_id:"basic_settings"}]);
+  assert.match(p._configuration(), /sensor.&lt;script&gt;/);
+  await click("view",{value:"history"});
+  assert.equal(calls.at(-1).method,"DELETE");
+  assert.equal(p._editor,null);
+});
+
+test("only typed diagnostic fields leave the panel, restored values are excluded", () => {
+  const {p} = panel();
+  const ctrl = {state:"0",attributes:{mode:"normal",indoor_temperature:0,control_strategy:"heps",
+    pi_p_term:"secret",heps_reason:"internal",entity_id:"sensor.room",price_offset_c:["secret"]}};
+  assert.deepEqual(p._diagnosticData(ctrl),{indoor_temperature:0,mode:"normal",control_strategy:"heps"});
+  ctrl.attributes.restored=true;
+  assert.deepEqual(p._diagnosticData(ctrl),{});
+});
+
+for (const failure of ["settings_changed","lost"]) {
+  test("discard stale settings after " + failure, async () => {
+    const {p} = panel();
+    const before = globalThis.window;
+    globalThis.window = {confirm:()=>true};
+    try {
+      const field = {name:"indoor_temp_weight_1",selector:{number:{}}};
+      p.shadowRoot.querySelector = () => ({reportValidity:()=>true,querySelector:()=>({}),
+        elements:{namedItem:()=>({value:"60",valueAsNumber:60})}});
+      let saves=0;
+      p._hass.callApi = async (method,path,data) => {
+        if (method==="DELETE") return;
+        saves++;
+        assert.deepEqual(data,{basic:{indoor_temp_weight_1:60}});
+        if (failure==="lost") throw Error();
+        return {type:"form",errors:{base:failure}};
+      };
+      p._editor={id:"house",group:"basic",path:"test",hass:p._hass,fields:[field],labels:{}};
+      await p._saveOptions();
+      await p._saveOptions();
+      assert.equal(saves,1);
+      assert.equal(p._editor,null);
+      assert.ok(p._actionError);
+    } finally { globalThis.window=before; }
+  });
+}

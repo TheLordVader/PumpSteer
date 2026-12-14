@@ -15,6 +15,16 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.0-rc.1] — Combined release candidate
+
+- Combine the sensor contracts, optional Ohmigo tenths and sidebar settings branches based on 3.3.0-beta.3.
+- Preserve half-degree dispatch by default, entity identifiers and stored learning records.
+
+## [3.3.0-beta.6] — Sidebar settings and diagnostics
+
+- Edit six settings groups through Home Assistant's existing administrator options flow. Preserve native validation, translations and conflict checks.
+- View PI contributions and thermal validation counts. Download selected diagnostic values locally.
+
 ## [3.3.0-beta.5] — Optional Ohmigo tenths
 
 - Keep legacy half-degree output by default. Allow upstream decimal rounding for explicitly selected compatible Celsius receivers.

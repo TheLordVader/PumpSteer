@@ -3,7 +3,7 @@ from typing import Final, List
 
 _LOGGER = logging.getLogger(__name__)
 
-PUMPSTEER_VERSION: Final[str] = "3.3.0-beta.5"
+PUMPSTEER_VERSION: Final[str] = "3.4.0-rc.1"
 # Retain the Base startup grace before accepting already-live temperatures.
 STARTUP_REPORT_GRACE_MINUTES: Final[int] = 5
 
