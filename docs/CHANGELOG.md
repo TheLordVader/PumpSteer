@@ -15,6 +15,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.0-rc.2] — Automatic Ohmigo resolution and review fixes
+
+- Exclude disturbed passive forecasts using the existing thermal learning guards. Keep completed horizons and stored learning.
+- Warn once per blocked Ohmigo episode while continuing to validate every due attempt.
+- Replace the resolution switch with automatic 0.1 or 0.5 °C selection. A receiver declaring valid tenths now gets tenths even if RC.1 had the switch off. Legacy numeric receivers without a declared step retain half degrees. Missing live values, lost declarations and incompatible ranges block writes. Changed capabilities require a new receipt.
+- Show HA declarations, the selected step and limitations in the sidebar and diagnostics. Physical response remains unverified.
+
+---
+
 ## [3.4.0-rc.1] — Combined release candidate
 
 - Combine the sensor contracts, optional Ohmigo tenths and sidebar settings branches based on 3.3.0-beta.3.

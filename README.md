@@ -16,6 +16,8 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork candidate review
 
+[3.4.0-rc.2 · Automatic Ohmigo resolution and focused review](docs/review/3.4.0-rc.2/README.md)
+
 [3.4.0-rc.1 · Combined candidate and Antigravity review](docs/review/3.4.0-rc.1/README.md)
 
 [Review 3.3.0-beta.6 – Sidebar settings and diagnostics](docs/review/3.3.0-beta.6/README.md)

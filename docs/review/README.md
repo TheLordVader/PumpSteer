@@ -1,5 +1,6 @@
 # PumpSteer prerelease reviews
 
+- [3.4.0-rc.2](3.4.0-rc.2/README.md) covers automatic Ohmigo resolution, warning suppression and passive forecast filtering.
 - [3.4.0-rc.1](3.4.0-rc.1/README.md) combines the three development candidates with passive thermal validation.
 - [3.2.0-beta.3](3.2.0-beta.3/README.md) covers strategy restoration, source profiles, solar learning and the panel.
 - [3.0.0-beta.11](3.0.0-beta.11/README.md) covers the migration fix for direct upgrades from official v2.3.0.
