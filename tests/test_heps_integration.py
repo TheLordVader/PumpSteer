@@ -768,3 +768,31 @@ def test_snow_covered_solar_sensor_cannot_hide_forecast_sun(request):
     states["sensor.sun"].last_reported = now
     sensor._last_forecast_points = []
     assert sensor._current_solar_wm2(cfg, now) == (0, None)
+
+
+def test_heps_frozen_forecasts_are_passive_through_comfort_release(
+    request, monkeypatch
+):
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+    sensor._thermal_model.restore_k(0.01)
+    _set_intervals(sensor, [5.0] * 12 + [1.0] * 16, clock[0])
+
+    def advance(temp):
+        clock[0] += timedelta(minutes=1)
+        states["sensor.indoor"].state = str(temp)
+        for key in ("sensor.indoor", "sensor.outdoor"):
+            states[key].last_reported = clock[0]
+        asyncio.run(sensor.async_update())
+        return sensor.extra_state_attributes
+
+    for _ in range(25):
+        a = advance(21)
+    assert a["mode"] == MODE_BRAKING
+    assert a["thermal_shadow"]["60"]["predicted_indoor_c"] == 20.81
+    for _ in range(60):
+        a = advance(20.9)
+    assert a["thermal_shadow"]["60"]["completed"] == 1
+    assert a["thermal_shadow"]["60"]["actual_c"] == 0.1
+    a = advance(19.5)
+    assert a["mode"] == MODE_PI
+    assert a["thermal_shadow"]["120"]["reason"] == "comfort_floor"

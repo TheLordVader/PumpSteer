@@ -196,6 +196,7 @@ class PumpSteerSensor(RestoreEntity):
     # Display-only / per-source diagnostic blobs; keep out of the recorder database.
     _unrecorded_attributes = frozenset(
         {
+            "thermal_shadow",
             "price_plan",
             "extra_temperature_zones",
             "external_heat_sensor_health",
@@ -414,6 +415,8 @@ class PumpSteerSensor(RestoreEntity):
             "thermal_learning_sessions": model.learning_sessions,
             "thermal_validated_sessions": model.validated_sessions,
             "thermal_validation_basis": VALIDATION_BASIS,
+            "thermal_validation_drop_count": model.validation_drop_count,
+            "thermal_validation_mean_drop_c": model.validation_mean_drop,
             "thermal_prediction_mae_c": model.prediction_mae,
             "thermal_clean_sessions_json": json.dumps(model.export_clean_sessions()),
             "thermal_oos_errors_json": json.dumps(model.export_oos_errors()),
@@ -441,6 +444,11 @@ class PumpSteerSensor(RestoreEntity):
         thermal = self._thermal_restore_attributes()
         thermal["braking_samples"] = self._thermal_model.export_braking_samples()
         thermal["room_observations_v1"] = self._external_heat.export_observations()
+        try:
+            shadow = self._thermal_model.shadow_state()
+        except Exception:
+            _LOGGER.exception("Could not save thermal shadow diagnostics")
+            shadow = None
         zones = zone_restore_data(self._zone_diagnostics or self._zone_restore)
 
         class _BrakeData(ExtraStoredData):
@@ -472,6 +480,7 @@ class PumpSteerSensor(RestoreEntity):
                     _RESTORE_LAST_CONTROL_T: last_control.isoformat()
                     if last_control
                     else None,
+                    "thermal_shadow": shadow,
                     "thermal_model": thermal,
                     _RESTORE_WAS_BRAKING: self.was_braking,
                     _RESTORE_BRAKE_RAMP: self.brake_ramp,
@@ -534,6 +543,7 @@ class PumpSteerSensor(RestoreEntity):
                     for key, value in last.attributes.items()
                     if key
                     not in (
+                        "thermal_shadow",
                         "temperature_sources",
                         "friendly_name",
                         "heatpump_advice",
@@ -582,6 +592,10 @@ class PumpSteerSensor(RestoreEntity):
                         if key in thermal and key not in _RESTORE_ONLY_THERMAL_KEYS
                     }
                 )
+            try:
+                self._thermal_model.restore_shadow(data.get("thermal_shadow"))
+            except Exception:
+                _LOGGER.exception("Could not restore thermal shadow diagnostics")
             snapshot = data.get("adaptive_recovery_json")
             if type(snapshot) is str and len(snapshot) <= 1024:
                 self._recovery_snapshot = snapshot
@@ -673,6 +687,12 @@ class PumpSteerSensor(RestoreEntity):
                         "thermal_validated_sessions", 0
                     ),
                     prediction_mae=self._attributes.get("thermal_prediction_mae_c"),
+                    validation_drop_count=self._attributes.get(
+                        "thermal_validation_drop_count"
+                    ),
+                    validation_mean_drop=self._attributes.get(
+                        "thermal_validation_mean_drop_c"
+                    ),
                     validation_basis=self._attributes.get("thermal_validation_basis"),
                     last_prediction_error=self._attributes.get(
                         "thermal_last_prediction_error_c"
@@ -1293,6 +1313,7 @@ class PumpSteerSensor(RestoreEntity):
         heating_demand_c: float = 0.0,
     ) -> Dict[str, Any]:
         """Return standard attributes included in all modes."""
+        expected_drop = self._thermal_model.expected_drop_rate(indoor, outdoor)
         return {
             "control_strategy": self._control_strategy,
             "heating_demand_c": round(heating_demand_c, 2),
@@ -1347,6 +1368,20 @@ class PumpSteerSensor(RestoreEntity):
                 round(self._thermal_model.prediction_mae, 3)
                 if self._thermal_model.prediction_mae is not None
                 else None
+            ),
+            "thermal_validation_drop_count": self._thermal_model.validation_drop_count,
+            "thermal_validation_mean_drop_c": (
+                round(self._thermal_model.validation_mean_drop, 3)
+                if self._thermal_model.validation_mean_drop is not None
+                else None
+            ),
+            "thermal_relative_prediction_error": (
+                round(self._thermal_model.relative_prediction_error, 2)
+                if self._thermal_model.relative_prediction_error is not None
+                else None
+            ),
+            "thermal_expected_drop_c_per_hour": (
+                round(expected_drop, 3) if expected_drop is not None else None
             ),
             "thermal_last_prediction_error_c": (
                 round(self._thermal_model.last_prediction_error, 3)
@@ -1409,6 +1444,36 @@ class PumpSteerSensor(RestoreEntity):
             "thermal_external_heat_rejections": self._thermal_model.external_heat_rejections,
             "thermal_last_session_status": self._thermal_model.last_session_status,
         }
+
+    def _report_shadow(self, reason, now=None):
+        """Post-output diagnostics only. Never fetch weather or write a receiver."""
+        model = self._thermal_model
+        try:
+            attrs = self._attributes
+            if now is not None and reason == "comfort_floor":
+                model.record_shadow_release(now, attrs["indoor_temperature"])
+            if (
+                now is not None
+                and reason == "active"
+                and attrs.get("mode") == MODE_BRAKING
+            ):
+                model.observe_shadow(
+                    now,
+                    attrs["indoor_temperature"],
+                    attrs["outdoor_temperature"],
+                    self._last_forecast_points,
+                    attrs["brake_factor"],
+                    attrs["price_offset_c"],
+                    attrs["comfort_floor_c"],
+                )
+            elif self._was_braking_last_cycle:
+                model.interrupt_shadow(reason)
+            else:
+                model.end_shadow_episode(reason)
+            attrs["thermal_shadow"] = model.shadow_summary()
+        except Exception:
+            _LOGGER.exception("Thermal shadow diagnostics failed")
+            self._attributes["thermal_shadow"] = {"status": "diagnostic_error"}
 
     def _update_thermal_learning(
         self,
@@ -1544,6 +1609,10 @@ class PumpSteerSensor(RestoreEntity):
                 "controller_state": controller_state,
             }
 
+        self._report_shadow(
+            "missing_sensor" if reason_code == "missing_temperatures" else "safe_mode"
+        )
+
     def _reset_controller_state(self, now: datetime) -> None:
         """Clear PI memory and brake/preheat ramps (clean controller start)."""
         self._restored_ramp_pending = False
@@ -1593,6 +1662,15 @@ class PumpSteerSensor(RestoreEntity):
             if was_backup and inputs.outdoor_entity == backup and inputs.primary_good
             else None
         )
+        if previous and (
+            inputs.source_identity != previous.source_identity
+            or inputs.indoor_composition != previous.indoor_composition
+        ):
+            self._report_shadow(
+                "missing_sensor"
+                if inputs.indoor is None or inputs.outdoor is None
+                else "temperature_sources_changed"
+            )
         if previous and inputs.source_identity != previous.source_identity:
             self._thermal_model.cancel_validation_session()
             self._thermal_model.record_temp(now, None)
@@ -1872,6 +1950,7 @@ class PumpSteerSensor(RestoreEntity):
                         "last_error": str(err),
                         "last_updated": dt_util.now().isoformat(),
                     }
+                    self._report_shadow("update_error")
                 # Passive annotation after Base has completed its output path.
                 self._observe_zones()
                 try:
@@ -4692,6 +4771,18 @@ class PumpSteerSensor(RestoreEntity):
         elif self._adaptive_inputs is not None:
             self._recovery.interrupt()
             self._experience.start = None
+
+        if self._attributes.get("status") == "ok":
+            reason = self._thermal_learning_reason
+            if self._options_update_pending or cfg != self._cfg():
+                reason = "settings_changed"
+            elif not action_confirmed:
+                reason = "unconfirmed_output"
+            elif extra.get("external_heat_active") or extra.get(
+                "external_heat_afterheat"
+            ):
+                reason = "external_heat"
+            self._report_shadow(reason, now)
 
 
 class PumpSteerInputTemperatureSensor(SensorEntity):

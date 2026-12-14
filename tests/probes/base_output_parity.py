@@ -279,7 +279,7 @@ async def simulate(source, stubs, profile, restores):
                 profile,
                 restores,
                 *scenario,
-                forecast_calls=1 if source == ROOT else 2,
+                forecast_calls=1 if source == ROOT or "strategy" in profile else 2,
             )
         )
     return all_rows
@@ -322,6 +322,8 @@ async def replay(
         "adaptive_braking_enabled": False,
         "thermal_intelligence_enabled": False,
     }
+    if "strategy" in profile:
+        options["control_strategy"] = profile["strategy"]
     if name == "grace_boundary":
         for key in (
             "indoor_temp_entity_2",
@@ -552,6 +554,11 @@ async def replay(
                 "calls": list(calls),
             }
         )
+        if "strategy" in profile:
+            all_rows[-1].update(
+                strategy=attrs.get("control_strategy"),
+                heps={k: v for k, v in attrs.items() if k.startswith("heps_")},
+            )
     return all_rows
 
 
@@ -562,6 +569,9 @@ def main():
     parser.add_argument("--worker", nargs=2, type=Path, metavar=("SOURCE", "STUBS"))
     parser.add_argument("--restores", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--reference", type=Path)
+    parser.add_argument(
+        "--fork-strategy", choices=("base", "heps"), help=argparse.SUPPRESS
+    )
     args = parser.parse_args()
     profile = DEFAULT.copy()
     if args.profile:
@@ -570,6 +580,8 @@ def main():
             raise ValueError("unknown numeric profile key")
         profile.update(supplied)
     if args.worker:
+        if args.fork_strategy:
+            profile.update(strategy=args.fork_strategy, weights=[60, 30, 10])
         restores = (
             json.loads(args.restores.read_text())
             if args.restores and args.restores.exists()

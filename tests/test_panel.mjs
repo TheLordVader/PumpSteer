@@ -677,3 +677,21 @@ for (const failure of ["settings_changed","lost"]) {
     } finally { globalThis.window=before; }
   });
 }
+
+test("passive thermal diagnostics use fixed horizons and exclude free text", () => {
+  for (const language of ["sv","en"]) {
+    const {p} = panel(language);
+    const ctrl = {state:"1",attributes:{thermal_relative_prediction_error:0.23,thermal_shadow:{
+      60:{status:"complete",predicted_indoor_c:20.8,error_c:-0.1,source:"constant",reason:"private"},
+      120:{status:"pending",predicted_indoor_c:20.4,source:"private"},
+      180:{status:"interrupted",predicted_indoor_c:19.1,actual_c:"private"},
+      240:{status:"complete",completed:4567},
+    }}};
+    const safe=p._diagnosticData(ctrl);
+    assert.doesNotMatch(JSON.stringify(safe),/private|4567/);
+    const view=p._thermalForecast(safe);
+    assert.match(view,/60 min.*20[.,]80.*120 min.*20[.,]40.*180 min/s);
+    assert.match(view,/23 %/);
+    assert.doesNotMatch(view,/19[.,]10/);
+  }
+});

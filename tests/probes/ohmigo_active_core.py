@@ -18,6 +18,7 @@ from custom_components.pumpsteer.sensor import PumpSteerSensor  # noqa: E402
 
 
 async def main():
+    tenths = sys.argv[2:] == ["tenths"]
     config = Path(sys.argv[1]).resolve()
     config.mkdir(exist_ok=False)
     hass = HomeAssistant(str(config))
@@ -44,6 +45,7 @@ async def main():
         options={
             "indoor_temp_entity": "sensor.indoor",
             "real_outdoor_entity": "sensor.outdoor",
+            "ohmigo_tenths": tenths,
             "ohmigo_entity": "number.receiver",
             "ohmigo_relay_entity": "switch.relay",
             "ohmigo_interval_minutes": 5,
@@ -51,7 +53,8 @@ async def main():
         },
     )
     registry = er.async_get(hass)
-    await registry.async_load()
+    if version("homeassistant") == "2026.10.1":
+        await registry.async_load()
     for key, object_id in (("ohmigo_enabled", "push"), ("ohmigo_relay_guard", "guard")):
         entity = registry.async_get_or_create(
             "switch", "pumpsteer", f"isolated_{key}", suggested_object_id=object_id
@@ -75,13 +78,16 @@ async def main():
     applied = [None]
     fail = [False]
 
+    caps = {"unit_of_measurement": "°C", "min": -60, "max": 60, "step": 0.1}
+    hass.states.async_set("number.receiver", "0", caps)
+
     async def number(call):
         await asyncio.sleep(0)  # real awaited HA handler boundary
         if fail[0]:
             raise HomeAssistantError("isolated simulated delivery failure")
         applied[0] = call.data["value"]
         calls.append("number_applied")
-        hass.states.async_set("number.receiver", str(applied[0]))
+        hass.states.async_set("number.receiver", str(applied[0]), caps)
 
     async def active(call):
         assert applied[0] is not None
@@ -93,7 +99,7 @@ async def main():
     # Only recovery sleep durations are accelerated; real HA service scheduling.
     relay_guard._STABILIZE_SECONDS = 0
     relay_guard._VERIFY_SECONDS = 0
-    assert version("homeassistant") == "2026.10.1"
+    assert version("homeassistant") in ("2026.10.1", "2026.12.2")
     result = {"core_version": version("homeassistant"), "scenarios": []}
     try:
         await hass.async_start()
@@ -135,6 +141,8 @@ async def main():
         await hass.async_block_till_done()
         assert calls == before + ["number_applied", "ACTIVE"]
         result["scenarios"].append("next_successful_write_requalifies")
+        assert applied[0] == (-3.3 if tenths else -3.5)
+        result["setpoint"] = applied[0]
         result["calls"] = calls
         result["physical_ack_verified"] = False
         print(json.dumps(result, indent=2))

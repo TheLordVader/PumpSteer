@@ -16,6 +16,9 @@ const HOLIDAY_TEMP = 17;
 const TEXT = {
   sv: {
     reloadOptions:"Sparandet kunde inte bekräftas. Öppna gruppen på nytt och kontrollera värdena.",
+    shadowTitle:"Innetemperatur vid fortsatt bromsning", dropError:"avvikelse", dropRate:"Förväntad avsvalning nu", relativeError:"Relativt prognosfel för validerade perioder",
+    shadowHelp:"Prognoserna låses när bromsningen är stabil och påverkar inte styrningen. Avvikelsen är uppmätt minus förväntat temperaturfall. Ett positivt värde betyder att huset svalnade mer än väntat.",
+    forecastState:{idle:"Väntar på bromsning",pending:"Prognos",complete:"Utvärderad prognos",interrupted:"Avbruten",unavailable:"Underlag saknas"},
     computed:"Beräknad styrtemperatur", proportional:"PI · Korrigering för aktuell avvikelse", integral:"PI · Korrigering för kvarstående avvikelse", verified:"Validerade termiska perioder",
     debug:"Diagnostik", debugHelp:"Aktuellt styrbeslut. Signalen visar beräknad temperatur. Värmepumpens mottagna värde kan avvika. JSON-filen innehåller utvalda mätvärden och driftläge. Granska den före delning.", download:"Hämta diagnostik (JSON)",
     configHelp:"Spara en grupp i taget. Ändringar kan påverka värmen direkt. Rum, kompletterande värmekällor och övriga val finns under Installation.",
@@ -197,6 +200,9 @@ const TEXT = {
   },
   en: {
     reloadOptions:"Save could not be confirmed. Reopen this group and check the values.",
+    shadowTitle:"Indoor temperature under continued braking", dropError:"drop error", dropRate:"Expected cooling now", relativeError:"Relative error across validated sessions",
+    shadowHelp:"Forecasts are fixed during stable braking and have no control effect. Drop error is observed minus predicted cooling. A positive value means the house cooled more than expected.",
+    forecastState:{idle:"Waiting for braking",pending:"Forecast",complete:"Scored forecast",interrupted:"Interrupted",unavailable:"Insufficient data"},
     computed:"Calculated control temperature", proportional:"PI · Current error correction", integral:"PI · Accumulated error correction", verified:"Validated thermal periods",
     debug:"Diagnostics", debugHelp:"Current decision. The calculated signal may differ from the temperature received by the heat pump. Review the selected readings and control mode in the JSON file before sharing.", download:"Download diagnostics (JSON)",
     configHelp:"Save one group at a time. Changes may affect heating immediately. Use Installation for rooms, complementary heat sources and other options.",
@@ -2093,11 +2099,44 @@ class PumpSteerPanel extends HTMLElement {
     // Never serialize free text, entity IDs, raw attributes, templates or service data.
     const keys = ["indoor_temperature","target_temperature","outdoor_temperature","fake_outdoor_temperature",
       "pi_p_term","pi_i_term","price_offset_c","heps_applied_strength","heps_replacement_offset_c",
-      "thermal_learning_sessions","thermal_validated_sessions","thermal_confidence_percent"];
+      "thermal_learning_sessions","thermal_validated_sessions","thermal_confidence_percent",
+      "thermal_prediction_mae_c","thermal_validation_mean_drop_c","thermal_validation_drop_count",
+      "thermal_relative_prediction_error","thermal_expected_drop_c_per_hour"];
     const data = Object.fromEntries(keys.filter(k => Number.isFinite(a[k])).map(k => [k,a[k]]));
     if (Object.hasOwn(this._t.modes,a.mode) && typeof a.mode === "string") data.mode = a.mode;
     if (["base","heps"].includes(a.control_strategy)) data.control_strategy = a.control_strategy;
+    for (const h of [60,120,180]) {
+      const row = a.thermal_shadow?.[h];
+      if (typeof row?.status !== "string" || !Object.hasOwn(this._t.forecastState,row.status)) continue;
+      const summary = {status:row.status};
+      if (["weather_profile","constant"].includes(row.source)) summary.source = row.source;
+      for (const k of ["completed","interrupted","unavailable","predicted_indoor_c","predicted_c",
+        "actual_c","elapsed_min","error_c","mae_c","bias_c","reference_mae_c","skill"]) {
+        if (Number.isFinite(row[k])) summary[k] = row[k];
+      }
+      (data.thermal_shadow ??= {})[h] = summary;
+    }
     return data;
+  }
+
+  _thermalForecast(data) {
+    const t = this._t;
+    if (!data.thermal_shadow) return "";
+    const rows = [60,120,180].map(h => {
+      const row = data.thermal_shadow[h];
+      if (!row) return "";
+      const predicted = row.predicted_indoor_c;
+      const temperature = Number.isFinite(predicted) && ["pending","complete"].includes(row.status)
+        ? " · " + this._fmt(predicted,2) + " °C" : "";
+      const error = row.status === "complete" && Number.isFinite(row.error_c)
+        ? " · " + t.dropError + " " + this._fmt(row.error_c,2) + " °C" : "";
+      return this._stat(h + " min", esc(t.forecastState[row.status] + temperature + error));
+    }).join("");
+    return `<section class="card"><h2>${t.shadowTitle}</h2><p class="muted">${t.shadowHelp}</p>
+      ${rows}
+      ${Number.isFinite(data.thermal_expected_drop_c_per_hour) ? this._stat(t.dropRate, this._fmt(data.thermal_expected_drop_c_per_hour,3) + " °C/h") : ""}
+      ${Number.isFinite(data.thermal_relative_prediction_error) ? this._stat(t.relativeError, this._fmt(data.thermal_relative_prediction_error*100,0) + " %") : ""}
+      </section>`;
   }
 
   _diagnostics(ctrl) {
@@ -2111,6 +2150,7 @@ class PumpSteerPanel extends HTMLElement {
       ${this._stat(t.priceOffset,this._temp(data.price_offset_c))}
       ${this._stat(t.verified,esc(data.thermal_validated_sessions ?? "–"))}
       <button class="btn" data-action="download-debug">${t.download}</button></section>
+      ${this._thermalForecast(data)}
       <div class="technical">${this._technical(ctrl,a,data.mode || "unknown")}</div>`;
   }
 

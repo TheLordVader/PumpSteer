@@ -18,6 +18,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ## [3.4.0-rc.1] — Combined release candidate
 
 - Combine the sensor contracts, optional Ohmigo tenths and sidebar settings branches based on 3.3.0-beta.3.
+- Scale confidence to the measured cooling signal and preserve older validation history with its own sample count.
+- Show passive indoor temperature forecasts at 60, 120 and 180 minutes in diagnostics. Store only bounded summaries and interrupt unfinished comparisons on restart.
 - Preserve half-degree dispatch by default, entity identifiers and stored learning records.
 
 ## [3.3.0-beta.6] — Sidebar settings and diagnostics
