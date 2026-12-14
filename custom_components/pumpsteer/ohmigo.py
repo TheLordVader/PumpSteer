@@ -150,6 +150,7 @@ async def async_push_ohmigo(
     last_push_time: Optional[datetime],
     *,
     temperature_check: Optional[Callable[[], bool]] = None,
+    active_outdoor: Optional[str] = None,
 ) -> Optional[datetime]:
     """Push fake_temp to GOS and, when configured, to an Ohmigo number entity."""
     # GOS is independent from Ohmigo and must run even if no Ohmigo entity is configured.
@@ -172,7 +173,7 @@ async def async_push_ohmigo(
         if elapsed < interval_minutes:
             return last_push_time
 
-    new_val = round(fake_temp * 2) / 2
+    new_val = round(fake_temp, 1)
 
     cur_state = hass.states.get(ohmigo_entity)
     within_hysteresis = False
@@ -197,7 +198,7 @@ async def async_push_ohmigo(
         )
 
     context = (
-        guard.temperature_write(output_check)
+        guard.temperature_write(output_check, active_outdoor=active_outdoor)
         if guard is not None and temperature_check is not None
         else nullcontext(output_check if temperature_check is not None else None)
     )
