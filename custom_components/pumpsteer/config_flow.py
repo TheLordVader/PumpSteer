@@ -12,6 +12,7 @@ from .options_flow import (
     PumpSteerOptionsFlowHandler,
     entity_errors,
 )
+from .temperature_inputs import INDOOR_KEYS, OUTDOOR_KEYS
 
 
 class PumpSteerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -21,7 +22,7 @@ class PumpSteerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     MINOR_VERSION = 2
 
     async def async_step_user(self, user_input=None):
-        indoor, outdoor = "indoor_temp_entity", "real_outdoor_entity"
+        indoor, outdoor = INDOOR_KEYS[0], OUTDOOR_KEYS[0]
         price = "electricity_price_entity"
         schema = vol.Schema(
             {

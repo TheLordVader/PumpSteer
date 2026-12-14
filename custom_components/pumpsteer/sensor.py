@@ -33,7 +33,13 @@ from .external_heat import (
     RoomSourceReading,
     normalize_external_heat_sources,
 )
-from .temperature_inputs import read_inputs, report_cutoff
+from .temperature_inputs import (
+    INDOOR_KEYS,
+    INDOOR_WEIGHT_KEYS,
+    OUTDOOR_KEYS,
+    read_inputs,
+    report_cutoff,
+)
 from .thermal_model import SOLAR_DOWNWEIGHT_WM2, ThermalModel, VALIDATION_BASIS
 
 from .const import (
@@ -834,13 +840,9 @@ class PumpSteerSensor(RestoreEntity):
     @staticmethod
     def _learning_options(options: Dict[str, Any]) -> Dict[str, Any]:
         keys = (
-            "indoor_temp_entity",
-            "indoor_temp_entity_2",
-            "indoor_temp_entity_3",
-            "indoor_temp_weight_1",
-            "indoor_temp_weight_2",
-            "indoor_temp_weight_3",
-            "real_outdoor_entity",
+            *INDOOR_KEYS,
+            *INDOOR_WEIGHT_KEYS,
+            OUTDOOR_KEYS[0],
             "ohmigo_entity",
             "modbus_service",
             "modbus_payload_template",

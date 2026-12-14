@@ -35,8 +35,7 @@ from .external_heat import normalize_external_heat_sources
 from .heatpump_advice import ROLES
 from .settings import PUMPSTEER_VERSION
 from .source_names import source_labels
-from .temperature_inputs import INDOOR_KEYS
-from .utils import safe_float
+from .temperature_inputs import INDOOR_KEYS, OUTDOOR_KEYS, indoor_slots
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -75,15 +74,13 @@ def _panel_sources(hass, entry, can_read):
         )
 
     multiple = any(cfg.get(key) for key in INDOOR_KEYS[1:])
-    indoor = []
-    for slot, key in enumerate(INDOOR_KEYS, 1):
-        if key in names:
-            weight = (
-                safe_float(cfg.get(f"indoor_temp_weight_{slot}", 1)) if multiple else 1
-            )
-            indoor.append({"entity_id": cfg[key], "weight": weight, "name": names[key]})
+    indoor = [
+        {"entity_id": entity, "weight": weight, "name": names[key]}
+        for key, entity, weight in indoor_slots(cfg, multiple)
+        if key in names
+    ]
 
-    outdoor = {"primary": "real_outdoor_entity", "backup": "outdoor_temp_entity_2"}
+    outdoor = {"primary": OUTDOOR_KEYS[0], "backup": OUTDOOR_KEYS[1]}
     telemetry = cfg.get("heatpump_observations")
     control_strategy = (
         STRATEGY_HEPS

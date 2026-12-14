@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.3.0-beta.4] — Sensor contracts and configuration validation
+
+- Share temperature source keys and indoor weight assignments across setup, control, the panel and safety checks.
+- Check newly selected entities for the expected domain, temperature metadata and usable readings. Reject incompatible price metadata while allowing pending price lists and legacy templates.
+- Keep existing settings and learning keys. A fresh backup can still cover an unavailable primary outdoor sensor.
+
 ## [3.3.0-beta.3] — Outdoor sensor recovery and Relay Guard
 
 - Preserve a guarded output receipt when only the temperature sensor’s `source_report_clock` changes during an otherwise valid write. Changes to values, sources or other attributes still interrupt confirmation.

@@ -9,13 +9,20 @@ from .settings import STARTUP_REPORT_GRACE_MINUTES
 from .utils import get_temperature, safe_float
 
 INDOOR_KEYS = ("indoor_temp_entity", "indoor_temp_entity_2", "indoor_temp_entity_3")
+INDOOR_WEIGHT_KEYS = (
+    "indoor_temp_weight_1",
+    "indoor_temp_weight_2",
+    "indoor_temp_weight_3",
+)
+OUTDOOR_KEYS = ("real_outdoor_entity", "outdoor_temp_entity_2")
+TEMPERATURE_KEYS = (*INDOOR_KEYS, *OUTDOOR_KEYS)
 INDOOR_AGE = "temperature_report_max_age_minutes"
 OUTDOOR_AGE = "outdoor_temperature_report_max_age_minutes"
 
 
 def uses_source_limits(cfg):
     return bool(
-        any(cfg.get(key) for key in (*INDOOR_KEYS[1:], "outdoor_temp_entity_2"))
+        any(cfg.get(key) for key in (*INDOOR_KEYS[1:], OUTDOOR_KEYS[1]))
         or INDOOR_AGE in cfg
         or OUTDOOR_AGE in cfg
     )
@@ -151,6 +158,13 @@ def _indoor_report_time(hass, entity, contributors, cutoff):
     return oldest
 
 
+def indoor_slots(cfg, multiple):
+    """Use the same slot and weight pairing in the panel and control cycle."""
+    for key, weight_key in zip(INDOOR_KEYS, INDOOR_WEIGHT_KEYS, strict=True):
+        if entity := cfg.get(key):
+            yield key, entity, safe_float(cfg.get(weight_key, 1)) if multiple else 1
+
+
 def read_inputs(
     hass,
     cfg,
@@ -164,17 +178,11 @@ def read_inputs(
     configured_weights = []
     seen = set()
     multiple = any(cfg.get(key) for key in INDOOR_KEYS[1:])
-    for index, key in enumerate(INDOOR_KEYS, 1):
-        entity = cfg.get(key)
-        if not entity:
-            continue
+    for _, entity, weight in indoor_slots(cfg, multiple):
         configured += 1
-        if entity in seen:
+        if not isinstance(entity, str) or entity in seen:
             continue
         seen.add(entity)
-        weight = (
-            safe_float(cfg.get(f"indoor_temp_weight_{index}", 1)) if multiple else 1
-        )
         configured_weights.append(
             (entity, float(weight) if weight is not None and weight > 0 else 0.0)
         )
@@ -190,7 +198,7 @@ def read_inputs(
         if isfinite(weighted) and isfinite(total):
             indoor = weighted / total
 
-    primary, backup = cfg.get("real_outdoor_entity"), cfg.get("outdoor_temp_entity_2")
+    primary, backup = (cfg.get(key) for key in OUTDOOR_KEYS)
     primary_temp, backup_temp = (
         get_temperature(hass, primary, outdoor_cutoff),
         get_temperature(hass, backup, outdoor_cutoff),

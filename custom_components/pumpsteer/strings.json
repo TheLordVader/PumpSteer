@@ -19,6 +19,10 @@
     "error": {
       "required": "Choose a value.",
       "entity_not_found": "Home Assistant cannot find this entity.",
+      "invalid_domain": "Choose the correct entity type for this field.",
+      "unsupported_unit": "Choose a temperature sensor reporting in °C.",
+      "invalid_temperature_source": "Choose a temperature sensor with a valid reading.",
+      "invalid_price_source": "Choose an electricity price sensor with price data.",
       "entity_unavailable": "The entity is currently unavailable."
     }
   },
@@ -304,6 +308,10 @@
     "error": {
       "required": "Choose a value.",
       "entity_not_found": "Home Assistant cannot find this entity.",
+      "invalid_domain": "Choose the correct entity type for this field.",
+      "unsupported_unit": "Choose a temperature sensor reporting in °C.",
+      "invalid_temperature_source": "Choose a temperature sensor with a valid reading.",
+      "invalid_price_source": "Choose an electricity price sensor with price data.",
       "entity_unavailable": "The entity is currently unavailable.",
       "duplicate_sensor": "Select a different sensor for each input.",
       "clear_calibration": "Clear the heat balance calibration before changing this sensor.",

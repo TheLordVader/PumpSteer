@@ -194,6 +194,13 @@ def test_sections_and_all_translations(flow):
         assert set(steps["edit_external_heat"]["data"]) == edit_pick_fields
         assert set(steps["edit_external_heat_details"]["data"]) == edit_details_fields
         assert set(steps["remove_external_heat"]["data"]) == remove_fields
+        for area in ("config", "options"):
+            assert {
+                "invalid_domain",
+                "invalid_temperature_source",
+                "unsupported_unit",
+                "invalid_price_source",
+            } <= catalog[area]["error"].keys()
         assert "at_least_one_entity" in catalog["options"]["error"]
         assert set(catalog["selector"]["control_strategy"]["options"]) == {
             "base",
@@ -517,3 +524,133 @@ def test_backup_covers_changed_primary_and_adaptive_activation(flow, outage):
     assert step(flow, "advanced_optimization", enable)["data"][
         "adaptive_control_enabled"
     ]
+
+
+@pytest.mark.parametrize(
+    "field,entity,value,attrs,error",
+    [
+        ("indoor_temp_entity", "number.room", "21", {}, "invalid_domain"),
+        ("electricity_price_entity", "weather.home", "sunny", {}, "invalid_domain"),
+        ("electricity_price_entity", "sensor.price", "", {}, "entity_unavailable"),
+        (
+            "real_outdoor_entity",
+            "sensor.out",
+            "32",
+            {"unit_of_measurement": "°F"},
+            "unsupported_unit",
+        ),
+        (
+            "indoor_temp_entity",
+            "sensor.room",
+            "0",
+            {"restored": True},
+            "entity_unavailable",
+        ),
+        ("indoor_temp_entity", "sensor.room", "nan", {}, "invalid_temperature_source"),
+        ("real_outdoor_entity", "sensor.out", "61", {}, "invalid_temperature_source"),
+        (
+            "indoor_temp_entity",
+            "sensor.room",
+            "15",
+            {"device_class": "humidity"},
+            "invalid_temperature_source",
+        ),
+    ],
+)
+def test_setup_rejects_unusable_sources(flow, field, entity, value, attrs, error):
+    setup = Setup()
+    setup.hass = flow.hass
+    flow.hass.states[entity] = SimpleNamespace(state=value, attributes=attrs)
+    result = step(setup, "user", {**flow.entry.data, field: entity})
+    assert result["errors"] == {field: error}
+
+
+@pytest.mark.parametrize(
+    "key,entity",
+    [
+        ("weather_entity", "sensor.room"),
+        ("ohmigo_entity", "sensor.out"),
+        ("ohmigo_relay_entity", "number.relay"),
+        ("price_tomorrow_entity", "number.price"),
+    ],
+)
+def test_basic_settings_reject_wrong_domains_without_saving(flow, key, entity):
+    flow.hass.states[entity] = SimpleNamespace(state="1", attributes={})
+    result = step(flow, "basic_settings", {"basic": {**flow.entry.data, key: entity}})
+    assert result["errors"] == {"base": "invalid_domain"}
+    flow.hass.config_entries.async_update_entry.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "key", ["indoor_temp_entity_2", "indoor_temp_entity_3", "outdoor_temp_entity_2"]
+)
+def test_optional_temperature_contract_and_legacy_noop(flow, key):
+    extra = SimpleNamespace(state="20", attributes={"unit_of_measurement": "K"})
+    flow.hass.states["sensor.extra"] = extra
+    values = {"additional_sources": {key: "sensor.extra"}}
+    assert step(flow, "basic_settings", values)["errors"] == {
+        "base": "unsupported_unit"
+    }
+    extra.attributes = {}
+    extra.state = "unavailable"
+    assert step(flow, "basic_settings", values)["data"][key] == "sensor.extra"
+    flow.entry.options[key] = "sensor.extra"
+    extra.attributes = {"unit_of_measurement": "K"}
+    step(flow, "basic_settings")  # Reopen after saving the optional sensor.
+    assert step(flow, "basic_settings", {"display": {"show_panel": True}})["data"] == {
+        **flow.entry.options,
+        "show_panel": True,
+    }
+
+
+def test_price_sensor_contract_allows_pending_slots_and_unlabelled_sources(flow):
+    setup = Setup()
+    setup.hass = flow.hass
+    price = flow.hass.states["sensor.price"]
+    price.attributes = {"unit_of_measurement": "°C", "device_class": "temperature"}
+    assert step(setup, "user", flow.entry.data)["errors"] == {
+        "electricity_price_entity": "invalid_price_source"
+    }
+    for attrs in (
+        {},
+        {"unit_of_measurement": "SEK/kWh"},
+        {"unit_of_measurement": "öre", "raw_today": []},
+        {"today": [0.0]},
+    ):
+        price.attributes = attrs
+        assert step(setup, "user", flow.entry.data)["data"] == flow.entry.data
+
+
+def test_native_settings_preserve_weights_and_unknown_options(flow):
+    flow.entry.options.update(
+        indoor_temp_weight_1=60,
+        indoor_temp_weight_2=30,
+        indoor_temp_weight_3=10,
+        control_strategy="heps",
+        external_heat_sources=[{"id": "stove"}],
+    )
+    old = dict(flow.entry.options)
+    flow.hass.states["sensor.room"].state = "unavailable"
+    assert step(flow, "basic_settings", {"display": {"show_panel": True}})["data"] == {
+        **old,
+        "show_panel": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "attrs",
+    [
+        {"unit_of_measurement": "V"},
+        {"unit_of_measurement": "V", "today": (230,)},
+        {"today": (1, 2)},
+    ],
+)
+def test_bad_price_metadata_is_rejected_before_save(flow, attrs):
+    flow.hass.states["sensor.bad"] = SimpleNamespace(state="230", attributes=attrs)
+    result = step(
+        flow,
+        "basic_settings",
+        {"basic": {**flow.entry.data, "electricity_price_entity": "sensor.bad"}},
+    )
+    assert result["errors"] == {"base": "invalid_price_source"}
+    flow.hass.config_entries.async_update_entry.assert_not_called()

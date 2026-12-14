@@ -48,8 +48,16 @@ from .notify import (
     recipient_selector,
 )
 from .extra_zones import zone_minimum_temperature
-from .temperature_inputs import INDOOR_AGE, INDOOR_KEYS, OUTDOOR_AGE, report_cutoff
-from .utils import get_temperature, safe_float
+from .temperature_inputs import (
+    INDOOR_AGE,
+    INDOOR_KEYS,
+    INDOOR_WEIGHT_KEYS,
+    OUTDOOR_AGE,
+    OUTDOOR_KEYS,
+    TEMPERATURE_KEYS,
+    report_cutoff,
+)
+from .utils import CELSIUS_UNITS, get_temperature, safe_float, temperature_from_state
 
 _LEGACY_AUX_KEYS = (
     AUX_TEMP_ENTITY_1,
@@ -79,7 +87,14 @@ TEXT = selector({"text": {}})
 BOOLEAN = selector({"boolean": {}})
 INTERVAL = number(min=1, max=60, step=1, unit_of_measurement="min")
 OBSERVATIONS = "heatpump_observations"
-OUTDOOR_KEYS = ("real_outdoor_entity", "outdoor_temp_entity_2")
+PRICE_KEYS = ("electricity_price_entity", "price_tomorrow_entity")
+ENTITY_DOMAINS = {
+    **dict.fromkeys(TEMPERATURE_KEYS, "sensor"),
+    **dict.fromkeys(PRICE_KEYS, "sensor"),
+    "weather_entity": "weather",
+    "ohmigo_entity": "number",
+    OHMIGO_RELAY_ENTITY: "switch",
+}
 
 
 def _live_outdoor_backup(hass, cfg):
@@ -92,6 +107,22 @@ def _live_outdoor_backup(hass, cfg):
         return False
     cutoff = report_cutoff(cfg, dt_util.now(), None, outdoor=True)
     return get_temperature(hass, backup, cutoff) is not None
+
+
+def _price_source_compatible(state):
+    """Allow pending price lists and legacy templates without metadata."""
+    attrs = state.attributes
+    slots = [attrs.get(k) for k in ("today", "raw_today", "tomorrow", "raw_tomorrow")]
+    if any(isinstance(value, list) for value in slots):
+        return True
+    if any(value is not None for value in slots):
+        return False
+    unit = str(attrs.get("unit_of_measurement") or "").strip().lower()
+    return (
+        unit.endswith(("/kwh", "/mwh"))
+        or attrs.get("device_class") == "monetary"
+        or (not unit and not attrs.get("device_class"))
+    )
 
 
 def entity_errors(
@@ -107,10 +138,37 @@ def entity_errors(
             continue
         if previous and selected == previous.get(key):
             continue
+        domain = ENTITY_DOMAINS.get(key)
+        if not isinstance(selected, str) or (
+            domain and not selected.startswith(f"{domain}.")
+        ):
+            errors[key] = "invalid_domain"
+            continue
         state = hass.states.get(selected)
         if state is None:
             errors[key] = "entity_not_found"
-        elif key in required and state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            continue
+        unavailable = state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE, "", None)
+        if key in TEMPERATURE_KEYS:
+            attrs = state.attributes
+            if attrs.get("unit_of_measurement") not in CELSIUS_UNITS:
+                errors[key] = "unsupported_unit"
+                continue
+            if attrs.get("device_class") not in (None, "temperature"):
+                errors[key] = "invalid_temperature_source"
+                continue
+            unavailable = unavailable or attrs.get("restored")
+            if not unavailable and temperature_from_state(state) is None:
+                errors[key] = "invalid_temperature_source"
+                continue
+        if (
+            key in PRICE_KEYS
+            and not unavailable
+            and not _price_source_compatible(state)
+        ):
+            errors[key] = "invalid_price_source"
+            continue
+        if key in required and unavailable:
             if (
                 allow_backup
                 and key == OUTDOOR_KEYS[0]
@@ -161,7 +219,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         )
         groups = {
             "basic": {
-                **temperature(INDOOR_KEYS[0], "indoor_temp_weight_1"),
+                **temperature(INDOOR_KEYS[0], INDOOR_WEIGHT_KEYS[0]),
                 **temperature(OUTDOOR_KEYS[0]),
                 "electricity_price_entity": SENSOR,
                 "price_tomorrow_entity": SENSOR,
@@ -170,8 +228,8 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                 OHMIGO_RELAY_ENTITY: entity("switch"),
             },
             "additional_sources": {
-                **temperature(INDOOR_KEYS[1], "indoor_temp_weight_2"),
-                **temperature(INDOOR_KEYS[2], "indoor_temp_weight_3"),
+                **temperature(INDOOR_KEYS[1], INDOOR_WEIGHT_KEYS[1]),
+                **temperature(INDOOR_KEYS[2], INDOOR_WEIGHT_KEYS[2]),
                 **temperature(OUTDOOR_KEYS[1]),
                 INDOOR_AGE: number(step="any", unit_of_measurement="min"),
                 OUTDOOR_AGE: number(step="any", unit_of_measurement="min"),
@@ -259,7 +317,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         for key in (
             INDOOR_AGE,
             OUTDOOR_AGE,
-            *(f"indoor_temp_weight_{i}" for i in range(1, 4)),
+            *INDOOR_WEIGHT_KEYS,
         ):
             if (
                 cfg.get(key) is not None
@@ -397,7 +455,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                         continue
                     else:
                         destination[key] = value
-            for key in (*INDOOR_KEYS, *OUTDOOR_KEYS):
+            for key in TEMPERATURE_KEYS:
                 if old.get(key) and not cfg.get(key):
                     cfg.pop(NAME_KEYS[key], None)
             for i in range(1, 5):

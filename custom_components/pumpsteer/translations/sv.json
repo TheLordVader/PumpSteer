@@ -19,6 +19,10 @@
     "error": {
       "required": "Välj ett värde.",
       "entity_not_found": "Home Assistant hittar inte entiteten.",
+      "invalid_domain": "Välj rätt typ av entitet för fältet.",
+      "unsupported_unit": "Välj en temperaturgivare som rapporterar i °C.",
+      "invalid_temperature_source": "Välj en temperaturgivare med ett giltigt mätvärde.",
+      "invalid_price_source": "Välj en elprisgivare med prisuppgifter.",
       "entity_unavailable": "Entiteten är otillgänglig just nu."
     }
   },
@@ -304,6 +308,10 @@
     "error": {
       "required": "Välj ett värde.",
       "entity_not_found": "Home Assistant hittar inte entiteten.",
+      "invalid_domain": "Välj rätt typ av entitet för fältet.",
+      "unsupported_unit": "Välj en temperaturgivare som rapporterar i °C.",
+      "invalid_temperature_source": "Välj en temperaturgivare med ett giltigt mätvärde.",
+      "invalid_price_source": "Välj en elprisgivare med prisuppgifter.",
       "entity_unavailable": "Entiteten är otillgänglig just nu.",
       "duplicate_sensor": "Välj olika givare för ingångarna.",
       "clear_calibration": "Töm kalibreringen av värmeunderskott innan du byter givare.",

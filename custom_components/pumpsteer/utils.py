@@ -119,10 +119,13 @@ def get_temperature(
     return temperature_from_state(entity)
 
 
+CELSIUS_UNITS = (None, "°C")
+
+
 def temperature_from_state(entity):
     """Validate Celsius temperature without assuming a foreign unit is Celsius."""
     attrs = getattr(entity, "attributes", {}) or {}
-    if attrs.get("restored") or attrs.get("unit_of_measurement") not in (None, "°C"):
+    if attrs.get("restored") or attrs.get("unit_of_measurement") not in CELSIUS_UNITS:
         return None
     return safe_float(getattr(entity, "state", None), -50, 60)
 
