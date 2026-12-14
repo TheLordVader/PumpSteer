@@ -1,7 +1,7 @@
-"""Optional PumpSteer sidebar panel (display only).
+"""Optional PumpSteer sidebar panel.
 
 Imported lazily from __init__.py so the core integration never depends on
-the frontend. Nothing here can influence control decisions.
+the frontend. Switch actions use Home Assistant services.
 """
 
 from __future__ import annotations
@@ -45,6 +45,12 @@ WEBCOMPONENT = "pumpsteer-panel"
 _DATA_KEY = "pumpsteer_frontend"
 
 # Entity keys exposed to the panel: (domain, unique_id suffix or "" for entry_id).
+_LIVE_SWITCHES = {
+    "notifications": "_notifications_enabled",
+    "ohmigo_push": "_ohmigo_enabled",
+    "relay_guard": "_ohmigo_relay_guard",
+}
+
 _ENTITY_MAP: dict[str, tuple[str, str]] = {
     "control": ("sensor", ""),
     "savings": ("sensor", "_estimated_savings"),
@@ -157,6 +163,15 @@ def _ws_entities(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
             )
             for key, (domain, suffix) in _ENTITY_MAP.items()
         }
+        if connection.user.is_admin:
+            for key, suffix in _LIVE_SWITCHES.items():
+                entity = registry.async_get_entity_id(
+                    "switch", DOMAIN, f"{entry.entry_id}{suffix}"
+                )
+                if entity and connection.user.permissions.check_entity(
+                    entity, POLICY_READ
+                ):
+                    entities[key] = entity
         if not entry.options.get(
             SHOW_ESTIMATED_SAVINGS_OPTION,
             entry.data.get(SHOW_ESTIMATED_SAVINGS_OPTION, True),

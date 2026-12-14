@@ -711,3 +711,99 @@ test("automatic Ohmigo resolution shows limitations without exporting receiver d
     assert.equal(p._ohmigoCard(p._diagnosticData(ctrl)),"");
   }
 });
+
+// Adapted from JohanAlvedal/PumpSteer #309 for the native options editor.
+function livePanel(language="sv") {
+  const ctx=panel(language);
+  ctx.p._view="options";
+  for (const key of ["notifications","ohmigo_push","relay_guard"]) {
+    ctx.ids[key]="switch."+key;
+    ctx.states[ctx.ids[key]]={state:key==="relay_guard"?"off":"on",attributes:{}};
+  }
+  return ctx;
+}
+
+test("live switches wait for actual HA state, suppress repeats and survive an open editor", async () => {
+  const {p,states,ids,click}=livePanel();
+  const calls=[];
+  let finish;
+  p._hass.callService=(...args)=>new Promise(resolve=>{calls.push(args);finish=resolve;});
+  p._render();
+  assert.match(p.shadowRoot.innerHTML,/Direktreglage/);
+  const started=click("live-switch",{key:"notifications"});
+  assert.match(p._liveControls(),/Ändrar…/);
+  assert.match(p._liveControls(),/aria-checked="true"\s+aria-busy="true"/);
+  await click("live-switch",{key:"notifications"});
+  assert.deepEqual(calls,[["switch","turn_off",{entity_id:ids.notifications}]]);
+  finish();
+  await started;
+  assert.match(p._liveControls(),/Väntar på bekräftelse/);
+  const host={innerHTML:""};
+  p._editor={fields:[{}]};
+  p.shadowRoot.querySelector=sel=>sel===".options-form"?{}:host;
+  const previous=p.shadowRoot.innerHTML;
+  states[ids.notifications].state="off";
+  states[ids.notifications].attributes.restored=true;
+  p.hass={...p._hass};
+  assert.doesNotMatch(p._liveControls(),/Ändringen är bekräftad/);
+  states[ids.notifications].attributes.restored=false;
+  p.hass={...p._hass};
+  p._render();
+  assert.match(host.innerHTML,/Ändringen är bekräftad/);
+  assert.equal(p.shadowRoot.innerHTML,previous);
+  states[ids.notifications].state="on";
+  p.hass={...p._hass};
+  p._render();
+  assert.doesNotMatch(host.innerHTML,/Ändringen är bekräftad/);
+});
+
+test("Relay Guard requires admin, live state and confirmation only for enable",async t=>{
+  const {p,states,ids,service,click}=livePanel("en");
+  const old=globalThis.window;
+  t.after(()=>{globalThis.window=old;p._resetLiveControls();});
+  let prompts=0;
+  globalThis.window={confirm:()=>++prompts>1};
+  const guard=()=>click("live-switch",{key:"relay_guard"});
+  await click("toggle",{key:"relay_guard"});
+  p._hass.user.is_admin=false;
+  await guard();
+  assert.equal(p._liveControls(),"");
+  p._hass.user.is_admin=true;
+  const relay=states[ids.relay_guard];
+  relay.state="unavailable";
+  await guard();
+  relay.state="off"; relay.attributes.restored=true;
+  await guard();
+  relay.attributes.restored=false;
+  await guard();
+  assert.equal(prompts,1);
+  assert.equal(service.length,0);
+  await guard();
+  relay.state="on"; p.hass={...p._hass};
+  await guard();
+  assert.equal(prompts,2);
+  assert.deepEqual(service.map(x=>x[1]),["turn_on","turn_off"]);
+  assert.ok(service.every(x=>x[2].entity_id===ids.relay_guard));
+});
+
+test("live output error and 12s timeout never confirm or retry, entry change clears status",async t=>{
+  const {p,click,ids}=livePanel("en");
+  let timer,calls=0;
+  t.mock.method(globalThis,"setTimeout",(fn,ms)=>{assert.equal(ms,12000); timer=fn; return 42;});
+  t.mock.method(globalThis,"clearTimeout",()=>{timer=null;});
+  t.mock.method(console,"error",()=>{});
+  p._hass.callService=async()=>{if(++calls===1) throw Error("offline");};
+  const send=()=>click("live-switch",{key:"ohmigo_push"});
+  await send();
+  assert.match(p._liveControls(),/role="alert"/);
+  assert.equal(timer,null);
+  await send(); timer();
+  assert.equal(p._liveControlErrors.ohmigo_push,"timeout");
+  assert.doesNotMatch(p._liveControls(),/Change confirmed/);
+  assert.equal(calls,2);
+  await send();
+  p._entries.push({entry_id:"other",entities:{...ids,ohmigo_push:"switch.other"}});
+  await click("entry",{value:"1"});
+  assert.equal(timer,null);
+  assert.deepEqual(p._liveControlPending,{});
+});
