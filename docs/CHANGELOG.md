@@ -15,6 +15,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.3.0-beta.5] — Optional Ohmigo tenths
+
+- Keep legacy half-degree output by default. Allow upstream decimal rounding for explicitly selected compatible Celsius receivers.
+- Apply the same quantization to adaptive limits and recovery samples. Recheck receiver capabilities before accepting a write.
+
 ## [3.3.0-beta.4] — Sensor contracts and configuration validation
 
 - Share temperature source keys and indoor weight assignments across setup, control, the panel and safety checks.

@@ -758,6 +758,10 @@ class PumpSteerSensor(RestoreEntity):
             self._control_strategy_mode(self._options_snapshot), dt_util.now()
         )
         self._adaptive_transport_ok = False
+        if (previous.get("ohmigo_tenths") is True) != (
+            self._options_snapshot.get("ohmigo_tenths") is True
+        ):
+            self._confirmed_output_destinations.pop("ohmigo", None)
         destinations = output_destinations(self._options_snapshot)
         self._confirmed_output_destinations = {
             path: target
@@ -2174,7 +2178,11 @@ class PumpSteerSensor(RestoreEntity):
         valid = offset < 0 if mode == MODE_PREHEAT else offset > 0
         applied = (
             bounded_price_signal(
-                base, pi, fraction, ohmigo=bool(cfg.get("ohmigo_entity"))
+                base,
+                pi,
+                fraction,
+                ohmigo=bool(cfg.get("ohmigo_entity")),
+                tenths=cfg.get("ohmigo_tenths") is True,
             )
             if valid
             else base
@@ -4608,9 +4616,13 @@ class PumpSteerSensor(RestoreEntity):
                 )
                 oldest_reported_at = inputs.indoor_report_time
                 sent = {}
+                tenths = cfg.get("ohmigo_tenths") is True
                 for path in written:
                     sent[path] = (
-                        (ohmigo_setpoint(fake_temp), ohmigo_setpoint(pi))
+                        (
+                            ohmigo_setpoint(fake_temp, tenths),
+                            ohmigo_setpoint(pi, tenths),
+                        )
                         if path == "ohmigo"
                         else (fake_temp, pi)
                     )

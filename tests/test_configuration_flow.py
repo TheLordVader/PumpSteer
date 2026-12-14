@@ -654,3 +654,20 @@ def test_bad_price_metadata_is_rejected_before_save(flow, attrs):
     )
     assert result["errors"] == {"base": "invalid_price_source"}
     flow.hass.config_entries.async_update_entry.assert_not_called()
+
+
+def test_tenths_requires_explicit_compatible_receiver(flow):
+    receiver = SimpleNamespace(
+        state="1",
+        attributes={"unit_of_measurement": "°C", "min": -40, "max": 60, "step": 0.5},
+    )
+    flow.hass.states["number.out"] = receiver
+    values = {
+        "basic": {**flow.entry.data, "ohmigo_entity": "number.out"},
+        "output_settings": {"ohmigo_tenths": True},
+    }
+    assert step(flow, "basic_settings", values)["errors"] == {
+        "base": "incompatible_tenths"
+    }
+    receiver.attributes["step"] = 0.1
+    assert step(flow, "basic_settings", values)["data"]["ohmigo_tenths"] is True

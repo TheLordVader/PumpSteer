@@ -152,3 +152,71 @@ def test_both_transports_use_elapsed_minutes_at_dst(
             if minute == 2
             else [("test", "write", {"value": 21.49}, False), _expected_call()]
         )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"step": 0.5},
+        {"min": -10.05},
+        {"max": 1},
+        {"unit_of_measurement": "°F"},
+        {"restored": True},
+        {"step": None},
+    ],
+)
+def test_tenths_keepalive_and_capability_loss(setup_push, bad):
+    clock, _, entry = setup_push
+    entry.options["ohmigo_tenths"] = True
+    hass = _FakeHass(None)
+    attrs = {"min": -30, "max": 40, "step": 0.1, "unit_of_measurement": "°C"}
+    hass.states.get = lambda _: SimpleNamespace(state="2.1", attributes=attrs)
+
+    def send(old):
+        return asyncio.run(ohmigo.async_push_ohmigo(hass, entry, 2.13, old))
+
+    first = send(None)
+    clock[0] += timedelta(minutes=4)
+    assert send(first) == first
+    clock[0] += timedelta(minutes=1)
+    second = send(first)
+    assert second == clock[0]
+    clock[0] += timedelta(minutes=5)
+    attrs.update(bad)
+    assert send(second) is None
+    assert [call[2]["value"] for call in hass.services.calls] == [2.1, 2.1]
+
+
+def test_tenths_lost_during_unguarded_dispatch_requires_fresh_write(setup_push):
+    clock, _, entry = setup_push
+    entry.options["ohmigo_tenths"] = True
+    hass = _FakeHass(None)
+    hass.data = {"pumpsteer": {entry.entry_id: {}}}
+    attrs = {"min": -30, "max": 40, "step": 0.1, "unit_of_measurement": "°C"}
+    hass.states.get = lambda _: SimpleNamespace(state="2.1", attributes=attrs)
+
+    def send(old):
+        return asyncio.run(ohmigo.async_push_ohmigo(hass, entry, 2.13, old))
+
+    def ready():
+        return ohmigo.adaptive_output_ready(hass, entry, entry.options, stamp, clock[0])
+
+    original = hass.services.async_call
+
+    async def shrink(*args, **kwargs):
+        await original(*args, **kwargs)
+        attrs["max"] = 1
+
+    hass.services.async_call = shrink
+    stamp = send(None)
+    assert stamp == clock[0] and not ready()
+    attrs["max"] = 40
+    assert send(stamp) == stamp and not ready()
+    clock[0] += timedelta(minutes=5)
+    hass.services.async_call = original
+    stamp = send(stamp)
+    assert ready()
+    attrs["max"] = 1
+    assert not ready()
+    attrs["max"] = 40
+    assert not ready()

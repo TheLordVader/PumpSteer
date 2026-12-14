@@ -7,7 +7,7 @@ from statistics import median
 from .ohmigo import ohmigo_setpoint
 
 
-def bounded_price_signal(base, pi, fraction, *, ohmigo):
+def bounded_price_signal(base, pi, fraction, *, ohmigo, tenths=False):
     """Reduce the clipped Base overlay within raw and configured output limits."""
     if not math.isfinite(fraction) or fraction <= 0 or base == pi:
         return base
@@ -18,18 +18,24 @@ def bounded_price_signal(base, pi, fraction, *, ohmigo):
     if not ohmigo:
         return candidate
 
-    nominal = ohmigo_setpoint(base)
-    wire_limit = min(1.0, abs(ohmigo_setpoint(pi) - nominal) * 0.25)
-    if abs(ohmigo_setpoint(candidate) - nominal) <= wire_limit:
-        return candidate
+    # Bound the actual service command in integer steps, including decimal ties.
+    scale = 10 if tenths else 2
 
-    # Stop at the edge of the last permitted half-degree bin. An exact
-    # quarter-degree tie can round out of that bin under ties-to-even.
-    steps = math.floor(wire_limit * 2)
-    edge = nominal + math.copysign(steps / 2 + 0.25, pi - base)
-    if abs(ohmigo_setpoint(edge) - nominal) > wire_limit:
+    def tick(value):
+        return round(ohmigo_setpoint(value, tenths) * scale)
+
+    nominal = tick(base)
+    steps = min(scale, abs(tick(pi) - nominal) // 4)
+    if abs(tick(candidate) - nominal) <= steps:
+        return candidate
+    edge = (nominal + math.copysign(steps + 0.5, pi - base)) / scale
+    if abs(tick(edge) - nominal) > steps:
         edge = math.nextafter(edge, base)
-    return edge
+    return (
+        edge
+        if abs(edge - base) <= limit and abs(tick(edge) - nominal) <= steps
+        else base
+    )
 
 
 def cheaper_window(prices, categories, slot, minutes, prebrake_minutes=0):

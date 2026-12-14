@@ -12,6 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
+from .utils import safe_float
 from .const import DOMAIN, OHMIGO_RELAY_ENTITY
 from .settings import OHMIGO_DEFAULT_INTERVAL_MINUTES, OHMIGO_HYSTERESIS_C
 
@@ -31,9 +32,26 @@ def clear_output_state(entry_id: str) -> None:
     _modbus_last_push_by_entry.pop(entry_id, None)
 
 
-def ohmigo_setpoint(fake_temp: float) -> float:
-    """Return the half-degree value sent to the Ohmigo number service."""
-    return round(fake_temp * 2) / 2
+def ohmigo_setpoint(fake_temp: float, tenths: bool = False) -> float:
+    """Match upstream 5630f54 when explicitly enabled. Preserve legacy ties."""
+    return round(fake_temp, 1) if tenths else round(fake_temp * 2) / 2
+
+
+def supports_tenths(state, value=None):
+    """HA can address tenths. This does not certify the physical sensor."""
+    attrs = getattr(state, "attributes", {})
+    low, high = safe_float(attrs.get("min")), safe_float(attrs.get("max"))
+    return (
+        attrs.get("unit_of_measurement") == "°C"
+        and safe_float(attrs.get("step")) == 0.1
+        and not attrs.get("restored")
+        and safe_float(state.state) is not None
+        and low is not None
+        and high is not None
+        and low < high
+        and round(low, 1) == low
+        and (value is None or low <= value <= high)
+    )
 
 
 def _switch_entity_id(hass: HomeAssistant, entry_id: str) -> Optional[str]:
@@ -78,14 +96,19 @@ def adaptive_output_ready(hass, entry, cfg, ohmigo_stamp, now, grace_seconds=0):
     """Check configured transport receipts and guards. Physical delivery is unknown."""
     paths = []
     if cfg.get("ohmigo_entity"):
+        runtime = getattr(hass, "data", {}).get(DOMAIN, {}).get(entry.entry_id, {})
+        guard = runtime.get("relay_guard")
+        if cfg.get("ohmigo_tenths") is True:
+            receipt = runtime.get("tenths_receipt")
+            if not receipt or receipt[:2] != (ohmigo_stamp, cfg["ohmigo_entity"]):
+                return False
+            if not supports_tenths(hass.states.get(cfg["ohmigo_entity"]), receipt[2]):
+                runtime.pop("tenths_receipt", None)
+                if guard is not None:
+                    guard.invalidate_output_receipt()
+                return False
         if not _ohmigo_push_enabled(hass, entry.entry_id):
             return False
-        guard = (
-            getattr(hass, "data", {})
-            .get(DOMAIN, {})
-            .get(entry.entry_id, {})
-            .get("relay_guard")
-        )
         if cfg.get(OHMIGO_RELAY_ENTITY) and guard is None:
             return False
         if guard is not None and not guard.confirms_output(ohmigo_stamp, now):
@@ -244,7 +267,8 @@ async def async_push_ohmigo(
         if elapsed < interval_minutes:
             return last_push_time
 
-    new_val = ohmigo_setpoint(fake_temp)
+    tenths = cfg.get("ohmigo_tenths") is True
+    new_val = ohmigo_setpoint(fake_temp, tenths)
 
     cur_state = hass.states.get(ohmigo_entity)
     within_hysteresis = False
@@ -262,13 +286,23 @@ async def async_push_ohmigo(
         # A due attempt supersedes the last guarded write even if dispatch fails.
         guard.invalidate_output_receipt()
 
-    def output_check():
+    runtime.pop("tenths_receipt", None)
+    if tenths and not supports_tenths(cur_state, new_val):
+        _LOGGER.warning("Ohmigo tenths unavailable or setpoint outside receiver range")
+        return None
+
+    def receiver_valid():
         # The grant belongs to this write, never to a newly configured target.
-        current = {**entry.data, **entry.options}.get("ohmigo_entity", "")
+        current = {**entry.data, **entry.options}
         return (
-            current == ohmigo_entity
-            and temperature_check is not None
-            and temperature_check()
+            current.get("ohmigo_entity") == ohmigo_entity
+            and (current.get("ohmigo_tenths") is True) == tenths
+            and (not tenths or supports_tenths(hass.states.get(ohmigo_entity), new_val))
+        )
+
+    def output_check():
+        return (
+            receiver_valid() and temperature_check is not None and temperature_check()
         )
 
     context = (
@@ -290,6 +324,10 @@ async def async_push_ohmigo(
             )
             if guard is not None and check is not None and check():
                 await guard.async_temperature_written(check)
+            # Keep scheduling separate from acceptance. Capability can change
+            # while either blocking service call is in flight.
+            if tenths and receiver_valid() and (check is None or check()):
+                runtime["tenths_receipt"] = (now, ohmigo_entity, new_val)
         if within_hysteresis:
             _LOGGER.debug(
                 "Ohmigo keepalive resend: %s → %.1f °C", ohmigo_entity, new_val

@@ -569,3 +569,40 @@ def test_later_clock_report_cannot_restore_revoked_grant(
         listeners[0](event)
         assert not valid()
     assert not listeners
+
+
+def test_tenths_guard_requires_compatible_receiver_during_write(guarded_output):
+    hass, entry, manager, clock, _, ready = guarded_output
+    entry.options["ohmigo_tenths"] = True
+    receiver = SimpleNamespace(
+        state="0",
+        attributes={"unit_of_measurement": "°C", "step": 0.1, "min": -40, "max": 50},
+    )
+    hass.states.set("number.output", receiver)
+    hass.states.set(RELAY_ENTITY, "on")
+
+    async def send(old):
+        return await ohmigo.async_push_ohmigo(
+            hass, entry, -3.14, old, temperature_check=lambda: True
+        )
+
+    async def scenario():
+        stamp = await send(None)
+        assert ready(stamp)
+        assert hass.services.calls[0][2]["value"] == -3.1
+        entry.options["ohmigo_tenths"] = False
+        manager.output_configuration_changed()
+        assert not ready(stamp)
+        entry.options["ohmigo_tenths"] = True
+        assert not ready(stamp)
+        clock[0] += timedelta(minutes=5)
+        receiver.attributes["step"] = 0.5
+        assert await send(stamp) is None
+        assert len(hass.services.calls) == 2
+        receiver.attributes["step"] = 0.1
+        hass.services.on_call = lambda _: receiver.attributes.update(step=0.5)
+        changed = await send(stamp)
+        assert not ready(changed)
+        assert [c[0] for c in hass.services.calls] == ["number", "switch", "number"]
+
+    _run(scenario())

@@ -852,3 +852,15 @@ def test_irrelevant_options_preserve_memory_while_regime_edits_reset(pair):
     asyncio.run(sensor.async_options_update_listener(sensor.hass, sensor._config_entry))
     assert not sensor._recovery.history
     assert not sensor._experience.hours
+
+
+def test_tenths_adaptive_wire_limit():
+    for i in range(-400, 501):
+        base = i / 20
+        for distance in (-5.01, -1.25, -0.39, -0.1, 0.1, 0.39, 1.25, 5.01):
+            pi = base + distance
+            actual = bounded_price_signal(base, pi, 0.25, ohmigo=True, tenths=True)
+            assert abs(actual - base) <= min(1, abs(pi - base) / 4)
+            assert (actual - base) * (pi - base) >= 0
+            b, p, a = (round(round(v, 1) * 10) for v in (base, pi, actual))
+            assert abs(a - b) * 4 <= min(40, abs(p - b))
