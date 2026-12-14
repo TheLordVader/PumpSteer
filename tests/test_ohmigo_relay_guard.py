@@ -601,3 +601,74 @@ def test_tenths_guard_requires_compatible_receiver_during_write(guarded_output):
         assert [c[0] for c in hass.services.calls] == ["number", "switch", "number"]
 
     _run(scenario())
+
+
+@pytest.mark.parametrize("step", [0.1, 0.5])
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "reported",
+        "unknown",
+        "changed",
+        "unavailable",
+        "restored",
+        "no_step",
+        "wrong_value",
+    ],
+)
+def test_unknown_start_requires_live_grid_and_numeric_return(
+    guarded_output, monkeypatch, step, outcome
+):
+    hass, entry, manager, clock, push, ready = guarded_output
+    attrs = {"min": -40, "max": 60, "unit_of_measurement": "°C", "step": step}
+    if outcome == "restored":
+        attrs["restored"] = True
+    if outcome == "no_step":
+        del attrs["step"]
+    entity = entry.options["ohmigo_entity"]
+    hass.states.set(
+        entity,
+        SimpleNamespace(
+            state="unavailable" if outcome == "unavailable" else "unknown",
+            attributes=attrs,
+        ),
+    )
+    listeners = []
+
+    def track(hass, ids, callback):
+        listeners.append(callback)
+        return listeners.clear
+
+    monkeypatch.setattr(ohmigo, "async_track_state_change_event", track)
+    ohmigo.watch_receiver(hass, entry)
+    original = hass.services.on_call
+
+    def report(value, metadata):
+        new = SimpleNamespace(state=value, attributes=metadata)
+        hass.states.set(entity, new)
+        listeners[0](SimpleNamespace(data={"new_state": new}))
+
+    def dispatch(n):
+        original(n)
+        if hass.services.calls[-1][0] == "number" and outcome != "unknown":
+            if outcome == "changed":
+                report("0", {**attrs, "step": 0.5 if step == 0.1 else 0.1})
+            report("1" if outcome == "wrong_value" else "-3", attrs)
+
+    hass.services.on_call = dispatch
+    stamp = _run(push(None))
+    services = [c[0] for c in hass.services.calls]
+    if outcome in ("unavailable", "restored", "no_step"):
+        assert not services and stamp is None
+    elif outcome == "reported":
+        assert services == ["number", "switch"] and ready(stamp)
+        report("unknown", attrs)
+        assert not ready(stamp)
+        assert _run(push(stamp)) == stamp and len(hass.services.calls) == 2
+        clock[0] += timedelta(minutes=5)
+        assert ready(_run(push(stamp)))
+        assert [c[0] for c in hass.services.calls] == ["number", "switch"] * 2
+    else:
+        assert services == ["number"] and not ready(stamp)
+        report("-3", attrs)
+        assert not ready(stamp)

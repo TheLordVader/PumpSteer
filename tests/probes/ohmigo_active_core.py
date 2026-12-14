@@ -86,7 +86,7 @@ async def main():
         "max": 60,
         "step": 0.1 if tenths else 0.5,
     }
-    hass.states.async_set("number.receiver", "0", caps)
+    hass.states.async_set("number.receiver", "unknown", caps)
 
     async def number(call):
         await asyncio.sleep(0)  # real awaited HA handler boundary

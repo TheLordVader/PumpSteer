@@ -717,3 +717,52 @@ def test_reload_keeps_receiver_evidence_but_never_restores_a_grant(rig, monkeypa
         sensor.extra_state_attributes["ohmigo_resolution"]["status"] == "metadata_lost"
     )
     assert receiver.calls == [] and "receiver_receipt" not in runtime
+
+
+@pytest.mark.parametrize("sensor_first", [True, False, "during"])
+def test_receiver_listener_order_keeps_fresh_receipt(rig, monkeypatch, sensor_first):
+    from custom_components import pumpsteer
+    from unittest.mock import AsyncMock
+
+    sensor, states, clock, manager, receiver = rig
+    hass, entry = sensor.hass, sensor._config_entry
+    runtime = hass.data["pumpsteer"][entry.entry_id]
+    runtime["relay_entity"] = "switch.relay"
+    monkeypatch.setattr(pumpsteer, "_async_sync_panel", AsyncMock())
+    ohmigo.watch_receiver(hass, entry)
+
+    async def scenario():
+        states["number.next"] = SimpleNamespace(
+            state="1",
+            attributes={
+                "unit_of_measurement": "°C",
+                "step": 0.1,
+                "min": -40,
+                "max": 60,
+            },
+        )
+        entry.options["ohmigo_entity"] = "number.next"
+        callbacks = [
+            sensor.async_options_update_listener,
+            pumpsteer._async_options_updated,
+        ]
+        if sensor_first == "during":
+            original = hass.services.async_call
+
+            async def dispatch(domain, *args, **kwargs):
+                if domain == "number":
+                    await pumpsteer._async_options_updated(hass, entry)
+                await original(domain, *args, **kwargs)
+
+            hass.services.async_call = dispatch
+            await callbacks[0](hass, entry)
+        else:
+            for callback in callbacks if sensor_first else reversed(callbacks):
+                await callback(hass, entry)
+        assert runtime["watched_receiver"] == "number.next"
+        assert [c[0] for c in receiver.calls] == ["number", "switch"]
+        assert ohmigo.adaptive_output_ready(
+            hass, entry, entry.options, sensor._ohmigo_last_push, clock[0]
+        )
+
+    asyncio.run(scenario())

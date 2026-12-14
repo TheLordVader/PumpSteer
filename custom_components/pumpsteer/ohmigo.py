@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Callable, Optional
 
@@ -49,6 +49,14 @@ class Receiver:
     low: float | None = None
     high: float | None = None
 
+    def initialized(self):
+        """Expected live contract after a first write on this exact grid."""
+        return (
+            replace(self, status="compatible")
+            if self.status == "initializing"
+            else self
+        )
+
     def accepts(self, value):
         return self.step is not None and (
             self.low is None or self.low <= value <= self.high
@@ -63,10 +71,14 @@ def receiver_contract(state, *, known=False):
         return None if isinstance(raw, bool) else safe_float(raw)
 
     step = numeric("step")
+    raw = getattr(state, "state", None)
+    # Some HA numbers have no value until their first set_value. Only a
+    # declared grid may bootstrap. A return to unknown revokes old receipts.
+    initial = raw == "unknown" and "step" in attrs
     if (
         attrs.get("restored")
-        or isinstance(getattr(state, "state", None), bool)
-        or safe_float(getattr(state, "state", None)) is None
+        or isinstance(raw, bool)
+        or (safe_float(raw) is None and not initial)
     ):
         return Receiver("unavailable", declared=step)
     unit = attrs.get("unit_of_measurement")
@@ -88,7 +100,8 @@ def receiver_contract(state, *, known=False):
         or (round(low, 1) != low if selected == 0.1 else low % 0.5 != 0)
     ):
         return Receiver("bounds", declared=step)
-    return Receiver("legacy" if legacy else "compatible", selected, step, low, high)
+    status = "initializing" if initial else "legacy" if legacy else "compatible"
+    return Receiver(status, selected, step, low, high)
 
 
 def _runtime(hass, entry):
@@ -114,7 +127,8 @@ def restore_receiver(hass, entry, saved):
 
 def current_receiver(hass, entry, entity):
     return receiver_contract(
-        hass.states.get(entity), known=declared_receiver(hass, entry) == entity
+        hass.states.get(entity),
+        known=declared_receiver(hass, entry) == entity,
     )
 
 
@@ -160,11 +174,15 @@ def watch_receiver(hass, entry):
         if "step" in getattr(state, "attributes", {}):
             runtime["declared_receiver"] = entity
         contract = receiver_contract(
-            state, known=runtime.get("declared_receiver") == entity
+            state,
+            known=declared_receiver(hass, entry) == entity,
         )
-        if runtime.get("receiver_contract") != contract:
+        previous = runtime.get("receiver_contract")
+        if previous != contract:
             runtime.pop("blocked_setpoint", None)
             runtime["receiver_contract"] = contract
+            if previous is not None and previous.initialized() == contract:
+                return
             runtime["receiver_epoch"] = runtime.get("receiver_epoch", 0) + 1
             _invalidate(runtime)
 
@@ -398,6 +416,7 @@ async def async_push_ohmigo(
     new_val = ohmigo_setpoint(fake_temp, tenths)
 
     cur_state = hass.states.get(ohmigo_entity)
+    expected = receiver.initialized()
     within_hysteresis = False
     if cur_state is not None:
         try:
@@ -424,12 +443,20 @@ async def async_push_ohmigo(
         return None
     runtime.pop("receiver_warning", None)
 
+    sent = False
+
     def receiver_valid():
         current = {**entry.data, **entry.options}
         return (
             current.get("ohmigo_entity") == ohmigo_entity
             and runtime.get("receiver_epoch") == epoch
-            and current_receiver(hass, entry, ohmigo_entity) == receiver
+            and current_receiver(hass, entry, ohmigo_entity)
+            == (expected if sent else receiver)
+            and (
+                not sent
+                or receiver == expected
+                or safe_float(hass.states.get(ohmigo_entity).state) == new_val
+            )
         )
 
     def output_check():
@@ -454,12 +481,13 @@ async def async_push_ohmigo(
                 {"entity_id": ohmigo_entity, "value": new_val},
                 blocking=True,
             )
+            sent = True
             if guard is not None and check is not None and check():
                 await guard.async_temperature_written(check)
             # Keep scheduling separate from acceptance. Capability can change
             # while either blocking service call is in flight.
             if receiver_valid() and (check is None or check()):
-                runtime["receiver_receipt"] = (now, ohmigo_entity, receiver)
+                runtime["receiver_receipt"] = (now, ohmigo_entity, expected)
         if within_hysteresis:
             _LOGGER.debug(
                 "Ohmigo keepalive resend: %s → %.1f °C", ohmigo_entity, new_val

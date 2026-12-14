@@ -98,6 +98,7 @@ from .ohmigo import (
     declared_receiver,
     restore_receiver,
     uses_tenths,
+    watch_receiver,
     receiver_diagnostics,
     output_destinations,
     output_receipts,
@@ -775,6 +776,10 @@ class PumpSteerSensor(RestoreEntity):
         previous, self._options_snapshot = self._options_snapshot, self._entry_options()
         if previous == self._options_snapshot:
             return
+        # HA can run the sensor listener before the integration listener.
+        # Bind the new receiver before this callback can dispatch a write.
+        if previous.get("ohmigo_entity") != self._options_snapshot.get("ohmigo_entity"):
+            watch_receiver(hass, entry)
         self._external_heat_sources_cache = None
         self._heps_plan_cache_key = None
         if bool(previous.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION)) != bool(
