@@ -15,6 +15,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.0-rc.3] — Receiver recovery and live controls
+
+- Allow an ordinary scheduled write to initialize an unknown Ohmigo number on a fully declared, valid 0.1 or 0.5 °C grid. Require a matching live value before confirming that write or authorizing Relay Guard. Unavailable and restored receivers stay blocked.
+- Watch a replacement receiver before the options listener dispatches, preserving a new receipt regardless of listener order.
+- Adapt JohanAlvedal/PumpSteer #309 for the admin panel. Price notifications, Ohmigo output and Relay Guard now show actual switch states, pending commands, timeouts and errors. Enabling Relay Guard requires confirmation.
+
+---
+
 ## [3.4.0-rc.2] — Automatic Ohmigo resolution and review fixes
 
 - Exclude disturbed passive forecasts using the existing thermal learning guards. Keep completed horizons and stored learning.
