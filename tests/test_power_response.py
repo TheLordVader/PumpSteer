@@ -127,3 +127,38 @@ def test_meter_only_without_internal_signals_and_cutoff_boundary():
     assert obs.predict(PumpState(3000, 1), 30).kw == 1.5
     with pytest.raises(ValueError):
         split(hist, UTC)
+
+
+def test_forecast_scored_only_at_correct_boundary_after_further_learning():
+    model = PowerResponse()
+    model.observe_step(PumpState(0, 1), PumpState(1800, 2))
+    prediction = model.predict(PumpState(1900, 2), 30)
+    model.observe_step(PumpState(500, 1), PumpState(2300, 15))
+    assert prediction.error_kw(PumpState(3700, 4)) == 1
+    assert prediction.error_kw(PumpState(3700, 2)) == -1
+    assert prediction.error_kw(PumpState(3700, None)) is None
+    assert prediction.error_kw(PumpState(3699, 4)) is None
+    assert prediction.error_kw(PumpState(4600, 4)) is None
+
+
+def test_window_requires_every_bin_and_keeps_equal_reports():
+    from probes.recovery_window import window
+
+    rows = [("power", i * 300, 1 if i <= 3 else 2) for i in range(1, 7)]
+    assert window(History(rows), 0, 30) == (PumpState(1800, 1.5), None)
+    assert window(History(rows), 0, 45) == (None, "truncated")
+    assert window(History(rows[1:]), 0, 30) == (None, "no_report")
+    assert window(History([("power", 1, "unknown")] + rows), 0, 30) == (None, "invalid")
+    assert window(History([("runs", [[350]])] + rows), 0, 30) == (None, "restart")
+
+
+def test_window_fit_ends_strictly_before_validation():
+    from probes.recovery_window import fit
+
+    rows = [("command", 0, 1), ("command", 700, 0), ("power", 699, 1)] + [
+        ("power", 700 + i * 300, 1.5) for i in range(1, 7)
+    ]
+    assert not fit(History(rows), 2500, True)[1]
+    obs, counts = fit(History(rows), 2501, True)
+    assert counts == {30: 1}
+    assert obs.predict(PumpState(3000, 1), 30).kw == 1.5

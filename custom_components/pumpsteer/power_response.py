@@ -34,6 +34,16 @@ class Prediction:
     available: int
     matched: int
     last_outcome: float
+    issued_at: float
+
+    def error_kw(self, measured: PumpState) -> float | None:
+        """Signed error at the exact forecast boundary. Positive means underprediction."""
+        if (
+            not _measured(measured)
+            or measured.time != self.issued_at + self.minutes * 60
+        ):
+            return None
+        return measured.kw - self.kw
 
 
 def _valid(value):
@@ -100,4 +110,5 @@ class PowerResponse:
             len(past),
             len(changes),
             past[-1][0],
+            current.time,
         )

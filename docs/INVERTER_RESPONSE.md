@@ -117,3 +117,25 @@ drops a validation day at a time without retraining. Continuous operation
 is a retrospective slice only. A setting change is not an intervention
 experiment. There is no action argument, cost function or permission to
 infer savings. Compare against future untouched releases before use.
+
+### Whole-window sensitivity check
+
+Each frozen prediction now carries its issue time. Call error_kw with a
+validated median stamped at the forecast boundary. Missing or misaligned
+outcomes return None. Positive error means actual demand exceeded forecast.
+
+Run `python tests/probes/recovery_window.py /private/observations.jsonl.gz Europe/Stockholm`
+with the same optional validation start. This offline comparison trains
+the original rank method on the mean of consecutive five-minute medians.
+Every bin requires actual reports. No gap filling. Compare with unchanged
+power and the original endpoint estimate used as a proxy on identical
+outcomes. The training sets differ because complete windows are rarer.
+Treat the result as a profile statistic in kW. Recovering true kWh requires
+meter differences and price-aligned intervals across the entire cycle.
+
+In the original frozen HEPS period only two releases had complete profiles.
+Across 80 disjoint 30-minute step windows the full-window estimator and
+the endpoint proxy had MAE 0.222 and 0.221 kW. Across 45 disjoint 45-minute
+windows the corresponding values were 0.232 and 0.193 kW. Selection may
+favor varying loads that generate frequent reports. Keep this alternative
+offline and retain the original primary endpoint for later blind testing.
