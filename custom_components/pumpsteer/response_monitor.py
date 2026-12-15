@@ -25,6 +25,21 @@ def numeric(v):
         return None
 
 
+def disturbance(attrs):
+    reported = (attrs.get("heatpump_advice") or {}).get("reported", {})
+    valve = attrs.get("valve_heat_state")
+    if reported.get("auxiliary") == "on":
+        return "auxiliary"
+    if reported.get("space_heating") == "off" or (
+        valve and reported.get("valve") and reported["valve"] != valve
+    ):
+        # A non-heating valve position alone does not prove DHW production.
+        return "other_mode"
+    if attrs.get("external_heat_active") or attrs.get("external_heat_afterheat"):
+        return "external_heat"
+    return None
+
+
 class Monitor:
     def __init__(self, data=None):
         self.model = PowerResponse()
@@ -51,6 +66,8 @@ class Monitor:
             self.dropped = int(data["dropped"])
             self.unpaired = int(data["unpaired"])
             self.last = dict(data["last"])
+        self.excluded = None
+        self.excluded_at = None
         self.dirty = False
         self.interrupt()
 
@@ -69,6 +86,7 @@ class Monitor:
             self.dirty = True
         self.watch = None
         self.previous = None
+        self.unknown_at = None
         self.points = deque()
         self.pending = deque()
         self.last_time = None
@@ -78,6 +96,7 @@ class Monitor:
         result = {
             "steps": len(self.model._history[30]),
             "pending": bool(self.watch),
+            "excluded": self.excluded,
             "interrupted": self.dropped,
             "unpaired": self.unpaired,
             "last": self.last,
@@ -97,12 +116,27 @@ class Monitor:
             and not 0 < t - self.last_time <= 60 * _MAX_TEMP_GAP_MINUTES
         ):
             self.interrupt()
-        if attrs.get("status") != "ok" or power is None:
+        self.excluded = disturbance(attrs)
+        if self.excluded:
+            self.excluded_at = t
+        if self.excluded or attrs.get("status") != "ok" or power is None:
             self.interrupt()
             return
         self.last_time = t
+        advice = attrs.get("heatpump_advice") or {}
+        room = bool(
+            advice.get("space_heat_basis")
+            and advice.get("reported", {}).get("auxiliary") == "off"
+            and advice["reported"].get("compressor") != "off"
+        )
+        if not room:
+            self.unknown_at = t
         stamp, kw = power
-        if stamp <= t and (not self.points or stamp > self.points[-1][0]):
+        if (
+            (self.excluded_at is None or stamp > self.excluded_at)
+            and stamp <= t
+            and (not self.points or stamp > self.points[-1][0])
+        ):
             self.points.append((stamp, kw))
         while self.points and self.points[0][0] <= t - 600:
             self.points.popleft()
@@ -150,29 +184,71 @@ class Monitor:
         while self.pending and not self.pending[0][1]:
             self.pending.popleft()
         if self.watch:
+            if (
+                self.unknown_at is not None
+                and self.unknown_at > self.watch.start.time - 300
+            ):
+                self.watch.room_only = False
             self.watch.update(self, t, attrs, meter)
+
+
+class Channel:
+    """Track a single cumulative register on its own report clock."""
+
+    def __init__(self):
+        self.first = self.previous = None
+        self.intervals = []
+        self.valid = True
+
+    def add(self, stamp, value):
+        if self.previous is None:
+            self.first = (stamp, value)
+        else:
+            before, old = self.previous
+            if stamp < before or value < old or (stamp == before and value != old):
+                self.valid = False
+            if value > old:
+                self.intervals.append((before, stamp, value - old))
+        self.previous = (stamp, value)
+
+    def covers(self, start, end):
+        return (
+            self.valid
+            and self.first is not None
+            and self.first[0] <= start + 300
+            and self.previous[0] > end - 300
+        )
 
 
 class Recovery:
     def __init__(self, start, predictions, attrs):
         self.start = start
         self.predictions = predictions
-        self.low = self.high = 0.0
-        self.price_range = []
+        self.room_only = True
+        self.slots = {}
         self.unit = attrs.get("current_price_unit")
         self.target = attrs.get("target_temperature")
         self.minimum = None
-        self.first = self.previous = None
-        self.meter_ok = True
+        self.channels = None
         self.cost_ok = bool(self.unit)
 
     def update(self, owner, t, a, meter):
-        # A late poll can carry a meter report from inside the closing window.
-        # Settle that report first, then close before sampling the new poll.
+        # A delayed poll can still carry reports inside the closing window.
         end = self.start.time + min(self.predictions) * 60
+        readings = (
+            ()
+            if not meter
+            else (meter,)
+            if isinstance(meter[0], (float, int))
+            else meter
+        )
+        slot = a.get("price_slot")
+        price = numeric(a.get("current_price"))
+        if slot and price is not None and self.unit == a.get("current_price_unit"):
+            if self.slots.setdefault(slot, price) != price:
+                self.cost_ok = False
         if t > end:
-            if meter and meter[0] <= end:
-                self._meter(meter)
+            self._sample(readings, end)
             self._finish(owner, end)
             if not self.predictions:
                 return
@@ -181,34 +257,65 @@ class Recovery:
             owner.interrupt()
             return
         self.minimum = temp if self.minimum is None else min(self.minimum, temp)
-        price = numeric(a.get("current_price"))
-        if price is None or self.unit != a.get("current_price_unit"):
-            self.cost_ok = False
-        else:
-            self.price_range.append((t, price))
-        self._meter(meter)
+        self._sample(readings, t)
         self._finish(owner, t)
 
-    def _meter(self, meter):
-        if meter is None:
-            self.meter_ok = False
-        elif meter[0] >= self.start.time:
-            # Keep the price in effect at the reading and every later change.
-            # Poll time and meter report time can straddle a price boundary.
-            prices = [p for at, p in self.price_range if at <= meter[0]]
-            if self.previous and meter[0] > self.previous[0]:
-                diff = meter[1] - self.previous[1]
-                if diff < 0 or meter[2] != self.previous[2]:
-                    self.meter_ok = False
-                if self.cost_ok and prices:
-                    self.low += diff * min(prices)
-                    self.high += diff * max(prices)
-            elif self.previous is None:
-                self.first = meter
-            if self.previous is None or meter[0] > self.previous[0]:
-                self.previous = meter
-                if prices:
-                    self.price_range = self.price_range[len(prices) - 1 :]
+    def _sample(self, readings, until):
+        ids = {key for _, _, key in readings}
+        if self.channels is None:
+            self.channels = {key: Channel() for key in ids}
+        if ids != self.channels.keys() or len(ids) != len(readings):
+            self.channels.clear()
+            return
+        for stamp, value, key in readings:
+            if self.start.time <= stamp <= until:
+                self.channels[key].add(stamp, value)
+
+    def _energy(self, owner, last, end, pred, h):
+        channels = list(self.channels.values())
+        if not channels or not all(c.covers(self.start.time, end) for c in channels):
+            return
+        energy = sum(c.previous[1] - c.first[1] for c in channels)
+        spans = {(c.first[0], c.previous[0]) for c in channels}
+        durations = [(stop - start) / 60 for start, stop in spans]
+        last.update(
+            kwh=round(energy, 3),
+            duration=round(min(durations), 1),
+            channels=len(channels),
+        )
+        if len(spans) > 1:
+            last["duration_max"] = round(max(durations), 1)
+        elif pred:
+            hours = durations[0] / 60
+            score = owner.scores[str(h) + "_kwh"]
+            score[0] += 1
+            score[1] += abs(pred.kw * hours - energy)
+            score[2] += abs(self.start.kw * hours - energy)
+            last.update(
+                proxy=round(pred.kw * hours, 3),
+                baseline=round(self.start.kw * hours, 3),
+            )
+        if self.cost_ok and self.unit.lower().endswith("/kwh"):
+            low = high = 0.0
+            slots = sorted(self.slots.items())
+            for channel in channels:
+                for start, stop, delta in channel.intervals:
+                    prices = []
+                    cursor = start
+                    for (a, b), price in slots:
+                        if a >= stop or b <= start:
+                            continue
+                        if max(a, start) != cursor:
+                            return
+                        cursor = min(stop, b)
+                        prices.append(price)
+                    if cursor != stop:
+                        return
+                    low += delta * min(prices)
+                    high += delta * max(prices)
+            last.update(
+                cost=[round(low, 3), round(high, 3)], unit=self.unit.split("/")[0]
+            )
 
     def _finish(self, owner, t):
         for h, pred in list(self.predictions.items()):
@@ -230,35 +337,8 @@ class Recovery:
             if pred:
                 last["expected"] = round(pred.kw, 3)
                 last["peers"] = pred.matched
-            # Compare only when meter reports cover both five-minute boundary
-            # windows. A short middle fragment does not describe recovery.
-            if (
-                self.meter_ok
-                and self.first
-                and self.previous[0] > self.first[0]
-                and self.first[0] <= self.start.time + 300
-                and self.previous[0] > end - 300
-            ):
-                last.update(
-                    kwh=round(self.previous[1] - self.first[1], 3),
-                    duration=round((self.previous[0] - self.first[0]) / 60, 1),
-                )
-                if pred:
-                    hours = (self.previous[0] - self.first[0]) / 3600
-                    energy = self.previous[1] - self.first[1]
-                    score = owner.scores[str(h) + "_kwh"]
-                    score[0] += 1
-                    score[1] += abs(pred.kw * hours - energy)
-                    score[2] += abs(self.start.kw * hours - energy)
-                    last.update(
-                        proxy=round(pred.kw * hours, 3),
-                        baseline=round(self.start.kw * hours, 3),
-                    )
-                if self.cost_ok and self.unit.lower().endswith("/kwh"):
-                    last.update(
-                        cost=[round(self.low, 3), round(self.high, 3)],
-                        unit=self.unit.split("/")[0],
-                    )
+            last["room_only"] = self.room_only
+            self._energy(owner, last, end, pred, h)
             owner.last = last
             owner.dirty = True
         if not self.predictions:
@@ -278,26 +358,74 @@ def _reading(hass, entity, units, now):
 
 
 def paired_meter(hass, power):
-    """Only a matching channel on the same registered device and platform."""
+    """Match the integration's channel ID, never a user-editable entity name."""
     from homeassistant.helpers import entity_registry as er
 
     registry = er.async_get(hass)
     entry = registry.async_get(power)
-    if entry and entry.device_id and power.endswith("_power"):
-        candidate = power.removesuffix("_power") + "_energy"
-        other = registry.async_get(candidate)
-        if other and (other.device_id, other.platform) == (
-            entry.device_id,
-            entry.platform,
-        ):
-            state = hass.states.get(candidate)
-            if (
-                state
-                and state.attributes.get("device_class") == "energy"
-                and state.attributes.get("state_class") in ("total", "total_increasing")
-            ):
-                return candidate
+    if (
+        not entry
+        or not entry.device_id
+        or entry.platform
+        in ("integration", "min_max", "template", "utility_meter", "group")
+    ):
+        return None
+    source = hass.states.get(power)
+    if not source or source.attributes.get("device_class") != "power":
+        return None
+    if len(entry.unique_id) <= 6 or not entry.unique_id.endswith(("-power", "_power")):
+        return None
+    candidate = registry.async_get_entity_id(
+        "sensor", entry.platform, entry.unique_id[:-5] + "energy"
+    )
+    other = registry.async_get(candidate) if candidate else None
+    if not other or (other.device_id, other.config_entry_id) != (
+        entry.device_id,
+        entry.config_entry_id,
+    ):
+        return None
+    state = hass.states.get(candidate)
+    if (
+        state
+        and state.attributes.get("device_class") == "energy"
+        and state.attributes.get("state_class") in ("total", "total_increasing")
+    ):
+        return candidate
     return None
+
+
+def power_sources(hass, power):
+    from homeassistant.helpers import entity_registry as er
+
+    entry = er.async_get(hass).async_get(power)
+    sources = [power]
+    if entry and entry.platform == "min_max":
+        config = hass.config_entries.async_get_entry(entry.config_entry_id)
+        if not config or config.domain != "min_max":
+            return None
+        params = {**config.data, **config.options}
+        if params.get("type") != "sum":
+            return None
+        sources = er.async_validate_entity_ids(
+            er.async_get(hass), params.get("entity_ids", [])
+        )
+        if not sources or len(set(sources)) != len(sources):
+            return None
+    return sources
+
+
+def meter_readings(hass, sources, now):
+    from homeassistant.helpers import entity_registry as er
+
+    registry = er.async_get(hass)
+    readings = []
+    for source in sources:
+        meter = paired_meter(hass, source)
+        energy = _reading(hass, meter, {"wh": 0.001, "kwh": 1}, now)
+        if not energy:
+            return None
+        readings.append((*energy, registry.async_get(meter).id))
+    return readings
 
 
 class Session:
@@ -403,10 +531,19 @@ def _update(controller, now):
         else None
     )
     try:
-        meter = paired_meter(hass, power)
+        sources = power_sources(hass, power)
+        if sources and sources != [power]:
+            # HA sums can still look valid when one member is unavailable.
+            if any(not _reading(hass, s, {"w": 0.001, "kw": 1}, now) for s in sources):
+                session.stop()
+                controller._response_summary = m.summary()
+                return
+        if getattr(session, "members", sources) != sources:
+            m.interrupt()
+        session.members = sources
+        readings = meter_readings(hass, sources, now) if sources else None
     except Exception:
-        meter = None
-    energy = _reading(hass, meter, {"wh": 0.001, "kwh": 1}, now)
+        readings = None
     cycle = getattr(controller, "_temperature_cycle", None)
     coverage = cycle.coverage if cycle else {}
     sources = coverage.get("indoor_active")
@@ -417,21 +554,19 @@ def _update(controller, now):
     if getattr(session, "sources", sources) != sources:
         m.interrupt()
     session.sources = sources
-    water = (a.get("heatpump_advice") or {}).get("reported", {})
-    valve = (cfg.get("heatpump_observations") or {}).get("valve_heat_state")
-    if (
-        water.get("space_heating") == "off"
-        or (valve and water.get("valve") and water["valve"] != valve)
-        or water.get("auxiliary") == "on"
-    ):
-        value = None
-        m.previous = None
     m.tick(
         now,
-        a,
+        dict(
+            a,
+            price_slot=getattr(controller, "_response_price_slot", None),
+            current_price=getattr(controller, "_current_price", None),
+            valve_heat_state=(cfg.get("heatpump_observations") or {}).get(
+                "valve_heat_state"
+            ),
+        ),
         value,
         _reading(hass, power, {"w": 0.001, "kw": 1}, now),
-        (*energy, meter) if energy else None,
+        readings,
     )
     session.save()
     controller._response_summary = m.summary()

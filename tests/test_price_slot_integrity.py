@@ -154,6 +154,7 @@ def test_dst_price_slots_keep_elapsed_time_identity(
     assert interval == 15
     assert slot == expected_slot
     assert sensor._current_price == float(expected_slot)
+    assert sensor._response_price_slot == (now.timestamp(), now.timestamp() + 900)
 
 
 def test_price_issue_recovers_when_today_is_repaired():

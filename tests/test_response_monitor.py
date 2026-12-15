@@ -14,6 +14,7 @@ def attrs(mode="normal"):
         target_temperature=20,
         indoor_temperature=20.1,
         current_price=1,
+        price_slot=(3600, 4500),
         current_price_unit="SEK/kWh",
     )
 
@@ -33,7 +34,7 @@ def test_freeze_replay_and_immutable_snapshot():
     for t in range(3660, 6361, 30):
         a = attrs()
         if t >= 4500:
-            a.update(current_price=2, indoor_temperature=19.9)
+            a.update(current_price=2, price_slot=(4500, 7200), indoor_temperature=19.9)
         m.tick(t, a, 4, (t, 2), (t, 100 + (t - 3660) / 1800, "meter"))
     assert m.summary()["30"] == [1, 0, 0.5]
     assert m.summary()["45"] == [1, 0, 0.5]

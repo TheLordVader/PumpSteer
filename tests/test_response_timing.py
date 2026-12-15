@@ -13,6 +13,8 @@ def tick(m, t, stamp, energy, price=1, temp=20):
             target_temperature=20,
             indoor_temperature=temp,
             current_price=price,
+            # Synthetic minute tariffs. The final price starts at the boundary.
+            price_slot=(t // 60 * 60, t // 60 * 60 + 60),
             current_price_unit="SEK/kWh",
         ),
         0,
@@ -76,10 +78,10 @@ def test_multiple_price_changes_and_lagging_first_reading():
     assert m.last["cost"] == [-1, 7]
 
 
-def test_change_exactly_at_end_remains_in_window():
+def test_temperature_at_end_included_next_tariff_excluded():
     m = begin()
     for t in range(60, 1800, 60):
         tick(m, t, t, 1)
     tick(m, 1800, 1800, 2, 4, 19)
     assert m.last["minimum"] == 19
-    assert m.last["cost"] == [2, 5]
+    assert m.last["cost"] == [2, 2]

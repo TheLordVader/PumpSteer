@@ -91,6 +91,101 @@ async def run(directory, second):
                 },
             )
         assert rm.paired_meter(hass, "sensor.test_power") == "sensor.test_energy"
+        # Exercise HA's actual registry IDs and config entry options with renamed sensors.
+        members = []
+        for i in range(3):
+            for key, unit in (("power", "W"), ("energy", "Wh")):
+                reg = registry.async_get_or_create(
+                    "sensor",
+                    "test",
+                    f"demo-meter_{i}-{key}",
+                    suggested_object_id=f"{key}_renamed_{i}",
+                    device_id=device.id,
+                    config_entry=dev,
+                )
+                if key == "power":
+                    members.append(reg.id)
+                hass.states.async_set(
+                    reg.entity_id,
+                    "1000",
+                    {
+                        "unit_of_measurement": unit,
+                        "device_class": key,
+                        "state_class": "total_increasing",
+                    },
+                )
+        helper = ConfigEntry(
+            domain="min_max",
+            version=1,
+            minor_version=1,
+            data={},
+            options={"type": "sum", "entity_ids": members},
+            source="user",
+            title="Offline",
+            unique_id=None,
+            discovery_keys={},
+            subentries_data=[],
+            disabled_by=ConfigEntryDisabler.USER,
+        )
+        await hass.config_entries.async_add(helper)
+        total = registry.async_get_or_create(
+            "sensor",
+            "min_max",
+            helper.entry_id,
+            suggested_object_id="phase_sum",
+            config_entry=helper,
+        )
+        sources = rm.power_sources(hass, total.entity_id)
+        assert len(sources) == 3
+        readings = rm.meter_readings(hass, sources, time())
+        assert len({r[2] for r in readings}) == 3 and sum(r[1] for r in readings) == 3
+        # A conflicting entity name or different device must never be enough.
+        bad = registry.async_get_or_create(
+            "sensor",
+            "test",
+            "wrong-power",
+            suggested_object_id="wrong_power",
+            device_id=device.id,
+        )
+        wrong = registry.async_get_or_create(
+            "sensor",
+            "test",
+            "different-energy",
+            suggested_object_id="wrong_energy",
+            device_id=device.id,
+        )
+        for ent, kind in ((bad, "power"), (wrong, "energy")):
+            hass.states.async_set(
+                ent.entity_id,
+                "1",
+                {"device_class": kind, "state_class": "total_increasing"},
+            )
+        assert rm.paired_meter(hass, bad.entity_id) is None
+        device2 = dr.async_get(hass).async_get_or_create(
+            config_entry_id=dev.entry_id, identifiers={("demo", "other")}
+        )
+        other = registry.async_get_or_create(
+            "sensor",
+            "test",
+            "wrong-energy",
+            suggested_object_id="other_energy",
+            device_id=device2.id,
+        )
+        hass.states.async_set(
+            other.entity_id,
+            "1",
+            {"device_class": "energy", "state_class": "total_increasing"},
+        )
+        assert rm.paired_meter(hass, bad.entity_id) is None
+        hass.config_entries.async_update_entry(
+            helper, options={"type": "sum", "entity_ids": members + members}
+        )
+        assert rm.power_sources(hass, total.entity_id) is None
+        hass.config_entries.async_update_entry(
+            helper, options={"type": "mean", "entity_ids": members}
+        )
+        assert rm.power_sources(hass, total.entity_id) is None
+        print("PASS single channel, registered three-phase sum and rejected mismatches")
         await sensor.async_update()
         session = sensor._response_session
         await session.task

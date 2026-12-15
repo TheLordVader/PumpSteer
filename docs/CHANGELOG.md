@@ -15,6 +15,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.3] — Physical meter channels and recovery quality
+
+- Resolve matching cumulative channels for direct power sensors and explicit HA min/max sums. Bound cost on tariff validity and individual register times. Exclude known disturbances from ongoing learning and validation. No changes to control or stored learning.
+
 ## [3.4.1-beta.2] — Recovery observation timing
 
 - Retain prices spanning delayed meter reports and exclude later observations from closed 30/45-minute windows. No controller, pairing or storage schema changes.

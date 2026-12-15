@@ -4261,6 +4261,7 @@ class PumpSteerSensor(RestoreEntity):
         now: datetime,
     ) -> Tuple[List[float], List[str], int, int]:
         self._current_price = None
+        self._response_price_slot = None
         self._current_price_unit = None
         self._price_reference = None
         self._heps_intervals = []
@@ -4492,6 +4493,10 @@ class PumpSteerSensor(RestoreEntity):
         # drove the mode decision, without re-reading a separate entity later.
         if 0 <= current_slot < len(prices):
             self._current_price = prices[current_slot]
+            # Use elapsed time from local midnight, including repeated DST hours.
+            midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            start = midnight.timestamp() + current_slot * interval_minutes * 60
+            self._response_price_slot = (start, start + interval_minutes * 60)
 
         unit = get_attr(self.hass, today_entity_id, "unit_of_measurement")
         if isinstance(unit, str) and unit.strip():
