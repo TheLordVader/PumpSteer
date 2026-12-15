@@ -15,6 +15,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.4] — Aggregate power provenance
+
+- Require recent phase reports within the existing power median window, including reports of unchanged values. Separate learning stores by the registered channels behind each sum. Preserve earlier stores. No control changes.
+
 ## [3.4.1-beta.3] — Physical meter channels and recovery quality
 
 - Resolve matching cumulative channels for direct power sensors and explicit HA min/max sums. Bound cost on tariff validity and individual register times. Exclude known disturbances from ongoing learning and validation. No changes to control or stored learning.

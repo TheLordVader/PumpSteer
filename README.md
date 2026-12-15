@@ -16,6 +16,8 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork candidate review
 
+[3.4.1-beta.4 · Report freshness and learning history](docs/review/3.4.1-beta.4/README.md)
+
 [3.4.1-beta.3 · Physical energy and tariff validity](docs/review/3.4.1-beta.3/README.md)
 
 [3.4.1-beta.2 · Meter timing and horizon fixes](docs/review/3.4.1-beta.2/README.md)

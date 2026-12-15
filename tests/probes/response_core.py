@@ -1,6 +1,8 @@
 """Isolated real Core load, controller callback, shutdown flush and cold restart."""
 
 import asyncio
+import hashlib
+import json
 import sys
 import subprocess
 import tempfile
@@ -14,6 +16,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryDisabler
 from homeassistant.helpers import device_registry as dr
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.storage import Store
 
 sys.path.insert(0, str(Path.cwd()))
 from custom_components.pumpsteer.sensor import PumpSteerSensor  # noqa:E402
@@ -72,7 +75,10 @@ async def run(directory, second):
             subentries_data=[],
             disabled_by=ConfigEntryDisabler.USER,
         )
-        await hass.config_entries.async_add(dev)
+        if second:
+            dev = hass.config_entries.async_entries("demo", include_disabled=True)[0]
+        else:
+            await hass.config_entries.async_add(dev)
         device = dr.async_get(hass).async_get_or_create(
             config_entry_id=dev.entry_id, identifiers={("demo", "meter")}
         )
@@ -127,7 +133,12 @@ async def run(directory, second):
             subentries_data=[],
             disabled_by=ConfigEntryDisabler.USER,
         )
-        await hass.config_entries.async_add(helper)
+        if second:
+            helper = hass.config_entries.async_entries(
+                "min_max", include_disabled=True
+            )[0]
+        else:
+            await hass.config_entries.async_add(helper)
         total = registry.async_get_or_create(
             "sensor",
             "min_max",
@@ -186,6 +197,58 @@ async def run(directory, second):
         )
         assert rm.power_sources(hass, total.entity_id) is None
         print("PASS single channel, registered three-phase sum and rejected mismatches")
+        # Seed the old, unverifiable aggregate and exercise actual HA stores
+        # through two different compositions and a separate cold process.
+        mapping = [total.entity_id, "number.rx", None, "heps"]
+        legacy_key = (
+            "pumpsteer.response.offline."
+            + hashlib.sha256(json.dumps(mapping, sort_keys=True).encode()).hexdigest()[
+                :20
+            ]
+        )
+        legacy = Store(hass, 1, legacy_key)
+        old = rm.Monitor()
+        old.scores["30"] = [12, 3, 5]
+        if not second:
+            await legacy.async_save(old.dump())
+        entry.options["heatpump_power_entity"] = total.entity_id
+
+        async def select(ids):
+            hass.config_entries.async_update_entry(
+                helper, options={"type": "sum", "entity_ids": ids}
+            )
+            hass.states.async_set(
+                total.entity_id, str(1000 * len(ids)), {"unit_of_measurement": "W"}
+            )
+            await sensor.async_update()
+            session = sensor._response_session
+            assert session.store.key != legacy_key
+            await session.task
+            await sensor.async_update()
+            assert session.monitor.points[-1][1] == len(ids)
+            return session
+
+        for ids, delta in ((members, 0.5), (members[:2], 0.25)):
+            current = await select(ids)
+            m = current.monitor
+            assert m.scores["30"][0] == 0
+            if second:
+                assert m.summary()["steps"] == 1
+                assert m.model.predict(rm.PumpState(4000, 1), 30).kw == 1 + delta
+            else:
+                assert m.summary()["steps"] == 0
+                assert m.model.observe_step(
+                    rm.PumpState(1000, 1), rm.PumpState(2800, 1 + delta)
+                )
+                m.dirty = True
+                current.save()
+        again = await select(members[::-1])
+        assert again.monitor.model.predict(rm.PumpState(4000, 1), 30).kw == 1.5
+        assert await legacy.async_load() == old.dump()
+        print(
+            "PASS separate physical compositions, order, preserved legacy store", second
+        )
+        entry.options["heatpump_power_entity"] = "sensor.test_power"
         await sensor.async_update()
         session = sensor._response_session
         await session.task

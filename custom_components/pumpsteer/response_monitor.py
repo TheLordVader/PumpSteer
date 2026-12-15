@@ -15,6 +15,7 @@ from .power_response import (
 from .thermal_model import _MAX_TEMP_GAP_MINUTES
 
 _LOGGER = logging.getLogger(__name__)
+_POWER_WINDOW = 300  # Seconds in the forecast input median.
 
 
 def numeric(v):
@@ -107,7 +108,7 @@ class Monitor:
         return result
 
     def power(self, end):
-        values = [x for t, x in self.points if end - 300 < t <= end]
+        values = [x for t, x in self.points if end - _POWER_WINDOW < t <= end]
         return median(values) if values else None
 
     def tick(self, t, attrs, command, power, meter=None):
@@ -165,7 +166,7 @@ class Monitor:
             )
             if release:
                 if start.kw is not None:
-                    frozen = self.model.freeze(t - 300)
+                    frozen = self.model.freeze(t - _POWER_WINDOW)
                     self.watch = Recovery(
                         start, {h: frozen.predict(start, h) for h in HORIZONS}, attrs
                     )
@@ -186,7 +187,7 @@ class Monitor:
         if self.watch:
             if (
                 self.unknown_at is not None
-                and self.unknown_at > self.watch.start.time - 300
+                and self.unknown_at > self.watch.start.time - _POWER_WINDOW
             ):
                 self.watch.room_only = False
             self.watch.update(self, t, attrs, meter)
@@ -409,7 +410,7 @@ def power_sources(hass, power):
         sources = er.async_validate_entity_ids(
             er.async_get(hass), params.get("entity_ids", [])
         )
-        if not sources or len(set(sources)) != len(sources):
+        if not sources or power in sources or len(set(sources)) != len(sources):
             return None
     return sources
 
@@ -509,6 +510,33 @@ def _update(controller, now):
         cfg.get("heatpump_observations"),
         a.get("control_strategy", cfg.get("control_strategy")),
     ]
+    sources = power_sources(hass, power)
+    if not sources:
+        detach(controller)
+        return
+    if sources != [power]:
+        from homeassistant.helpers import entity_registry as er
+
+        registry = er.async_get(hass)
+        channels = []
+        for source in sources:
+            entry = registry.async_get(source)
+            report = _reading(hass, source, {"w": 0.001, "kw": 1}, now)
+            # A fresh sum cannot refresh a missing phase. Use last_reported,
+            # including unchanged readings, within the same window as power().
+            if (
+                not entry
+                or not report
+                or report[0] <= now - _POWER_WINDOW
+                or entry.platform in ("min_max", "group", "template")
+            ):
+                detach(controller)
+                return
+            channels.append(
+                (entry.id, entry.platform, entry.unique_id, entry.device_id)
+            )
+        # Old aggregate stores have no verifiable composition. Leave them intact.
+        mapping.append(sorted(channels))
     fingerprint = hashlib.sha256(
         json.dumps(mapping, sort_keys=True).encode()
     ).hexdigest()[:20]
@@ -531,17 +559,7 @@ def _update(controller, now):
         else None
     )
     try:
-        sources = power_sources(hass, power)
-        if sources and sources != [power]:
-            # HA sums can still look valid when one member is unavailable.
-            if any(not _reading(hass, s, {"w": 0.001, "kw": 1}, now) for s in sources):
-                session.stop()
-                controller._response_summary = m.summary()
-                return
-        if getattr(session, "members", sources) != sources:
-            m.interrupt()
-        session.members = sources
-        readings = meter_readings(hass, sources, now) if sources else None
+        readings = meter_readings(hass, sources, now)
     except Exception:
         readings = None
     cycle = getattr(controller, "_temperature_cycle", None)
