@@ -807,3 +807,33 @@ test("live output error and 12s timeout never confirm or retry, entry change cle
   assert.equal(timer,null);
   assert.deepEqual(p._liveControlPending,{});
 });
+
+test("overview prioritizes the price plan and expands only actionable details", () => {
+  for (const language of ["sv","en"]) {
+    const {p,states,ids}=panel(language);
+    p._entries[0].sources={external_heat_sources:[{id:"a", name:"Fire A"}]};
+    const a=states[ids.control].attributes;
+    a.external_heat_source_activity={a:"idle"};
+    const show=()=>{p._lastSig=null; p._render(); return p.shadowRoot.innerHTML.split("<main").at(-1);};
+    assert.doesNotMatch(show(),/class="resolution"/);
+    for (const [status,step] of [["compatible",0.1],["legacy",0.5]]) {
+      a.ohmigo_resolution={status,selected_step_c:step};
+      const h=show();
+      assert.match(h,/hero-heat idle/);
+      assert.match(h,/class="resolution">Ohmigo 0[.,][15]°/);
+      assert.match(h,/overview-top[\s\S]*card plan[\s\S]*class="insights"/);
+      assert.doesNotMatch(h,/class="(?:technical|card ohmigo|heat-impact|action-error)"/);
+    }
+    a.external_heat_source_activity.a="unknown";
+    for (const status of ["initializing","unavailable","metadata_lost","unit","bounds","range","step"]) {
+      a.ohmigo_resolution={status};
+      const h=show();
+      assert.doesNotMatch(h,/hero-heat idle/);
+      assert.match(h,/Fire A/);
+      assert.match(h,status==="initializing"?/role="status">Ohmigo/:/role="alert">Ohmigo/);
+      assert.ok(h.indexOf('class="action-error"')<h.indexOf("card plan"));
+    }
+    p._view="debug";
+    assert.match(show(),/card ohmigo[\s\S]*class="technical"/);
+  }
+});

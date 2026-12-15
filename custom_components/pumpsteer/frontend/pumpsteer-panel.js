@@ -48,7 +48,7 @@ const TEXT = {
     zone: "Zon", monitored: "Endast övervakning",
     primary: "Ordinarie", backup: "Reserv", used: "Används", standby: "Används inte", unconfirmed: "Urval okänt",
     weightedIndoor: "Viktad inomhustemperatur",
-    heroHeat: {fire: "Eldning detekterad", observe: "Endast observation", pending: "Ingen värmeersättning just nu",
+    heroHeat: {idle: "Inaktiv", fire: "Eldning detekterad", observe: "Endast observation", pending: "Ingen värmeersättning just nu",
       applied: "PumpSteer begär mindre värme", rounding: "Styrtemperatur före avrundning"},
     usedIndoor: "innegivare används", noSources: "Uppgifter om valda källor saknas.", weight: "Vikt", weightHelp: "Rumstemperaturen är ett viktat medelvärde av de innegivare som används. Om en givare faller bort fördelas vikten mellan de övriga.", piDrift: "Typisk temperaturändring under observerade PI-timmar",
     pumpInputs: "Signaler från värmepumpen", thermalModel: "Husets avsvalning", confidence: "Modellens interna kvalitetsmått",
@@ -244,7 +244,7 @@ const TEXT = {
     zone: "Zone", monitored: "Monitoring only",
     primary: "Primary", backup: "Backup", used: "In use", standby: "Not in use", unconfirmed: "Selection unknown",
     weightedIndoor: "Weighted indoor temperature",
-    heroHeat: {fire: "Fire detected", observe: "Observation only", pending: "No heat replacement right now",
+    heroHeat: {idle: "Inactive", fire: "Fire detected", observe: "Observation only", pending: "No heat replacement right now",
       applied: "Reduced heating request", rounding: "Control temperature before rounding"},
     usedIndoor: "indoor sensors in use", noSources: "No source selection details available.", weight: "Weight", weightHelp: "Indoor temperature is the weighted average of the sensors in use. If one drops out, the remaining sensors share its weight.", piDrift: "Typical room temperature change during observed PI hours",
     pumpInputs: "Heat pump signals", thermalModel: "House cooling", confidence: "Model quality score",
@@ -1753,6 +1753,9 @@ class PumpSteerPanel extends HTMLElement {
     const enabled = a.heps_external_heat_control_enabled === true;
     const offset = enabled ? num(a.heps_replacement_offset_c) : null;
     const applied = offset > 0;
+    if (!rows && !applied) {
+      return `<div class="hero-heat idle">${this._icon("fire")}<span>${t.optExtHeat} · ${t.heroHeat.idle}</span></div>`;
+    }
     const impact = applied
       ? `<strong>${t.heroHeat.applied}</strong><span>${this._replacementTemperature(offset)} · ${t.heroHeat.rounding}</span>`
       : `<span>${enabled ? t.heroHeat.pending : t.heroHeat.observe}</span>`;
@@ -1767,6 +1770,9 @@ class PumpSteerPanel extends HTMLElement {
   }
 
   _hero(ctrl, a, mode, cfg) {
+    const receiver = a.ohmigo_resolution;
+    const resolution = ["compatible","legacy"].includes(receiver?.status) && [0.1,0.5].includes(receiver.selected_step_c)
+      ? `<small class="resolution">Ohmigo ${this._fmt(receiver.selected_step_c, 1)}°</small>` : "";
     const t = this._t;
     const sensors = cfg?.indoor || [];
     const weighted = sensors.length > 1 || a.temperature_sources?.indoor_configured > 1;
@@ -1796,7 +1802,7 @@ class PumpSteerPanel extends HTMLElement {
       </div>
       <dl class="hero-facts">
         <div><dt>${t.outdoor}</dt><dd>${this._temp(a.outdoor_temperature)}</dd></div>
-        <div><dt>${t.signal}</dt><dd>${this._temp(num(a.fake_outdoor_temperature) ?? (mode !== "unknown" ? ctrl.state : null))}</dd></div>
+        <div><dt>${t.signal}</dt><dd>${this._temp(num(a.fake_outdoor_temperature) ?? (mode !== "unknown" ? ctrl.state : null))}${resolution}</dd></div>
         <div><dt>${t.priceNow}</dt><dd>${this._fmt(a.current_price, 2)} <small>${esc(a.current_price_unit)}</small></dd></div>
       </dl>
     </section>`;
@@ -2321,9 +2327,7 @@ class PumpSteerPanel extends HTMLElement {
       </section>`;
   }
 
-  _ohmigoCard(data) {
-    const r = data.ohmigo_resolution;
-    if (!r) return "";
+  _ohmigoStatus(r) {
     const sv = this._t === TEXT.sv;
     const reasons = {
       initializing: sv ? "Väntar på första numeriska börvärdet" : "Waiting for the first numeric setpoint",
@@ -2336,12 +2340,27 @@ class PumpSteerPanel extends HTMLElement {
       bounds: sv ? "Ogiltigt intervall eller förskjutet steg" : "Invalid range or misaligned step",
       range: sv ? "Senaste börvärdet låg utanför intervallet" : "Last setpoint outside range"
     };
-    const number = v => v == null ? "–" : v.toLocaleString(this._lang,{maximumSignificantDigits:15});
+    if (!Object.hasOwn(reasons, r?.status)) return "";
     const blocked = !["compatible","legacy","initializing"].includes(r.status);
+    return `${blocked ? (sv ? "Skrivning spärrad. " : "Write blocked. ") : ""}${reasons[r.status]}.`;
+  }
+
+  _ohmigoNotice(r) {
+    if (!r || ["compatible","legacy"].includes(r.status)) return "";
+    const text = this._ohmigoStatus(r);
+    const hint = this._t === TEXT.sv ? "Se Diagnostik." : "See Diagnostics.";
+    return text ? `<div class="action-error" role="${r.status === "initializing" ? "status" : "alert"}">Ohmigo · ${text} ${hint}</div>` : "";
+  }
+
+  _ohmigoCard(data) {
+    const r = data.ohmigo_resolution;
+    if (!r) return "";
+    const sv = this._t === TEXT.sv;
+    const number = v => v == null ? "–" : v.toLocaleString(this._lang,{maximumSignificantDigits:15});
     return `<section class="card ohmigo"><h2>Ohmigo · ${sv ? "Automatisk upplösning" : "Automatic resolution"}</h2>
       ${this._stat(sv ? "Deklarerat steg i HA" : "HA declared step",number(r.declared_step))}
       ${this._stat(sv ? "Valt styrsteg" : "Selected step",r.selected_step_c ? number(r.selected_step_c)+" °C" : "–")}
-      <p>${blocked ? (sv ? "Skrivning spärrad. " : "Write blocked. ") : ""}${reasons[r.status]}.</p>
+      <p>${this._ohmigoStatus(r)}</p>
       <p class="muted">${sv ? "Värmepumpens fysiska respons är inte verifierad." : "Physical heat pump response is unverified."}</p></section>`;
   }
 
@@ -2410,9 +2429,9 @@ class PumpSteerPanel extends HTMLElement {
       const mode = !offline && Object.hasOwn(t.modes, reportedMode) ? reportedMode : "unknown";
       const cfg = this._entries[this._entryIndex]?.sources;
       body = `<div class="overview-top">${this._hero(ctrl, a, mode, cfg)}${this._settings()}</div>
-        <section class="insights">${this._sources(a, cfg)}${this._learning(a, cfg)}</section>
-        ${this._ohmigoCard(this._diagnosticData(ctrl))}
-        ${this._plan(a)}<div class="technical">${this._technical(ctrl, a, mode)}</div>`;
+        ${this._ohmigoNotice(a.ohmigo_resolution)}
+        ${this._plan(a)}
+        <section class="insights">${this._sources(a, cfg)}${this._learning(a, cfg)}</section>`;
     }
     this.shadowRoot.innerHTML = `${this._style()}<div class="page">${this._header()}
       <main>${this._entityError ? `<div class="action-error" role="alert">${t.loadFailed} <button class="btn" data-action="retry">${t.retry}</button></div>` : ""}${this._actionError ? `<div role="alert" class="action-error">${esc(this._actionError)}</div>` : ""}${body}</main></div>`;
@@ -2530,6 +2549,8 @@ class PumpSteerPanel extends HTMLElement {
       .hero-heat { --heat-accent:var(--secondary-text-color); display:grid; grid-template-columns:20px minmax(0,1fr);
         gap:10px; align-items:start; margin-top:14px; padding:9px 11px; border-radius:9px;
         border:1px solid var(--ps-border); background:color-mix(in srgb,var(--heat-accent) 8%,var(--ps-card)); }
+      .hero-heat.idle { align-items:center; font-size:13px; color:var(--heat-accent); padding:0; border:0; background:none; }
+      .hero-facts .resolution { display:block; color:var(--secondary-text-color); }
       .hero-heat.has-heat { --heat-accent:var(--warning-color,#c8792e); }
       .hero-heat > ha-icon { color:var(--heat-accent); --mdc-icon-size:18px; }
       .hero-heat h3 { font-size:13px; margin:0 0 3px; }
