@@ -15,6 +15,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.1] — Passive pump response
+
+- Observe measured power steps and validate frozen 30/45 minute forecasts at recovery. Show paired errors, measured energy where available, price bounds and comfort in Diagnostics.
+- Use isolated storage, discard interrupted windows and leave thermal learning, outputs and safety limits unchanged. No new settings.
+
 ## [3.4.0-rc.7] — Overview and restart handling
 
 - Move the electricity plan ahead of optional insights. Keep Ohmigo details and technical data in Diagnostics, show the selected step beside the signal and flag blocked writes on the overview. Collapse idle supplementary heat to one line.

@@ -143,3 +143,30 @@ def _predict(history, current, minutes):
         past[-1][0],
         current.time,
     )
+
+
+def export_steps(model):
+    """Only completed observations. Keep the HA store JSON compact."""
+    return {
+        str(h): [
+            [s.time, s.kw, s.supply_error, s.deficit, s.kw + change]
+            for _, s, change in rows
+        ]
+        for h, rows in model._history.items()
+    }
+
+
+def restore_steps(data):
+    model = PowerResponse()
+    for h in HORIZONS:
+        rows = data[str(h)]
+        if len(rows) > _MAX_STEPS:
+            raise ValueError("Oversized history")
+        for t, kw, gap, gm, end in rows:
+            if any(
+                v is not None and not _valid(v) for v in (gap, gm)
+            ) or not model.observe_step(
+                PumpState(t, kw, gap, gm), PumpState(t + 60 * h, end)
+            ):
+                raise ValueError("Invalid history")
+    return model

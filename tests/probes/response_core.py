@@ -1,0 +1,143 @@
+"""Isolated real Core load, controller callback, shutdown flush and cold restart."""
+
+import asyncio
+import sys
+import subprocess
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from time import time
+from unittest.mock import AsyncMock
+
+from homeassistant import bootstrap, loader
+from homeassistant.config_entries import ConfigEntry, ConfigEntryDisabler
+from homeassistant.helpers import device_registry as dr
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+
+sys.path.insert(0, str(Path.cwd()))
+from custom_components.pumpsteer.sensor import PumpSteerSensor  # noqa:E402
+from custom_components.pumpsteer import response_monitor as rm  # noqa:E402
+
+
+async def run(directory, second):
+    hass = HomeAssistant(directory)
+    loader.async_setup(hass)
+    hass.config.skip_pip = True
+    await bootstrap.async_from_config_dict(
+        {
+            "homeassistant": {
+                "name": "Offline",
+                "latitude": 0,
+                "longitude": 0,
+                "elevation": 0,
+                "time_zone": "UTC",
+            }
+        },
+        hass,
+    )
+    await hass.async_start()
+    try:
+        entry = SimpleNamespace(
+            entry_id="offline",
+            data={},
+            options={
+                "ohmigo_entity": "number.rx",
+                "heatpump_power_entity": "sensor.test_power",
+                "control_strategy": "heps",
+            },
+        )
+        sensor = PumpSteerSensor(hass, entry)
+        sensor._attributes = dict(
+            mode="normal",
+            status="ok",
+            control_strategy="heps",
+            indoor_temperature=20,
+            target_temperature=20,
+        )
+        sensor._do_update = AsyncMock()
+        sensor._observe_zones = lambda: None
+        hass.states.async_set("number.rx", "3")
+        registry = er.async_get(hass)
+        dev = ConfigEntry(
+            domain="demo",
+            version=1,
+            minor_version=1,
+            data={},
+            options={},
+            source="user",
+            title="Offline",
+            unique_id=None,
+            discovery_keys={},
+            subentries_data=[],
+            disabled_by=ConfigEntryDisabler.USER,
+        )
+        await hass.config_entries.async_add(dev)
+        device = dr.async_get(hass).async_get_or_create(
+            config_entry_id=dev.entry_id, identifiers={("demo", "meter")}
+        )
+        for key, unit in (("power", "W"), ("energy", "kWh")):
+            name = "test_" + key
+            reg = registry.async_get_or_create(
+                "sensor", "test", name, suggested_object_id=name, device_id=device.id
+            )
+            hass.states.async_set(
+                reg.entity_id,
+                "1000",
+                {
+                    "unit_of_measurement": unit,
+                    "device_class": key,
+                    "state_class": "total_increasing",
+                },
+            )
+        assert rm.paired_meter(hass, "sensor.test_power") == "sensor.test_energy"
+        await sensor.async_update()
+        session = sensor._response_session
+        await session.task
+        assert session.monitor
+        await sensor.async_update()
+        m = session.monitor
+        assert m.command == 3 and m.points[-1][1] == 1
+        if second:
+            assert sensor.extra_state_attributes["power_response"]["steps"] == 1
+            assert not m.pending and m.watch is None
+            assert m.summary()["45"] == [1, 0.0, 0.5]
+        else:
+            m.interrupt()
+            epoch = time() - 10000
+            for i in range(0, 6601, 30):
+                now = epoch + i
+                a = dict(sensor._attributes, mode="braking" if i == 3630 else "normal")
+                m.tick(
+                    now,
+                    a,
+                    1 if i < 300 else 2,
+                    (now, 1 if i < 600 else 1.5 if i < 3660 else 2),
+                )
+            assert m.summary()["45"] == [1, 0.0, 0.5]
+            m.tick(
+                epoch + 6630,
+                dict(sensor._attributes, mode="braking"),
+                3,
+                (epoch + 6630, 1),
+            )
+            m.tick(epoch + 6660, sensor._attributes, 4, (epoch + 6660, 1))
+            assert m.pending and m.watch
+            session.save()
+        print(
+            "PASS Core response",
+            "cold restore" if second else "observation and pending window",
+        )
+    finally:
+        await hass.async_stop()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        with tempfile.TemporaryDirectory() as root:
+            for phase in ("first", "second"):
+                subprocess.run(
+                    [sys.executable, "-B", __file__, root, phase], check=True
+                )
+    else:
+        asyncio.run(run(sys.argv[1], sys.argv[2] == "second"))

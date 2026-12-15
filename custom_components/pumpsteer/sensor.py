@@ -21,6 +21,7 @@ from homeassistant.helpers.event import async_call_later, async_track_state_chan
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.typing import StateType
 
+from . import response_monitor
 from .adaptive import RecoveryExperience, bounded_price_signal, cheaper_window
 from .heatpump_advice import ROLES, PumpInputs, advice, read_observations
 from .extra_zones import ExtraZones, zone_notification_message, zone_restore_data
@@ -366,6 +367,8 @@ class PumpSteerSensor(RestoreEntity):
     @property
     def extra_state_attributes(self) -> dict:
         attrs = dict(self._attributes)
+        if report := getattr(self, "_response_summary", None):
+            attrs["power_response"] = report
         if entity := self._cfg().get("ohmigo_entity"):
             attrs["ohmigo_resolution"] = receiver_diagnostics(
                 self.hass, self._config_entry, entity
@@ -571,6 +574,7 @@ class PumpSteerSensor(RestoreEntity):
                     not in (
                         "ohmigo_resolution",
                         "thermal_shadow",
+                        "power_response",
                         "temperature_sources",
                         "friendly_name",
                         "heatpump_advice",
@@ -772,6 +776,7 @@ class PumpSteerSensor(RestoreEntity):
     async def async_will_remove_from_hass(self) -> None:
         """Cancel options update listener on unload."""
         self._temperature_unloaded = True
+        response_monitor.detach(self)
         self._watch_zone_entities(frozenset())
         self._schedule_zone_alarm(None, dt_util.now())
         self._temperature_cycle = None
@@ -2001,6 +2006,7 @@ class PumpSteerSensor(RestoreEntity):
                         "Optional heat-pump observations unavailable", exc_info=True
                     )
                 if not self._options_update_pending:
+                    response_monitor.update(self, dt_util.now().timestamp())
                     break
         except asyncio.CancelledError:
             self._clear_heps_state()

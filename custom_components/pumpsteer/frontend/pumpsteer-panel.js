@@ -2364,6 +2364,35 @@ class PumpSteerPanel extends HTMLElement {
       <p class="muted">${sv ? "Värmepumpens fysiska respons är inte verifierad." : "Physical heat pump response is unverified."}</p></section>`;
   }
 
+  _responseCard(r) {
+    if (!r) return "";
+    const sv = this._t === TEXT.sv;
+    const label = (se, en) => sv ? se : en;
+    const title = label("Effekt efter bromssläpp", "Power after brake release");
+    if (r.unavailable) return `<section class="card"><h2>${title}</h2>${label("Historiken kunde inte läsas.", "History unavailable.")}</section>`;
+    const last = r.last || {};
+    const rows = [30,45].map(h => {
+      const pair = r[h];
+      if (!pair) return "";
+      return this._stat(`${h} min · ${esc(pair[0])} ${label("utfall","outcomes")}`,
+        `${this._fmt(pair[1],3)} / ${this._fmt(pair[2],3)} kW`);
+    }).join("");
+    const stats = rows ? `<p class="muted small">${label("Medelfel i absoluta tal för prognos / oförändrad effekt. Lägre är bättre.","Mean absolute error for forecast / unchanged power. Lower is better.")}</p>${rows}` : "";
+    const money = last.cost ? this._stat(label("Beräknad kostnad","Estimated cost"),
+      `${this._fmt(last.cost[0],2)}–${this._fmt(last.cost[1],2)} ${esc(last.unit)}`) : "";
+    const energy = last.kwh != null ? this._stat(`${label("Mätare","Meter")} · ${this._fmt(last.duration)} min`, `${this._fmt(last.kwh,3)} kWh`) + money : "";
+    const detail = last.minutes ? `<h3>${label("Senaste uppföljning","Last follow-up")} · ${esc(last.minutes)} min</h3>
+      ${last.at ? `<p class="muted small">${esc(new Date(last.at*1000).toLocaleString(this._lang,{dateStyle:"short", timeStyle:"short"}))}</p>` : ""}
+      ${last.kw != null && last.expected != null ? this._stat(label("Prognos / uppmätt","Forecast / measured"), `${this._fmt(last.expected,2)} / ${this._fmt(last.kw,2)} kW`) : ""}
+      ${this._stat(label("Lägsta innetemperatur","Lowest indoor temperature"),this._temp(last.minimum))}
+      ${energy}` : "";
+    return `<section class="card response"><h2>${title}</h2>
+      <p class="small muted">${label("Passiv inlärning utan styrpåverkan. Kostnad avser uppmätt el, ingen beräknad besparing.","Passive learning without control influence. Cost refers to metered electricity, not savings.")}</p>
+      ${this._stat(label("Inlärda steg · 30 min","Learned steps · 30 min"),esc(r.steps))}
+      ${r.pending ? label("Återhämtning följs upp","Tracking recovery") : ""}
+      ${stats}${detail}</section>`;
+  }
+
   _diagnostics(ctrl) {
     const t = this._t, data = this._diagnosticData(ctrl);
     if (!Object.keys(data).length) return `<section class="card">${t.noDecision}</section>`;
@@ -2377,6 +2406,7 @@ class PumpSteerPanel extends HTMLElement {
       <button class="btn" data-action="download-debug">${t.download}</button></section>
       ${this._ohmigoCard(data)}
       ${this._thermalForecast(data)}
+      ${this._responseCard(a.power_response)}
       <div class="technical">${this._technical(ctrl,a,data.mode || "unknown")}</div>`;
   }
 
