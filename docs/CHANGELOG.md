@@ -15,6 +15,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.0-rc.7] — Overview and restart handling
+
+- Move the electricity plan ahead of optional insights. Keep Ohmigo details and technical data in Diagnostics, show the selected step beside the signal and flag blocked writes on the overview. Collapse idle supplementary heat to one line.
+- Preserve spent HEPS preheat minutes for an overlapping peak across a short restart. Discard invalid or expired windows. All output decisions still require live inputs.
+- Both changes were originally developed for 3.4.1. No new settings or activation.
+
+---
+
 ## [3.4.0-rc.6] — Revised peak prices and fireplace recovery
 
 - Follow the latest peak deadline and retain elapsed preheat time for overlapping price revisions. Preserve prepaid energy when the intended block expands.
