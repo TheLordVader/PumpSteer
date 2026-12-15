@@ -463,6 +463,17 @@ class PumpSteerSensor(RestoreEntity):
         zones = zone_restore_data(self._zone_diagnostics or self._zone_restore)
 
         receiver = declared_receiver(self.hass, self._config_entry)
+        budget = {}
+        if (
+            self._heps_preheat_used_minutes > 0
+            and self._heps_preheat_block_start
+            and self._heps_preheat_block_end
+        ):
+            budget = {
+                "heps_peak_start": self._heps_preheat_block_start.isoformat(),
+                "heps_peak_end": self._heps_preheat_block_end.isoformat(),
+                "heps_used_minutes": self._heps_preheat_used_minutes,
+            }
 
         class _BrakeData(ExtraStoredData):
             def __init__(
@@ -494,6 +505,7 @@ class PumpSteerSensor(RestoreEntity):
                     if last_control
                     else None,
                     **({"declared_receiver": receiver} if receiver else {}),
+                    **budget,
                     "thermal_shadow": shadow,
                     "thermal_model": thermal,
                     _RESTORE_WAS_BRAKING: self.was_braking,
@@ -597,6 +609,16 @@ class PumpSteerSensor(RestoreEntity):
                 if _RESTORE_LAST_CONTROL_T in data
                 else self._brake_last_t
             )
+            # Restore only spent time. A fresh price plan must qualify any new
+            # output. Never charge the downtime or resume a previous command.
+            if self._control_strategy == STRATEGY_HEPS:
+                start = saved_time("heps_peak_start")
+                end = saved_time("heps_peak_end")
+                used = safe_float(data.get("heps_used_minutes"), 0)
+                if start and end and start < end and now < end and used:
+                    self._heps_preheat_block_start = start
+                    self._heps_preheat_block_end = end
+                    self._heps_preheat_used_minutes = used
             self._controller_held = True
             self._restored_ramp_pending = (
                 self._brake_ramp > 0 or self._was_braking_last_cycle

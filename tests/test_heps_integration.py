@@ -854,3 +854,71 @@ def test_revised_peak_uses_current_deadline_and_preserves_only_overlapping_budge
     assert s._heps_preheat_block_start == t0 + timedelta(hours=5)
     assert run(299, 1, 8)["preheat_boost_c"] == 0
     assert run(300, 0, 8)["preheat_boost_c"] == 0
+
+
+def test_restart_does_not_buy_a_second_preheat_budget(request, monkeypatch):
+    from homeassistant.helpers import restore_state
+
+    monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
+    s, states, clock = _setup_heps(request, monkeypatch, preheat_on=True)
+    t0 = clock[0]
+    prices = [0.4 + i / 10 for i in range(8)] + [5.0] * 4 + [1.5] * 16
+
+    def cycle(sensor, minute):
+        now = clock[0] = t0 + timedelta(minutes=minute)
+        for key in ("sensor.indoor", "sensor.outdoor"):
+            states[key].last_reported = now
+        slot = minute // 15
+        _set_intervals(sensor, prices[slot:], t0 + timedelta(minutes=15 * slot))
+        asyncio.run(sensor.async_update())
+        return sensor.extra_state_attributes
+
+    for minute in range(0, 76, 5):
+        attrs = cycle(s, minute)
+    assert attrs["heps_reason"] == "preheat_budget_reached"
+    saved = json.loads(json.dumps(s.extra_restore_state_data.as_dict()))
+
+    def restart(data):
+        new, _, _ = _setup_heps(request, monkeypatch, preheat_on=True)
+        clock[0] = t0 + timedelta(minutes=76)
+        new._config_entry.add_update_listener = lambda f: lambda: None
+        new.async_get_last_state = AsyncMock(return_value=None)
+        new.async_get_last_extra_data = AsyncMock(
+            return_value=SimpleNamespace(as_dict=lambda: data)
+        )
+        new.hass.is_running = False
+        new.hass.bus = SimpleNamespace(async_listen_once=lambda ev, cb: lambda: None)
+        asyncio.run(new.async_added_to_hass())
+        new.hass.is_running = True
+        assert new._heps_applied == 0
+        return new
+
+    new = restart(saved)
+    assert cycle(new, 77)["heps_reason"] == "preheat_budget_reached"
+    assert new._heps_preheat_used_minutes == s._heps_preheat_used_minutes
+    # A shorter saved budget can still qualify against the current prices.
+    partial = restart({**saved, "heps_used_minutes": 5})
+    assert cycle(partial, 77)["heps_desired_strength"] < 0
+    assert partial._heps_preheat_used_minutes == 5
+
+    # A different future peak has its own budget.
+    separate = restart(
+        {
+            **saved,
+            "heps_peak_start": (t0 + timedelta(hours=4)).isoformat(),
+            "heps_peak_end": (t0 + timedelta(hours=5)).isoformat(),
+        }
+    )
+    assert cycle(separate, 77)["heps_desired_strength"] < 0
+    assert separate._heps_preheat_used_minutes == 0
+
+    for bad in (
+        {
+            "heps_peak_start": t0.isoformat(),
+            "heps_peak_end": (t0 + timedelta(hours=1)).isoformat(),
+        },
+        {"heps_used_minutes": "nan"},
+        {"heps_peak_end": "invalid"},
+        {"heps_peak_start": saved["heps_peak_end"]},
+    ):
+        assert restart({**saved, **bad})._heps_preheat_used_minutes == 0
