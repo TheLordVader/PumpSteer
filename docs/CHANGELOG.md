@@ -15,6 +15,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.2] — Recovery observation timing
+
+- Retain prices spanning delayed meter reports and exclude later observations from closed 30/45-minute windows. No controller, pairing or storage schema changes.
+
 ## [3.4.1-beta.1] — Passive pump response
 
 - Observe measured power steps and validate frozen 30/45 minute forecasts at recovery. Show paired errors, measured energy where available, price bounds and comfort in Diagnostics.

@@ -167,6 +167,15 @@ class Recovery:
         self.cost_ok = bool(self.unit)
 
     def update(self, owner, t, a, meter):
+        # A late poll can carry a meter report from inside the closing window.
+        # Settle that report first, then close before sampling the new poll.
+        end = self.start.time + min(self.predictions) * 60
+        if t > end:
+            if meter and meter[0] <= end:
+                self._meter(meter)
+            self._finish(owner, end)
+            if not self.predictions:
+                return
         temp = numeric(a.get("indoor_temperature"))
         if temp is None or self.target != a.get("target_temperature"):
             owner.interrupt()
@@ -176,22 +185,32 @@ class Recovery:
         if price is None or self.unit != a.get("current_price_unit"):
             self.cost_ok = False
         else:
-            self.price_range.append(price)
+            self.price_range.append((t, price))
+        self._meter(meter)
+        self._finish(owner, t)
+
+    def _meter(self, meter):
         if meter is None:
             self.meter_ok = False
         elif meter[0] >= self.start.time:
+            # Keep the price in effect at the reading and every later change.
+            # Poll time and meter report time can straddle a price boundary.
+            prices = [p for at, p in self.price_range if at <= meter[0]]
             if self.previous and meter[0] > self.previous[0]:
                 diff = meter[1] - self.previous[1]
                 if diff < 0 or meter[2] != self.previous[2]:
                     self.meter_ok = False
-                if self.cost_ok:
-                    self.low += diff * min(self.price_range)
-                    self.high += diff * max(self.price_range)
+                if self.cost_ok and prices:
+                    self.low += diff * min(prices)
+                    self.high += diff * max(prices)
             elif self.previous is None:
                 self.first = meter
             if self.previous is None or meter[0] > self.previous[0]:
                 self.previous = meter
-                self.price_range = self.price_range[-1:]
+                if prices:
+                    self.price_range = self.price_range[len(prices) - 1 :]
+
+    def _finish(self, owner, t):
         for h, pred in list(self.predictions.items()):
             end = self.start.time + h * 60
             if t < end:

@@ -16,6 +16,8 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork candidate review
 
+[3.4.1-beta.2 · Meter timing and horizon fixes](docs/review/3.4.1-beta.2/README.md)
+
 [3.4.1-beta.1 · Passive recovery diagnostics and upgrade checks](docs/review/3.4.1-beta.1/README.md)
 
 [3.4.0-rc.7 · Review guide, screenshots and remaining work](docs/review/3.4.0-rc.7/README.md)
