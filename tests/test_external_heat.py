@@ -1404,3 +1404,39 @@ def test_heps_applies_shared_fireplace_replacement_only_during_neutral_pricing(
     passive = cycle(21.4, 25, 26, flat)
     assert passive["heps_replacement_offset_c"] == 0
     assert not sensor._external_heat._replacement_recovery
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_fireplace_catchup_and_independent_second_fire(reverse):
+    tracker = ExternalHeatTracker()
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    def sample(minute, warm, cold):
+        rooms = [
+            RoomSourceReading(key, temp, 0, 0, source_kind="fireplace")
+            for key, temp in (("a", warm), ("b", cold))
+        ]
+        return tracker.update(
+            start + timedelta(minutes=minute), 20, rooms[::-1] if reverse else rooms
+        )
+
+    sample(0, 21, 19.2)
+    assert sample(20, 21.6, 19.2).source_activity["a"] == "active"
+    # Both rise. The colder room has merely approached the building mean.
+    heat = sample(40, 22, 19.9)
+    assert heat.source_activity == {"a": "active", "b": "idle"}
+    assert "b" not in heat.fireplace_gains_c
+    assert tracker.profiles["b"].episodes == 0
+    assert sample(45, 22.3, 20.1).source_activity == {"a": "active", "b": "active"}
+
+
+def test_cold_fireplace_can_still_ignite_below_house_mean():
+    tracker = ExternalHeatTracker()
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    for minute, temp in [(0, 18.5), (20, 19.7)]:
+        state = tracker.update(
+            start + timedelta(minutes=minute),
+            20,
+            [RoomSourceReading("cold", temp, 0, 0, source_kind="fireplace")],
+        )
+    assert state.active

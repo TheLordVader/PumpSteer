@@ -15,6 +15,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.0-rc.4] — Fireplace attribution
+
+- Require a local temperature surplus for weak slope-only fireplace detection. Retain independent stronger evidence, concurrent sources and learned profiles.
+
 ## [3.4.0-rc.3] — Receiver recovery and live controls
 
 - Allow an ordinary scheduled write to initialize an unknown Ohmigo number on a fully declared, valid 0.1 or 0.5 °C grid. Require a matching live value before confirming that write or authorizing Relay Guard. Unavailable and restored receivers stay blocked.

@@ -751,8 +751,15 @@ class ExternalHeatTracker:
             st.quiet_samples += 1
 
         excess = max(0.0, raw_delta - st.baseline)
+        # A cold room catching up with the house can show a steep relative rise.
+        # For weak fireplace evidence require a local surplus. Larger rises
+        # retain their own paths even in rooms that normally run colder.
         firing_now = (
-            (slope >= _ACTIVE_SLOPE_MIN_C_PER_H and excess >= _ACTIVE_SLOPE_EXCESS_C)
+            (
+                slope >= _ACTIVE_SLOPE_MIN_C_PER_H
+                and excess >= _ACTIVE_SLOPE_EXCESS_C
+                and (r.source_kind != "fireplace" or raw_delta > 0)
+            )
             or excess >= _ACTIVE_EXCESS_STRONG_C
             or (
                 excess >= _ACTIVE_MODERATE_EXCESS_C
