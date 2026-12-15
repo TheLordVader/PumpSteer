@@ -824,3 +824,33 @@ def test_preheat_tapers_before_peak_even_with_poll_gap(request, monkeypatch):
     # Unannounced earlier peak cannot carry a negative output across zero.
     sensor._heps_applied = -1
     assert cycle(121)["price_offset_c"] >= 0
+
+
+def test_revised_peak_uses_current_deadline_and_preserves_only_overlapping_budget(
+    request, monkeypatch
+):
+    s, states, clock = _setup_heps(request, monkeypatch, preheat_on=True)
+    t0 = clock[0]
+
+    def run(m, cheap, high):
+        now = clock[0] = t0 + timedelta(minutes=m)
+        for k in ("indoor", "outdoor"):
+            states["sensor." + k].last_reported = now
+        _set_intervals(
+            s,
+            [0.4] * cheap + [5.0] * high + [1.5] * 24,
+            t0 + timedelta(minutes=m // 15 * 15),
+        )
+        asyncio.run(s.async_update())
+        return s.extra_state_attributes
+
+    assert run(0, 8, 8)["preheat_boost_c"] > 0
+    # 12-14 becomes 12:30-14:30. Old deadline has passed.
+    assert run(120, 2, 8)["preheat_boost_c"] > 0
+    assert s._heps_preheat_used_minutes > 0
+    # Now 15-17 is the only future peak.
+    assert run(180, 8, 8)["preheat_boost_c"] > 0
+    assert s._heps_preheat_used_minutes == 0
+    assert s._heps_preheat_block_start == t0 + timedelta(hours=5)
+    assert run(299, 1, 8)["preheat_boost_c"] == 0
+    assert run(300, 0, 8)["preheat_boost_c"] == 0

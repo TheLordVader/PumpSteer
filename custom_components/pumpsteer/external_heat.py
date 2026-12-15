@@ -358,6 +358,7 @@ class _RoomEpisode:
 
 @dataclass
 class _RoomTrackerState:
+    last_local_c: Optional[float] = None
     entity_id: Optional[str] = None
     baseline: Optional[float] = None
     quiet_samples: int = 0
@@ -729,6 +730,12 @@ class ExternalHeatTracker:
             st.history.clear()
             return "frozen", False, False, 0.0, 0.0, prof.afterheat_half_life_min / 60.0
 
+        local_rise = (
+            r.temp_c - st.last_local_c
+            if st.history and st.last_local_c is not None and now_ts > st.history[-1][0]
+            else 0.0
+        )
+        st.last_local_c = r.temp_c
         raw_delta = r.temp_c - indoor_temp
         if st.baseline is None:
             st.baseline = _clamp(
@@ -808,19 +815,20 @@ class ExternalHeatTracker:
                 ):
                     ep.firing = False
             else:
-                # Re-ignition during afterheat returns to active firing
-                # The peak above already includes this sample. A renewed rise
-                # needs the same local evidence as the initial fireplace signal.
+                # Weak evidence must also sustain firing on the next poll.
+                # A strong renewed rise can arrive outside the slope window.
+                strong_rise = excess >= _ACTIVE_EXCESS_STRONG_C and (
+                    slope >= _ACTIVE_MODERATE_SLOPE_C_PER_H
+                    or local_rise >= _ACTIVE_SLOPE_EXCESS_C
+                )
                 if (
-                    slope >= 0.6
+                    local_rise > 0
+                    and firing_now
                     and excess >= 0.8
-                    and (
-                        r.source_kind != "fireplace"
-                        or raw_delta > 0
-                        or excess >= _ACTIVE_MODERATE_EXCESS_C
-                    )
+                    and (slope >= 0.6 or strong_rise)
                 ):
                     ep.firing = True
+                    ep.peak_ts = now_ts
                     ep.half_decayed_min = None
 
             if (

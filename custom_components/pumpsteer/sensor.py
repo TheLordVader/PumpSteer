@@ -3373,12 +3373,9 @@ class PumpSteerSensor(RestoreEntity):
         prev_applied = self._heps_applied
         brake_blocked = indoor <= comfort_floor
         # Reserve one complete output interval to deliver the neutral signal.
-        # Keep the original deadline even if prices disappear during ramp-out.
-        deadline = self._heps_preheat_block_start
-        if decision.preheat_block_start and (
-            deadline is None or decision.preheat_block_start < deadline
-        ):
-            deadline = decision.preheat_block_start
+        # Follow revised prices even when the new peak overlaps the old one.
+        # Only a fading boost without a new plan needs the last known start.
+        deadline = decision.preheat_block_start or self._heps_preheat_block_start
         ramp_limit = 1.0
         if deadline is not None and (
             self._heps_applied < 0 or decision.desired_strength < 0
@@ -3431,7 +3428,9 @@ class PumpSteerSensor(RestoreEntity):
                     heps_reason = preheat_block_reason
         elif decision.desired_strength < 0.0:
             if preheat_blocked:
-                direct_clear = prev_applied <= 0
+                # A price deadline stops the boost without restarting the
+                # ramp clock, including when no boost was ever applied.
+                direct_clear = prev_applied <= 0 and bool(ramp_limit)
                 heps_reason = preheat_block_reason
             else:
                 # The sensed surplus may be the very heat forecast by
@@ -3564,26 +3563,16 @@ class PumpSteerSensor(RestoreEntity):
                 decision.preheat_block_start is not None
                 and decision.preheat_block_end is not None
             ):
-                if (
-                    self._heps_preheat_block_start is not None
-                    and self._heps_preheat_block_end is not None
-                    and blocks_overlap(
-                        self._heps_preheat_block_start,
-                        self._heps_preheat_block_end,
-                        decision.preheat_block_start,
-                        decision.preheat_block_end,
-                    )
+                if preheat_used is None or not blocks_overlap(
+                    preheat_used[0],
+                    preheat_used[1],
+                    decision.preheat_block_start,
+                    decision.preheat_block_end,
                 ):
-                    self._heps_preheat_block_start = min(
-                        self._heps_preheat_block_start, decision.preheat_block_start
-                    )
-                    self._heps_preheat_block_end = max(
-                        self._heps_preheat_block_end, decision.preheat_block_end
-                    )
-                else:
-                    self._heps_preheat_block_start = decision.preheat_block_start
-                    self._heps_preheat_block_end = decision.preheat_block_end
                     self._heps_preheat_used_minutes = 0.0
+                # Preserve elapsed minutes, not obsolete price boundaries.
+                self._heps_preheat_block_start = decision.preheat_block_start
+                self._heps_preheat_block_end = decision.preheat_block_end
             self._heps_preheat_budget_last_t = now
         else:
             self._heps_preheat_budget_last_t = None

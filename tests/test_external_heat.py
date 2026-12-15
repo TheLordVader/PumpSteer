@@ -1505,3 +1505,48 @@ def test_afterheat_with_and_without_residual_pi_demand(
     assert s._price_plan[0]["planned_action"] == "normal"
     s._config_entry.options["heps_external_heat_control_enabled"] = False
     assert run(75, 21.2, local)["preheat_boost_c"] > 0
+
+
+@pytest.mark.parametrize(
+    "slope,excess,expected",
+    [(0.65, 0.9, False), (0, 3.5, True), (0.5, 2.5, True), (-0.5, 2.5, False)],
+)
+def test_afterheat_relight_needs_consistent_rising_evidence(
+    monkeypatch, slope, excess, expected
+):
+    tracker = ExternalHeatTracker()
+    t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    def report(m, delta):
+        return tracker.update(
+            t0 + timedelta(minutes=m),
+            20,
+            [RoomSourceReading("room", 20 + delta, 0, 0, source_kind="fireplace")],
+        )
+
+    report(0, 0)
+    assert report(20, 4).active
+    assert report(70, 3 if slope < 0 else 0.7).afterheat
+    if slope:
+        monkeypatch.setattr(tracker, "_compute_slope", lambda *_: slope)
+    assert report(140, excess).active is expected
+    if not expected:
+        assert report(145, excess).afterheat
+
+
+def test_cooling_house_cannot_relight_unchanged_fireplace():
+    tracker = ExternalHeatTracker()
+    t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    def report(m, indoor, local):
+        return tracker.update(
+            t0 + timedelta(minutes=m),
+            indoor,
+            [RoomSourceReading("room", local, 0, 0, source_kind="fireplace")],
+        )
+
+    report(0, 20, 20)
+    assert report(20, 20, 24).active
+    assert report(70, 20, 22).afterheat
+    assert report(110, 19, 22).afterheat
+    assert report(130, 19, 24).active

@@ -449,3 +449,38 @@ def test_windowed_preheat_expiry_restart_and_unconfirmed_brake(monkeypatch):
         assert ledger.total == pytest.approx(
             -0.025 + 0.025 * 4 - (0.025 - ledger.paired_kwh) * 2 / 0.8
         )
+
+
+def test_revised_peak_preserves_prepaid_heat_until_disjoint_block():
+    ledger = SavingsEstimator()
+    start = datetime(2026, 12, 15, tzinfo=UTC)
+
+    def buy(m, left, right):
+        return ledger.update(
+            SavingsSample(
+                start + timedelta(minutes=m),
+                -3,
+                0.5,
+                5,
+                0.1,
+                shift_efficiency=0.8,
+                method="heps_shifted_kwh_x_counterfactual",
+                preheat_window=(
+                    start.timestamp() + left * 60,
+                    start.timestamp() + right * 60,
+                ),
+            )
+        )
+
+    buy(0, 60, 120)
+    buy(5, 60, 120)
+    buy(10, 60, 135)
+    buy(15, 45, 120)
+    assert ledger.preheat_credit_kwh == pytest.approx(0.06)
+    assert ledger.pending_window == (
+        start.timestamp() + 45 * 60,
+        start.timestamp() + 135 * 60,
+    )
+    buy(20, 135, 180)
+    assert ledger.preheat_credit_kwh == pytest.approx(0.02)
+    assert ledger.total == pytest.approx(-0.05)

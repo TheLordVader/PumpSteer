@@ -532,3 +532,46 @@ def test_afterheat_forecast_limits_saturated_request_by_source():
     assert step(short) == step(short[::-1])
     assert -1 < step(short).desired_strength < step(((1.0, 3.0),)).desired_strength < 0
     assert step(((2.0, 4.0),)).action == "normal"
+
+
+def test_short_recovery_and_equal_rate_before_short_peak():
+    for after in ([0.5] * 4, [1.0] * 8):
+        decision = plan_heps_step(
+            _intervals([1.0] + [8.0] * 4 + after),
+            T0,
+            target_temp=18,
+            outdoor_now=2,
+            summer_threshold=15,
+            house_inertia=2,
+            aggressiveness=3,
+            preheat_enabled=True,
+        )
+        assert decision.action != "preheating", after
+
+
+def test_plan_uses_original_tail_time_constant():
+    from custom_components.pumpsteer.price_planner import _compute_reference_price
+
+    ivs = _intervals([0.5] * 8 + [5.0] * 8 + [1.0] * 20)
+    plan = build_heps_price_plan(
+        ivs,
+        T0,
+        target_temp=18,
+        outdoor_now=2,
+        summer_threshold=15,
+        house_inertia=2,
+        aggressiveness=3,
+        external_heat_gain_c=1.4,
+        external_heat_remaining_hours=2,
+    )
+    for i in [4, 8, 10]:
+        ref = _compute_reference_price(
+            ivs[i:],
+            18,
+            True,
+            now=T0,
+            fallback_outdoor=2,
+            external_heat_gain_c=1.4,
+            external_heat_remaining_hours=2,
+        )
+        assert plan[i]["reference_price"] == round(ref, 4)

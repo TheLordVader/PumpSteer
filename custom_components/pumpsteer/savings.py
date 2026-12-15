@@ -148,9 +148,12 @@ class SavingsEstimator:
                 value = -added * sample.price
                 window = sample.preheat_window
                 if window and sample.now.timestamp() < window[0] < window[1]:
-                    if self.pending_window != window:
+                    old = self.pending_window
+                    if old and old[0] < window[1] and window[0] < old[1]:
+                        window = (min(old[0], window[0]), max(old[1], window[1]))
+                    else:
                         self.preheat_credit_kwh = 0.0
-                        self.pending_window = window
+                    self.pending_window = window
                     self.preheat_credit_kwh += added * eff
             else:
                 shifted_now = sample.price + ((1.0 / eff) - 1.0) * max(

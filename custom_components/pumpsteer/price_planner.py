@@ -368,7 +368,9 @@ def _compute_reference_price(
     if not intervals:
         return 0.0
     ref_now = now if now is not None else intervals[0].start
-    has_ext = external_heat_gain_c > 0.0 and external_heat_remaining_hours > 0.0
+    has_ext = external_heat_gain_c > 0.0 and (
+        bool(heat_curves) or external_heat_remaining_hours > 0.0
+    )
     total_w = 0.0
     total_wp = 0.0
     for iv in intervals:
@@ -442,6 +444,7 @@ def _evaluate_preheat(
     solar_gain_c_per_100wm2: float = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2,
     external_heat_gain_c: float = 0.0,
     external_heat_remaining_hours: float = 0.0,
+    heat_origin: datetime | None = None,
     heat_curves: HeatCurves = (),
 ) -> Optional[tuple[float, float, float, datetime, datetime, float]]:
     """Return (desired_strength_magnitude, block_mean, block_min, start, end, shift_eff) or None.
@@ -474,7 +477,11 @@ def _evaluate_preheat(
         contiguous = prev_end is None or (iv.start - prev_end).total_seconds() <= 1.0
         has_solar_surplus = False
         ext_g = _decaying_external_gain(
-            iv, now, external_heat_gain_c, external_heat_remaining_hours, heat_curves
+            iv,
+            heat_origin or now,
+            external_heat_gain_c,
+            external_heat_remaining_hours,
+            heat_curves,
         )
         if (
             iv.solar_wm2 is not None and iv.solar_wm2 > 0.0 and solar_gain_factor > 0.0
@@ -522,9 +529,18 @@ def _evaluate_preheat(
 
     # Braking may already move the load out of the expensive block. Do
     # not buy heat early if the reachable recovery is cheaper after losses.
-    later = _find_recovery_window(
-        [iv for iv in intervals if iv.start >= block_end], block_end, tau_hours
-    )
+    following = [iv for iv in intervals if iv.start >= block_end]
+    later = _find_recovery_window(following, block_end, tau_hours)
+    # Comparing different delivery times can manufacture a tiny edge at
+    # identical tariffs. Check the actual tariff before modelling losses.
+    if later and later.start == block_end and later.mean_price <= c0:
+        return None
+    if not later and following:
+        # A partial forecast can rule out a purchase, never invent the
+        # missing prices or treat a short interval as a full recovery.
+        visible = sum(iv.duration_minutes for iv in following)
+        if sum(iv.price * iv.duration_minutes for iv in following) <= c0 * visible:
+            return None
     if later:
         arb = min(
             arb,
@@ -641,6 +657,7 @@ def plan_heps_step(
     external_heat_gain_c: float = 0.0,
     external_heat_remaining_hours: float = 0.0,
     preheat_headroom_c: float | None = None,
+    heat_origin: datetime | None = None,
     heat_curves: HeatCurves = (),
 ) -> HEPSDecision:
     """Compute one HEPS-v4 economic intent from qualified future intervals."""
@@ -653,7 +670,7 @@ def plan_heps_step(
         clipped,
         target_temp,
         weather_available,
-        now=now,
+        now=heat_origin or now,
         fallback_outdoor=outdoor_now,
         solar_gain_c_per_100wm2=solar_gain_c_per_100wm2,
         external_heat_gain_c=external_heat_gain_c,
@@ -756,6 +773,7 @@ def plan_heps_step(
             external_heat_gain_c=external_heat_gain_c,
             external_heat_remaining_hours=external_heat_remaining_hours,
             heat_curves=heat_curves,
+            heat_origin=heat_origin,
         )
         if pre is not None:
             strength, block_mean, block_min, block_start, block_end, shift_eff = pre
@@ -770,7 +788,7 @@ def plan_heps_step(
                         iv.duration_minutes
                         * _decaying_external_gain(
                             iv,
-                            now,
+                            heat_origin or now,
                             external_heat_gain_c,
                             external_heat_remaining_hours,
                             curves,
@@ -861,16 +879,12 @@ def build_heps_price_plan(
         step_outdoor = iv.outdoor_temp if iv.outdoor_temp is not None else outdoor_now
         dt_h = max(0.0, (step_now - now).total_seconds() / 3600.0)
         curves = heat_curves or ((external_heat_gain_c, external_heat_remaining_hours),)
-        step_curves = tuple(
-            (_gain_at(dt_h, ((gain, rem),)), rem - dt_h)
-            for gain, rem in curves
-            if rem > dt_h and gain > 0
-        )
-        ext_rem = max((rem for _, rem in step_curves), default=0.0)
+        # Each future evaluation shares the original observation time.
+        ext_rem = max(0.0, external_heat_remaining_hours - dt_h)
         ext_act = external_heat_active and dt_h <= min(
             1.5, external_heat_remaining_hours
         )
-        ext_gain = _gain_at(0, step_curves)
+        ext_gain = _gain_at(dt_h, curves)
         decision = plan_heps_step(
             future_all[idx:],
             step_now,
@@ -890,7 +904,8 @@ def build_heps_price_plan(
             external_heat_active=ext_act or (idx == 0 and supplied_now),
             external_heat_gain_c=ext_gain,
             external_heat_remaining_hours=ext_rem,
-            heat_curves=step_curves,
+            heat_curves=curves,
+            heat_origin=now,
             preheat_headroom_c=preheat_headroom_c,
         )
         prev_braking = decision.action == "braking"
@@ -906,8 +921,8 @@ def build_heps_price_plan(
                 decision.preheat_block_end,
             ):
                 tracked = (
-                    min(tracked[0], decision.preheat_block_start),
-                    max(tracked[1], decision.preheat_block_end),
+                    decision.preheat_block_start,
+                    decision.preheat_block_end,
                     tracked[2] + iv.duration_minutes,
                 )
             else:

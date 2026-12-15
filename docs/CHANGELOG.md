@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.0-rc.6] — Revised peak prices and fireplace recovery
+
+- Follow the latest peak deadline and retain elapsed preheat time for overlapping price revisions. Preserve prepaid energy when the intended block expands.
+- Compare visible recovery tariffs even with short forecasts. Use the same heat observation time in the live plan and future slots.
+- Distinguish strong renewed fireplace heating from weak rebounds and ongoing cooling. Clarify estimated HEPS savings when no brake follows.
+
 ## [3.4.0-rc.5] — HEPS preheat and stored warmth
 
 - Limit preheat by the available room for warmth, individual source decay, PI response and the cost of later recovery. Allow time for ramp-down and receiver updates before peak prices.
