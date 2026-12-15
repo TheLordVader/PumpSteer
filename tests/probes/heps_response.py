@@ -99,7 +99,7 @@ def train(hist, cut, *, meter_only=False):
             result = outcome(hist, t, h)
             if result and observer.observe_step(state, result):
                 counts[h] += 1
-    return observer, counts
+    return observer.freeze(cut), counts
 
 
 def opportunities(hist, cut, counts):

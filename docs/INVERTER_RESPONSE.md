@@ -139,3 +139,35 @@ the endpoint proxy had MAE 0.222 and 0.221 kW. Across 45 disjoint 45-minute
 windows the corresponding values were 0.232 and 0.193 kW. Selection may
 favor varying loads that generate frequent reports. Keep this alternative
 offline and retain the original primary endpoint for later blind testing.
+
+### Frozen validation and measured purchases
+
+PowerResponse.freeze(cutoff) copies only completed outcomes strictly before
+the boundary. Keep this read-only reference while subsequent step reports
+update the separate learner. It refuses overlapping five-minute input
+windows. Freeze before eviction, archive the private input prefix and rebuild
+the same cohort on restart. Never roll the validation boundary in response
+to scores. No hooks into the HA loop or thermal storage are installed.
+
+Run `python tests/probes/heating_cycle.py history.jsonl.gz prices-and-meter.jsonl.gz`
+on the private extracts. The second stream consists of ordered rows per
+key [meter or price, epoch seconds, state, unit] in kWh and SEK/kWh.
+Use the original controller attributes including sources and comfort data.
+For each contiguous price intervention containing braking, require normal
+operation on both sides. Check sources, target, status, controller gaps,
+restarts and subsequent interruptions. Report floor margin only where
+recorded. The earlier strategy did not always publish a floor outside braking.
+
+Use the first meter report at or after each boundary, shared between phases.
+Reject resets and unknown prices. Apply each measured increment to the lowest
+and highest logged price spanning it. Bounds capture price allocation for
+the observed readings only. They exclude sensor lag, billing additions and
+price-feed errors. Compare 45 and 90 minutes and separately the first normal
+observation from 90 minutes onward reaching the original indoor temperature.
+Censor at intervention or missing history. Matching air temperature does
+not establish equal stored heat. Counts across horizons are not additive.
+
+The six-release diagnostic multiplies the frozen endpoint kW and unchanged
+kW by the same measured duration. This checks an approximation retrospectively.
+It is not a forecast of the actual meter reporting schedule. No control
+alternative or saving follows from these measurements.

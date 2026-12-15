@@ -10,6 +10,7 @@ from collections import deque
 from dataclasses import dataclass
 from math import isfinite, isqrt
 from statistics import median
+from types import MappingProxyType
 
 HORIZONS = (30, 45)
 # Bound memory and ranking cost. Fits the original month of qualifying steps.
@@ -77,38 +78,68 @@ class PowerResponse:
             return True
         return False
 
-    def predict(self, current: PumpState, minutes: int) -> Prediction | None:
-        """Forecast the last five minutes of a horizon, never an energy saving."""
-        if not _measured(current) or minutes not in HORIZONS:
-            return None
-        past = [r for r in self._history[minutes] if r[0] < current.time]
-        if not past:
-            return None
-        fields = ["kw"]
-        for field in ("supply_error", "deficit"):
-            if not _valid(getattr(current, field)):
-                continue
-            peers = [r for r in past if _valid(getattr(r[1], field))]
-            if peers:
-                fields.append(field)
-                past = peers
-
-        # Same empirical ranks and tie rule as the RC.7 offline experiment.
-        distances = [0] * len(past)
-        for field in fields:
-            column = [getattr(row[1], field) for row in past]
-            values = sorted(column)
-            rank = bisect_right(values, getattr(current, field))
-            for i, value in enumerate(column):
-                distances[i] += abs(rank - bisect_right(values, value))
-        limit = sorted(distances)[isqrt(len(past)) - 1]
-        changes = [row[2] for d, row in zip(distances, past, strict=True) if d <= limit]
-        return Prediction(
-            minutes,
-            max(0.0, current.kw + median(changes)),
-            tuple(fields),
-            len(past),
-            len(changes),
-            past[-1][0],
-            current.time,
+    def freeze(self, cutoff: float):
+        """Keep validation independent while the live learner continues to update."""
+        if not _valid(cutoff):
+            raise ValueError("Invalid training boundary")
+        return FrozenResponse(
+            cutoff,
+            MappingProxyType(
+                {
+                    h: tuple(r for r in rows if r[0] < cutoff)
+                    for h, rows in self._history.items()
+                }
+            ),
         )
+
+    def predict(self, current: PumpState, minutes: int) -> Prediction | None:
+        return _predict(self._history, current, minutes)
+
+
+@dataclass(frozen=True, slots=True)
+class FrozenResponse:
+    cutoff: float
+    _history: MappingProxyType
+
+    def predict(self, current: PumpState, minutes: int) -> Prediction | None:
+        # Even the preceding five-minute input window must be outside training.
+        if not _measured(current) or current.time - 300 < self.cutoff:
+            return None
+        return _predict(self._history, current, minutes)
+
+
+def _predict(history, current, minutes):
+    """Forecast the last five minutes of a horizon, never an energy saving."""
+    if not _measured(current) or minutes not in HORIZONS:
+        return None
+    past = [r for r in history[minutes] if r[0] < current.time]
+    if not past:
+        return None
+    fields = ["kw"]
+    for field in ("supply_error", "deficit"):
+        if not _valid(getattr(current, field)):
+            continue
+        peers = [r for r in past if _valid(getattr(r[1], field))]
+        if peers:
+            fields.append(field)
+            past = peers
+
+    # Same empirical ranks and tie rule as the RC.7 offline experiment.
+    distances = [0] * len(past)
+    for field in fields:
+        column = [getattr(row[1], field) for row in past]
+        values = sorted(column)
+        rank = bisect_right(values, getattr(current, field))
+        for i, value in enumerate(column):
+            distances[i] += abs(rank - bisect_right(values, value))
+    limit = sorted(distances)[isqrt(len(past)) - 1]
+    changes = [row[2] for d, row in zip(distances, past, strict=True) if d <= limit]
+    return Prediction(
+        minutes,
+        max(0.0, current.kw + median(changes)),
+        tuple(fields),
+        len(past),
+        len(changes),
+        past[-1][0],
+        current.time,
+    )
