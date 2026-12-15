@@ -72,3 +72,48 @@ over both baselines, including near the comfort floor. For economics use
 meter energy and actual prices through recovery at comparable end state.
 Electrical response alone cannot establish avoided heat, COP, a causal
 response time or savings from an alternative policy.
+
+## 3.4.1 development — frozen HEPS transfer
+
+The independent module `custom_components/pumpsteer/power_response.py`
+uses only the standard library. The integration does not instantiate it.
+`PowerResponse.observe_step` learns from each completed start/end window
+pair, once per horizon, in chronological order. Rebuild from history after
+restart. Use one instance per consistent meter, units and feature mapping.
+The caller owns measurement validation and interruption handling. Missing
+power means no estimate. Invalid or absent supply error or deficit can be
+omitted. A forecast includes its feature set, peer count, archive size and
+latest eligible endpoint. A small peer set is descriptive, not a quality
+certificate. Up to 1,024 completed observations per horizon bound the cost
+of ranking. Neither the passive thermal store nor the actuator is accessed.
+
+```sh
+python -m pytest -q tests/test_power_response.py
+python tests/probes/heps_response.py /private/observations.jsonl.gz Europe/Stockholm
+```
+
+The first labelled HEPS date sets the training boundary at local midnight.
+Fit once from a physically truncated prefix. No fitting on validation data,
+even after a validation outcome has matured. Preserve the prefix and first
+HEPS marker for future runs. An optional third argument (ISO timestamp with
+UTC offset) restricts scoring to later windows without moving training.
+Append later private observations in timestamp order per signal with one
+combined Recorder run list. Do not mix installations or bridge an outage.
+
+Primary endpoint is the measured end-window median at 30 min per release,
+secondary at 45 min. Both sides of the transition must be labelled HEPS.
+The reference is unchanged power. Compare these paired variants:
+
+* meter — train on recorded setting steps and power alone, without pump
+  status selection. Score on the common evaluation set for comparability.
+* level — same power feature, training starts restricted to space heating.
+* hydraulic — add calculated minus measured supply.
+* state — also include the raw deficit rank.
+
+Score HEPS steps separately. Do not pool them with releases. The disjoint
+subset is selected before checking future availability, reserving the
+entire interval from five minutes before issue to the horizon. Day removal
+drops a validation day at a time without retraining. Continuous operation
+is a retrospective slice only. A setting change is not an intervention
+experiment. There is no action argument, cost function or permission to
+infer savings. Compare against future untouched releases before use.

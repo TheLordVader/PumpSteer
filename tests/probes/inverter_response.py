@@ -268,7 +268,7 @@ def response_delays(hist, t, old, new):
     return oh, pump, movement
 
 
-def transitions(hist, *, preheat=False):
+def transition_starts(hist, *, preheat=False):
     """One forecast per observed transition. No future step required."""
     for (prev, last), (t, ctrl) in zip(hist.data["ctrl"], hist.data["ctrl"][1:]):
         previous = last.get("mode")
@@ -286,6 +286,11 @@ def transitions(hist, *, preheat=False):
             or ctrl.get("status") != "ok"
         ):
             continue
+        yield t, last, ctrl
+
+
+def transitions(hist, *, preheat=False):
+    for t, _, ctrl in transition_starts(hist, preheat=preheat):
         if hist.phase(t) != "heating":
             continue
         for row in power_outcomes(hist, t, t):
@@ -318,9 +323,7 @@ def power_outcomes(hist, t, before):
         )
 
 
-def steps(hist):
-    """Positive demand means a lower virtual outdoor temperature."""
-    delays = []
+def step_starts(hist, *, meter_only=False):
     for (prev, old), (t, new) in zip(hist.data["command"], hist.data["command"][1:]):
         old, new = number(old), number(new)
         if (
@@ -331,11 +334,20 @@ def steps(hist):
         ):
             continue
         before = math.nextafter(t, -math.inf)
-        if hist.phase(before) != "heating" or not hist.heating_window(t - 600, before):
+        if not meter_only and (
+            hist.phase(before) != "heating" or not hist.heating_window(t - 600, before)
+        ):
             continue
         power = hist.power(before)
         if power is None:
             continue
+        yield t, before, old, new
+
+
+def steps(hist):
+    """Positive demand means a lower virtual outdoor temperature."""
+    delays = []
+    for t, before, old, new in step_starts(hist):
         delays.append(response_delays(hist, t, old, new))
         direction = 1 if new < old else -1
         ctrl = hist.at("ctrl", before) or {}
