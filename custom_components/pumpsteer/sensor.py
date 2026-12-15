@@ -92,6 +92,7 @@ from .electricity_price import (
 from .holiday import async_update_holiday
 from .notify import notification_action
 from .ohmigo import (
+    _MODBUS_DEFAULT_INTERVAL_MINUTES,
     adaptive_output_ready,
     async_push_ohmigo,
     ohmigo_setpoint,
@@ -112,6 +113,7 @@ from .savings import (
 )
 from .source_names import source_labels
 from .settings import (
+    OHMIGO_DEFAULT_INTERVAL_MINUTES,
     BRAKE_DELTA_C,
     BRAKE_HOLD_MINUTES,
     COMFORT_FLOOR_BY_AGGRESSIVENESS,
@@ -3246,6 +3248,20 @@ class PumpSteerSensor(RestoreEntity):
             ext_state.estimated_remaining_hours if ext_heat_control_enabled else 0.0
         )
 
+        preheat_headroom = self._preheat_headroom(aggressiveness)
+        curves = ext_state.heat_curves if ext_heat_control_enabled else ()
+        # With comfort met, leave room for a tail covering the full allowance
+        # even if the PI still carries earlier heating demand. Otherwise let the
+        # PI shed excess heat without competing with a new boost.
+        supplied = eff_ext_active or (
+            preheat_enabled
+            and eff_ext_gain > 0
+            and indoor >= target
+            and (
+                eff_ext_gain >= preheat_headroom
+                or self._pi_preview(target, indoor, outdoor, now, cfg) <= 0
+            )
+        )
         decision = plan_heps_step(
             self._heps_intervals,
             now,
@@ -3262,9 +3278,11 @@ class PumpSteerSensor(RestoreEntity):
             currently_braking=self._heps_actively_braking,
             tau_hours_override=(tau_active if heps_thermal_active else None),
             solar_gain_c_per_100wm2=solar_gain_coeff,
-            external_heat_active=eff_ext_active,
+            external_heat_active=supplied,
             external_heat_gain_c=eff_ext_gain,
             external_heat_remaining_hours=eff_ext_rem,
+            heat_curves=curves,
+            preheat_headroom_c=preheat_headroom,
         )
         self._price_reference = decision.reference_price
 
@@ -3297,8 +3315,10 @@ class PumpSteerSensor(RestoreEntity):
             round(tau_active, 2) if heps_thermal_active else None,
             round(solar_gain_coeff, 2),
             eff_ext_active,
+            supplied,
             round(eff_ext_gain, 1),
             round(eff_ext_rem, 1),
+            tuple((round(g, 1), round(h, 1)) for g, h in curves),
         )
         if (
             self._heps_plan_cache_key == plan_cache_key
@@ -3326,8 +3346,11 @@ class PumpSteerSensor(RestoreEntity):
                 currently_braking=self._heps_actively_braking,
                 solar_gain_c_per_100wm2=solar_gain_coeff,
                 external_heat_active=eff_ext_active,
+                supplied_now=supplied,
                 external_heat_gain_c=eff_ext_gain,
                 external_heat_remaining_hours=eff_ext_rem,
+                heat_curves=curves,
+                preheat_headroom_c=preheat_headroom,
             )
             self._price_plan = built_plan
             self._heps_plan_cache_key = plan_cache_key
@@ -3339,7 +3362,6 @@ class PumpSteerSensor(RestoreEntity):
 
         band = max(0.1, target - comfort_floor)
         comfort_factor = max(0.0, min(1.0, (indoor - comfort_floor) / band))
-        preheat_headroom = self._preheat_headroom(aggressiveness)
         preheat_ceiling = target + preheat_headroom
         headroom_factor = self._preheat_headroom_factor(
             indoor, target, preheat_headroom
@@ -3350,9 +3372,44 @@ class PumpSteerSensor(RestoreEntity):
         # has the opposite sign while the ramp has not yet crossed zero.
         prev_applied = self._heps_applied
         brake_blocked = indoor <= comfort_floor
-        preheat_blocked = (not preheat_enabled) or (headroom_factor <= 0.0)
+        # Reserve one complete output interval to deliver the neutral signal.
+        # Keep the original deadline even if prices disappear during ramp-out.
+        deadline = self._heps_preheat_block_start
+        if decision.preheat_block_start and (
+            deadline is None or decision.preheat_block_start < deadline
+        ):
+            deadline = decision.preheat_block_start
+        ramp_limit = 1.0
+        if deadline is not None and (
+            self._heps_applied < 0 or decision.desired_strength < 0
+        ):
+            lead = max(
+                float(
+                    cfg.get("ohmigo_interval_minutes", OHMIGO_DEFAULT_INTERVAL_MINUTES)
+                )
+                if cfg.get("ohmigo_entity")
+                else 0,
+                float(
+                    cfg.get("modbus_interval_minutes", _MODBUS_DEFAULT_INTERVAL_MINUTES)
+                )
+                if cfg.get("modbus_service")
+                else 0,
+            )
+            remaining = (deadline - now).total_seconds() / 60 - lead
+            ramp_limit = min(1.0, max(0.0, remaining / ramp_out))
+        if decision.desired_strength > 0:
+            ramp_limit = 0.0
+        preheat_blocked = (
+            (not preheat_enabled) or headroom_factor <= 0 or supplied or not ramp_limit
+        )
         preheat_block_reason = (
-            "preheat_disabled" if not preheat_enabled else "preheat_ceiling"
+            "preheat_disabled"
+            if not preheat_enabled
+            else "preheat_ceiling"
+            if headroom_factor <= 0
+            else "external_heat_active"
+            if supplied
+            else "preheat_complete"
         )
 
         if self._heps_applied > 0.0 and brake_blocked:
@@ -3370,14 +3427,18 @@ class PumpSteerSensor(RestoreEntity):
                 heps_reason = "comfort_floor"
             else:
                 target_strength = decision.desired_strength * comfort_factor
-                if prev_applied < 0.0 and preheat_blocked:
+                if prev_applied < 0.0 and (headroom_factor <= 0 or not preheat_enabled):
                     heps_reason = preheat_block_reason
         elif decision.desired_strength < 0.0:
             if preheat_blocked:
-                direct_clear = True
+                direct_clear = prev_applied <= 0
                 heps_reason = preheat_block_reason
             else:
-                target_strength = decision.desired_strength * headroom_factor
+                # The sensed surplus may be the very heat forecast by
+                # the stove profile. Use the tighter cap, not their product.
+                target_strength = max(
+                    decision.desired_strength, -headroom_factor, -ramp_limit
+                )
                 if prev_applied > 0.0 and brake_blocked:
                     heps_reason = "comfort_floor"
         else:
@@ -3400,6 +3461,8 @@ class PumpSteerSensor(RestoreEntity):
                 ramp_out,
                 max_dt_seconds=_HEPS_SLEW_MAX_DT_SECONDS,
             )
+            # A delayed poll may outlast the slew limiter's capped dt.
+            self._heps_applied = max(self._heps_applied, -ramp_limit)
             if self._heps_applied > 0.0 and brake_blocked:
                 self._clear_heps_state()
                 heps_reason = "comfort_floor"
@@ -3734,6 +3797,16 @@ class PumpSteerSensor(RestoreEntity):
                     accounting_basis=accounting_basis,
                     shift_efficiency=shift_eff,
                     method=method,
+                    preheat_window=(
+                        (
+                            self._heps_preheat_block_start.timestamp(),
+                            self._heps_preheat_block_end.timestamp(),
+                        )
+                        if is_heps
+                        and self._heps_preheat_block_start
+                        and self._heps_preheat_block_end
+                        else None
+                    ),
                 ),
             )
         except Exception as err:

@@ -10,11 +10,11 @@ Model (deliberately simple and locally explainable):
                  (electric energy the heat pump is assumed NOT to use)
     value      = delta_kwh * (price_now - reference_price)
 
-The reference price is today's mean price. The model assumes every braked kWh
-is bought back later at the reference price and every preheated kWh replaces
-one that would otherwise have been bought at the reference price. It therefore
-values only the *shift* in time, never a reduction in total heat, which keeps
-the estimate conservative.
+Base uses the daily mean. HEPS debits preheat purchases immediately.
+Only the efficiency-adjusted energy matched to braking in the intended
+price block earns a corresponding credit. Remaining braking assumes a
+repurchase at the loss-adjusted recovery price. Neither the shifted load
+nor the recovery consumption is metered here.
 
 It is an estimate, not a measurement: nobody can observe the same day without
 PumpSteer. kwh_per_c_hour is a user-tunable assumption about the house and the
@@ -57,6 +57,7 @@ class SavingsSample:
     accounting_basis: str = "confirmed_output_estimate"
     shift_efficiency: float = 1.0
     method: str = "shifted_kwh_x_price_minus_daily_mean"
+    preheat_window: tuple[float, float] | None = None
 
 
 @dataclass
@@ -73,6 +74,7 @@ class SavingsEstimator:
     last_method: str | None = None
     preheat_credit_kwh: float = 0.0
     paired_kwh: float = 0.0
+    pending_window: tuple[float, float] | None = None
 
     def update(self, sample: SavingsSample) -> float:
         """Integrate one sample and return the value added by it."""
@@ -88,7 +90,12 @@ class SavingsEstimator:
         if raw_dt_s <= 0:
             return 0.0
         wall_dt_hours = raw_dt_s / 3600.0
-        if self.preheat_credit_kwh > 0.0:
+        if self.pending_window and sample.now.timestamp() >= self.pending_window[1]:
+            self.preheat_credit_kwh = 0.0
+            self.pending_window = None
+        # RC.4 balances were credited on purchase. Consume these without
+        # paying again, retaining their original decay on upgrade.
+        if self.preheat_credit_kwh > 0.0 and self.pending_window is None:
             self.preheat_credit_kwh *= math.exp(
                 -min(wall_dt_hours, 48.0) / _PREHEAT_LEDGER_DECAY_HOURS
             )
@@ -121,24 +128,35 @@ class SavingsEstimator:
             shifted_ref = sample.reference_price + ((1.0 / eff) - 1.0) * max(
                 0.0, sample.reference_price
             )
-            if sample.method == METHOD_HEPS_COUNTERFACTUAL:
-                # Discharge preheat ledger before crediting additional brake shifts
-                # so the same thermal shift is never credited twice across preheat + brake.
+            value = delta_kwh * (sample.price - shifted_ref)
+            if sample.method == METHOD_HEPS_COUNTERFACTUAL and (
+                self.pending_window is None
+                or sample.now.timestamp() >= self.pending_window[0]
+            ):
                 paired = min(delta_kwh, self.preheat_credit_kwh)
                 self.preheat_credit_kwh -= paired
                 self.paired_kwh += paired
-                unpaired_kwh = max(0.0, delta_kwh - paired)
-            else:
-                unpaired_kwh = delta_kwh
-            value = unpaired_kwh * (sample.price - shifted_ref)
+                # Prepaid heat requires no second recovery purchase.
+                if self.pending_window:
+                    value += paired * shifted_ref
+                else:
+                    value -= paired * (sample.price - shifted_ref)
         else:
             added = -delta_kwh
             self.added_kwh += added
-            # Preheating pays eff-adjusted cost now against reference_price later
-            shifted_now = sample.price + ((1.0 / eff) - 1.0) * max(0.0, sample.price)
-            value = added * (sample.reference_price - shifted_now)
-            if sample.method == METHOD_HEPS_COUNTERFACTUAL and value > 0.0:
-                self.preheat_credit_kwh += added
+            if sample.method == METHOD_HEPS_COUNTERFACTUAL:
+                value = -added * sample.price
+                window = sample.preheat_window
+                if window and sample.now.timestamp() < window[0] < window[1]:
+                    if self.pending_window != window:
+                        self.preheat_credit_kwh = 0.0
+                        self.pending_window = window
+                    self.preheat_credit_kwh += added * eff
+            else:
+                shifted_now = sample.price + ((1.0 / eff) - 1.0) * max(
+                    0.0, sample.price
+                )
+                value = added * (sample.reference_price - shifted_now)
 
         self.total += value
         return value

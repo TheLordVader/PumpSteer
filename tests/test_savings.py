@@ -250,7 +250,7 @@ def test_heps_counterfactual_savings_and_transparent_method_transition(monkeypat
             method="heps_shifted_kwh_x_counterfactual",
         )
     )
-    assert val_preheat > 0.0
+    assert val_preheat == pytest.approx(-4 * 0.1 * 5 / 60 * 0.50)
 
     # 3. Sensor restores beta.1 total & transparently records transition to HEPS counterfactual method
     hass = SimpleNamespace(config=SimpleNamespace(currency="SEK"))
@@ -313,7 +313,6 @@ def test_heps_counterfactual_savings_and_transparent_method_transition(monkeypat
 
 def test_heps_savings_energy_ledger_prevents_preheat_brake_double_counting(monkeypatch):
     import asyncio
-    import math
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from custom_components.pumpsteer.savings_sensor import PumpSteerSavingsSensor
@@ -324,6 +323,7 @@ def test_heps_savings_energy_ledger_prevents_preheat_brake_double_counting(monke
         SavingsSample(
             now=t0,
             offset_c=-4.0,
+            preheat_window=(t0.timestamp() + 600, t0.timestamp() + 1200),
             price=0.50,
             reference_price=3.00,
             kwh_per_c_hour=0.1,
@@ -335,6 +335,7 @@ def test_heps_savings_energy_ledger_prevents_preheat_brake_double_counting(monke
         SavingsSample(
             now=t0 + timedelta(minutes=5),
             offset_c=-4.0,
+            preheat_window=(t0.timestamp() + 600, t0.timestamp() + 1200),
             price=0.50,
             reference_price=3.00,
             kwh_per_c_hour=0.1,
@@ -342,9 +343,9 @@ def test_heps_savings_energy_ledger_prevents_preheat_brake_double_counting(monke
             method="heps_shifted_kwh_x_counterfactual",
         )
     )
-    assert pre_val > 0.0
+    assert pre_val == pytest.approx(-est.added_kwh * 0.50)
     credited_preheat_kwh = est.preheat_credit_kwh
-    assert credited_preheat_kwh == pytest.approx(est.added_kwh)
+    assert credited_preheat_kwh == pytest.approx(est.added_kwh * 0.80)
 
     total_before_brake = est.total
     brake_val = est.update(
@@ -358,13 +359,10 @@ def test_heps_savings_energy_ledger_prevents_preheat_brake_double_counting(monke
             method="heps_shifted_kwh_x_counterfactual",
         )
     )
-    expected_decayed_credit = credited_preheat_kwh * math.exp(-(5.0 / 60.0) / 12.0)
-    expected_unpaired = credited_preheat_kwh - expected_decayed_credit
-    assert est.paired_kwh == pytest.approx(expected_decayed_credit, rel=1e-6)
+    assert est.paired_kwh == pytest.approx(credited_preheat_kwh)
     assert brake_val == pytest.approx(
-        expected_unpaired * (3.00 - 0.50 / 0.88), rel=1e-6
+        est.reduced_kwh * 3.00 - (est.reduced_kwh - credited_preheat_kwh) * 0.50 / 0.88
     )
-    assert brake_val < 0.002
     assert est.total == pytest.approx(total_before_brake + brake_val)
 
     surplus_val = est.update(
@@ -400,3 +398,54 @@ def test_heps_savings_energy_ledger_prevents_preheat_brake_double_counting(monke
     attrs = sensor.extra_state_attributes
     assert attrs["paired_preheat_brake_kwh"] == pytest.approx(0.9)
     assert attrs["pending_preheat_credit_kwh"] == pytest.approx(0.1)
+
+
+def test_windowed_preheat_expiry_restart_and_unconfirmed_brake(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from custom_components.pumpsteer.savings_sensor import PumpSteerSavingsSensor
+
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    window = (start.timestamp() + 600, start.timestamp() + 1200)
+
+    def tick(m, offset, confirmed=True):
+        return SavingsSample(
+            start + timedelta(minutes=m),
+            offset,
+            1 if offset < 0 else 4,
+            2,
+            0.1,
+            action_confirmed=confirmed,
+            method="heps_shifted_kwh_x_counterfactual",
+            shift_efficiency=0.8,
+            preheat_window=window,
+        )
+
+    def make():
+        return PumpSteerSavingsSensor(
+            SimpleNamespace(config=SimpleNamespace(currency="SEK")), "test", {}
+        )
+
+    sensor = make()
+    sensor._estimator.update(tick(0, 0))
+    assert sensor._estimator.update(tick(5, -3)) == pytest.approx(-0.025)
+    saved = SimpleNamespace(
+        state=str(sensor.native_value), attributes=sensor.extra_state_attributes
+    )
+    for minute in (15, 20):
+        loaded = make()
+        monkeypatch.setattr(
+            loaded, "async_get_last_state", AsyncMock(return_value=saved)
+        )
+        asyncio.run(loaded.async_added_to_hass())
+        ledger = loaded._estimator
+        assert ledger.update(tick(8, 3)) == 0
+        assert ledger.update(tick(10, 3, False)) == 0
+        assert ledger.total == pytest.approx(-0.025)
+        ledger.update(tick(minute, 3))
+        assert ledger.paired_kwh == pytest.approx(0.02 if minute == 15 else 0)
+        assert ledger.preheat_credit_kwh == 0
+        assert ledger.total == pytest.approx(
+            -0.025 + 0.025 * 4 - (0.025 - ledger.paired_kwh) * 2 / 0.8
+        )

@@ -321,6 +321,8 @@ class ExternalHeatState:
     primary_profile_basis: str = "heuristic_default"
     source_activity: dict[str, str] = field(default_factory=dict)
     source_profile_basis: dict[str, str] = field(default_factory=dict)
+    # One (gain, remaining hours) pair per physical source.
+    heat_curves: tuple[tuple[float, float], ...] = ()
     fireplace_gains_c: dict[str, float] = field(default_factory=dict)
 
 
@@ -807,7 +809,17 @@ class ExternalHeatTracker:
                     ep.firing = False
             else:
                 # Re-ignition during afterheat returns to active firing
-                if (slope >= 0.6 and excess >= 0.8) or excess > ep.peak_excess + 0.25:
+                # The peak above already includes this sample. A renewed rise
+                # needs the same local evidence as the initial fireplace signal.
+                if (
+                    slope >= 0.6
+                    and excess >= 0.8
+                    and (
+                        r.source_kind != "fireplace"
+                        or raw_delta > 0
+                        or excess >= _ACTIVE_MODERATE_EXCESS_C
+                    )
+                ):
                     ep.firing = True
                     ep.half_decayed_min = None
 
@@ -1110,9 +1122,11 @@ class ExternalHeatTracker:
         gains = {}
         for candidate in candidates:
             source = physical_ids.get(candidate[5], candidate[5])
-            gains[source] = max(gains.get(source, 0.0), candidate[2])
-        total_gain = min(6.0, sum(gains.values()))
-        max_rem = max(c[3] for c in candidates)
+            gains[source] = max(
+                gains.get(source, (0.0, 0.0)), (candidate[2], candidate[3])
+            )
+        total_gain = min(6.0, sum(g for g, _ in gains.values()))
+        max_rem = max(hours for _, hours in gains.values())
         learning_inhibited = any_active or (
             any_afterheat and total_gain >= _MIN_LEARNING_INHIBIT_GAIN_C
         )
@@ -1133,5 +1147,6 @@ class ExternalHeatTracker:
             primary_profile_basis=basis_best,
             source_profile_basis=basis_map,
             source_activity=activity,
+            heat_curves=tuple(sorted(gains.values())),
             fireplace_gains_c=fireplace_gains,
         )

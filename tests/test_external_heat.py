@@ -940,6 +940,7 @@ def test_two_channels_share_one_gain_and_keep_independent_learning(monkeypatch):
         ],
     )
     assert result.estimated_gain_c == 3
+    assert result.heat_curves == ((1, 1), (2, 1))
     assert result.source_profile_basis[channel] == "learned"
     assert result.source_profile_basis["stove"] == "heuristic_default"
     assert result.source_activity == {
@@ -1440,3 +1441,67 @@ def test_cold_fireplace_can_still_ignite_below_house_mean():
             [RoomSourceReading("cold", temp, 0, 0, source_kind="fireplace")],
         )
     assert state.active
+
+
+def test_cold_room_rebound_preserves_afterheat_until_real_reignition():
+    tracker = ExternalHeatTracker()
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    def report(minute, temp):
+        return tracker.update(
+            start + timedelta(minutes=minute),
+            20,
+            [RoomSourceReading("room", temp, 0, 0, source_kind="fireplace")],
+        )
+
+    assert not report(0, 18.9).active
+    assert report(20, 20.5).active
+    assert report(60, 19.5).afterheat
+    ep = tracker._rooms["room"].episode
+    assert ep.half_decayed_min == 40
+    assert report(80, 19.5).afterheat
+    assert report(100, 19.5).afterheat
+    assert report(146, 19.5).afterheat
+    # Slope over the last 20 min exceeds 0.75 while still below the house mean.
+    assert report(166, 19.8).afterheat
+    assert ep.half_decayed_min == 40
+    assert report(171, 20.3).active
+    assert ep.half_decayed_min is None
+
+
+@pytest.mark.parametrize("integral,local", [(0.0, 22.4), (1.0, 22.8)])
+def test_afterheat_with_and_without_residual_pi_demand(
+    request, monkeypatch, integral, local
+):
+    s, states, clock = _setup_heps(request, monkeypatch, preheat_on=True)
+    s._config_entry.options.update(
+        heps_external_heat_control_enabled=True,
+        external_heat_sources=[dict(id="a", kind="fireplace", temp_entity="sensor.a")],
+    )
+    start = clock[0]
+
+    def run(m, t, room):
+        now = clock[0] = start + timedelta(minutes=m)
+        for key, v in (("indoor", t), ("outdoor", 2), ("a", room)):
+            states["sensor." + key] = SimpleNamespace(
+                state=str(v),
+                attributes={},
+                last_reported=now,
+                last_updated=now,
+                last_changed=now,
+            )
+        _set_intervals(s, [0.5] * (8 - m // 15) + [5] * 8 + [1] * 20, now)
+        asyncio.run(s.async_update())
+        return s.extra_state_attributes
+
+    assert run(0, 21, 21)["preheat_boost_c"] > 0
+    active = run(20, 21, 23)
+    assert active["external_heat_active"] and active["price_offset_c"] == 0
+    s._pi._integral = integral
+    tail = run(70, 21.2, local)
+    assert tail["external_heat_afterheat"] and 0 < tail["external_heat_gain_c"] < 1.5
+    assert tail["price_offset_c"] == 0
+    assert tail["heps_replacement_offset_c"] > 0
+    assert s._price_plan[0]["planned_action"] == "normal"
+    s._config_entry.options["heps_external_heat_control_enabled"] = False
+    assert run(75, 21.2, local)["preheat_boost_c"] > 0

@@ -16,7 +16,7 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork candidate review
 
-[3.4.0-rc.4 · Independent review](docs/review/3.4.0-rc.4/README.md)
+[3.4.0-rc.5 · Independent review](docs/review/3.4.0-rc.5/README.md)
 
 [3.4.0-rc.3 · Ohmigo recovery and live controls](docs/review/3.4.0-rc.3/README.md)
 

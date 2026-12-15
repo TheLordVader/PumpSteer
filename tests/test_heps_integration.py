@@ -796,3 +796,31 @@ def test_heps_frozen_forecasts_are_passive_through_comfort_release(
     a = advance(19.5)
     assert a["mode"] == MODE_PI
     assert a["thermal_shadow"]["120"]["reason"] == "comfort_floor"
+
+
+def test_preheat_tapers_before_peak_even_with_poll_gap(request, monkeypatch):
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=True)
+    sensor._config_entry.options.update(
+        ohmigo_interval_minutes=5, modbus_interval_minutes=5
+    )
+    start = clock[0]
+    prices = [0.5] * 8 + [5.0] * 8 + [1.0] * 20
+
+    def cycle(m):
+        clock[0] = start + timedelta(minutes=m)
+        for k in ("indoor", "outdoor"):
+            states["sensor." + k].last_reported = clock[0]
+        _set_intervals(
+            sensor, prices[m // 15 :], start + timedelta(minutes=m // 15 * 15)
+        )
+        asyncio.run(sensor.async_update())
+        return sensor.extra_state_attributes
+
+    for m in range(0, 100, 5):
+        peak = cycle(m)["preheat_boost_c"]
+    assert 0 < cycle(110)["preheat_boost_c"] < peak
+    assert cycle(115)["price_offset_c"] == 0
+    assert cycle(120)["mode"] == MODE_BRAKING
+    # Unannounced earlier peak cannot carry a negative output across zero.
+    sensor._heps_applied = -1
+    assert cycle(121)["price_offset_c"] >= 0

@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.0-rc.5] — HEPS preheat and stored warmth
+
+- Limit preheat by the available room for warmth, individual source decay, PI response and the cost of later recovery. Allow time for ramp-down and receiver updates before peak prices.
+- Apply the fireplace evidence check to renewed heating during afterheat.
+- Debit estimated HEPS preheat purchases immediately. Match usable heat only against braking during the intended price block. Unpaired braking still includes estimated recovery cost. Historical totals are retained.
+
 ## [3.4.0-rc.4] — Fireplace attribution
 
 - Require a local temperature surplus for weak slope-only fireplace detection. Retain independent stronger evidence, concurrent sources and learned profiles.

@@ -503,3 +503,32 @@ def test_late_entry_14min_into_30min_block_rejected_and_continuation_preserved()
     )
     assert d_cont.action == "braking"
     assert d_cont.profitable_minutes == 14.85
+
+
+def test_afterheat_forecast_limits_saturated_request_by_source():
+    from custom_components.pumpsteer.price_planner import _gain_at
+
+    def step(curves, later=1.5):
+        return plan_heps_step(
+            _intervals([0.5] * 4 + [5.0] * 8 + [later] * 20),
+            T0,
+            target_temp=18,
+            outdoor_now=2,
+            summer_threshold=15,
+            house_inertia=2,
+            aggressiveness=3,
+            preheat_enabled=True,
+            preheat_headroom_c=0.7,
+            heat_curves=curves,
+            external_heat_gain_c=sum(g for g, _ in curves),
+            external_heat_remaining_hours=max((t for _, t in curves), default=0),
+        )
+
+    assert step((), 0.25).action == "braking"
+    assert step((), 0.5).action == "normal"
+    assert step(()).desired_strength == -1
+    short = ((0.6, 0.25), (0.4, 3.0))
+    assert _gain_at(1, short) == _gain_at(1, short[1:])
+    assert step(short) == step(short[::-1])
+    assert -1 < step(short).desired_strength < step(((1.0, 3.0),)).desired_strength < 0
+    assert step(((2.0, 4.0),)).action == "normal"

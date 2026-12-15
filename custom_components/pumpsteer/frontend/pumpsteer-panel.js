@@ -952,6 +952,9 @@ class PumpSteerPanel extends HTMLElement {
       preheat_ceiling: sv
         ? `Förvärmningens komforttak (${this._fmt(a.preheat_ceiling_c)}°) är nått – förvärmning avslutad.`
         : `Preheat comfort ceiling (${this._fmt(a.preheat_ceiling_c)}°) reached – preheating stopped.`,
+      preheat_complete: sv
+        ? `Förvärmningen avslutas inför den dyra perioden.`
+        : `Preheating ends before the high-price period.`,
       preheat_disabled: sv
         ? `Förvärmning är avstängd via reglaget.`
         : `Preheating is disabled via the switch.`,
