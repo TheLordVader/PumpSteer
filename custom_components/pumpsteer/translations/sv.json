@@ -114,12 +114,14 @@
               "space_heating": "Enbart rumsvärme aktiv",
               "auxiliary": "Tillsatsvärme aktiv",
               "compressor": "Kompressor i drift",
+              "run_prerequisite": "Driftvillkor för effektinlärning (valfritt)",
               "valve": "Växelventil",
               "valve_heat_state": "Ventilens tillstånd vid rumsvärme"
             },
             "data_description": {
               "space_heating": "Välj en signal som är aktiv enbart vid rumsvärme och utesluter varmvatten och avfrostning.",
               "compressor": "Välj kompressorns driftstatus eller dess frekvens eller belastning.",
+              "run_prerequisite": "Välj bara en signal som alltid är på när kompressorn går, exempelvis en köldbärarpump. Av utesluter drift. På bekräftar inte kompressordrift. Påverkar endast observation.",
               "valve_heat_state": "Ange det rapporterade tillstånd som betyder rumsvärme, exempelvis on eller off för en binär givare. Signalerna måste kunna skilja rumsvärme från varmvatten och avfrostning."
             },
             "description": "Välj de signaler som finns. Framledning och retur beskriver vattnets temperatur. Kompressor och växelventil kan tillsammans visa när huset värms."

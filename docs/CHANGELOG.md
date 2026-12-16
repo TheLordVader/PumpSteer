@@ -15,6 +15,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.7] — Passive monitoring of sustained operation
+
+- Keep electrical observations across unchanged operating states without treating them as fresh telemetry. Exclude known disturbances and missing configured signals.
+- Optionally exclude standby and start transitions using a binary prerequisite separate from compressor feedback. No changes to control or the forecast algorithm.
+
+---
+
 ## [3.4.1-beta.6] — Passive observation history
 
 - Record unity explicitly when connecting a balance sensor, including reconnection after a source correction. Keep unchanged legacy mappings intact.

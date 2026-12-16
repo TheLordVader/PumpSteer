@@ -211,6 +211,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
 
         roles = dict.fromkeys(ROLES, SENSOR)
         roles.update(
+            run_prerequisite=entity("binary_sensor"),
             space_heating=entity("binary_sensor"),
             auxiliary=entity(["sensor", "binary_sensor"]),
             compressor=entity(["sensor", "binary_sensor", "switch"]),
@@ -327,7 +328,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             ):
                 errors[key] = "positive_number"
         used = set()
-        for role in ROLES:
+        for role in (*ROLES, "run_prerequisite"):
             if value := obs.get(role):
                 if value in used and obs != previous:
                     errors[role] = "duplicate_sensor"

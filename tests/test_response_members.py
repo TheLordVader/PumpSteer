@@ -48,7 +48,7 @@ def sample(monkeypatch):
     cfg = {"heatpump_power_entity": "sensor.sum", "ohmigo_entity": "number.rx"}
     c = NS(
         hass=hass,
-        _cfg=lambda: cfg,
+        _entry_options=lambda: cfg,
         _temperature_unloaded=False,
         _config_entry=NS(entry_id="test"),
         _attributes=dict(
@@ -187,3 +187,47 @@ def test_binary_restart_between_ticks_not_modulation(sample, value, interrupted)
     states["sensor.comp"].last_changed = datetime.fromtimestamp(10010, timezone.utc)
     tick(10030)
     assert bool(m.pending) is not interrupted
+
+
+def test_prerequisite_excludes_nonzero_standby_and_restart(sample):
+    tick, states, members, _, state = sample
+    original = tick(10000)
+    tick.config["heatpump_observations"] = {"run_prerequisite": "binary_sensor.loop"}
+    loop = states["binary_sensor.loop"] = state(10000)
+    loop.state = "off"
+    m = tick(10000).monitor
+    assert m is not original.monitor and m.excluded == "standby"
+    states["number.rx"].state = "2"
+    assert tick(10030).monitor.excluded == "standby"
+    loop.state = "on"
+    loop.last_reported = loop.last_changed = datetime.fromtimestamp(10060, timezone.utc)
+    assert tick(10090).monitor.excluded == "starting"
+    for t in range(10120, 13601, 30):
+        for k in members:
+            states[k] = state(t)
+        tick(t)
+    assert not m.summary()["steps"]
+    states["number.rx"].state = "3"
+    tick(13610)
+    assert m.pending
+    loop.last_changed = loop.last_reported = datetime.fromtimestamp(13620, timezone.utc)
+    tick(13630)
+    assert m.excluded == "starting" and not m.pending
+    loop.attributes["restored"] = True
+    tick(13640)
+    assert m.excluded == "unknown_mode"
+    tick.config.pop("heatpump_observations")
+    assert tick(13650) is original
+
+
+def test_reconnected_binary_compressor_rejects_power_before_start(sample):
+    tick, states, _, _, state = sample
+    tick.config["heatpump_observations"] = {"compressor": "binary_sensor.running"}
+    comp = states["binary_sensor.running"] = state(10000)
+    comp.state = "on"
+    comp.last_changed = comp.last_reported
+    tick.attrs["heatpump_advice"] = {"reported": {"compressor": "on"}}
+    m = tick(10000).monitor
+    assert not m.points
+    tick(10030)
+    assert list(m.points) == [(10030, 1)]

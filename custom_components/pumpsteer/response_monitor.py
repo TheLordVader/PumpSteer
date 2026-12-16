@@ -28,8 +28,10 @@ def numeric(v):
 
 def disturbance(attrs):
     advice = attrs.get("heatpump_advice") or {}
-    reported = advice.get("reported", {})
+    reported = {**advice.get("held_modes", {}), **advice.get("reported", {})}
     valve = attrs.get("valve_heat_state")
+    if reason := attrs.get("run_exclusion"):
+        return reason
     if reported.get("auxiliary") == "on":
         return "auxiliary"
     if reported.get("space_heating") == "off" or (
@@ -46,7 +48,9 @@ def disturbance(attrs):
         return "unknown_mode"
     if attrs.get("space_configured") and reported.get("space_heating") != "on":
         return "unknown_mode"
-    if {"compressor", "valve", "space_heating"}.intersection(
+    if attrs.get("auxiliary_configured") and reported.get("auxiliary") != "off":
+        return "unknown_mode"
+    if {"compressor", "valve", "space_heating", "auxiliary"}.intersection(
         advice.get("invalid_measurement_time", ())
     ):
         return "unknown_mode"
@@ -508,13 +512,42 @@ def detach(controller):
             _LOGGER.warning("Power history checkpoint failed", exc_info=True)
 
 
+def _run_exclusion(state, now):
+    """Off rules out operation. On never establishes compressor activity."""
+    from datetime import datetime, timezone
+    from .heatpump_advice import MAX_AGE_SECONDS, _measurement_time, report
+
+    stamp = report(datetime.fromtimestamp(now, timezone.utc), state, allow_held=True)
+    if not stamp or state.state not in ("on", "off"):
+        return "unknown_mode"
+    if (
+        "measurement_time" in state.attributes
+        and _measurement_time(state, stamp, now - MAX_AGE_SECONDS) is None
+    ):
+        return "unknown_mode"
+    if state.state == "off":
+        return "standby"
+    # A prerequisite can start before the compressor. Do not select a
+    # baseline from the input window spanning that transition.
+    changed = state.last_changed
+    if (
+        not changed
+        or changed.utcoffset() is None
+        or changed.timestamp() > stamp.timestamp()
+    ):
+        return "unknown_mode"
+    if changed.timestamp() > now - _POWER_WINDOW:
+        return "starting"
+    return None
+
+
 def _update(controller, now):
     import hashlib
     import json
     from .const import HEATPUMP_POWER_ENTITY
 
     hass = controller.hass
-    cfg = controller._cfg()
+    cfg = controller._entry_options()
     power = cfg.get(HEATPUMP_POWER_ENTITY)
     receiver = cfg.get("ohmigo_entity")
     if not power or not receiver or controller._temperature_unloaded:
@@ -595,17 +628,29 @@ def _update(controller, now):
     session.sources = sources
     # A binary transition back to on can occur entirely between controller
     # ticks. Changes in a running compressor's Hz or % are not restarts.
-    if m.last_time is not None and observations.get("compressor"):
+    if observations.get("compressor"):
         comp = hass.states.get(observations["compressor"])
-        if comp and comp.state == "on" and comp.last_changed.timestamp() > m.last_time:
-            m.interrupt()
-            m.excluded_at = comp.last_changed.timestamp()
+        if comp and comp.state == "on":
+            changed = comp.last_changed.timestamp()
+            if m.last_time is not None and changed > m.last_time:
+                m.interrupt()
+            if m.last_time is None and (
+                m.excluded_at is None or changed > m.excluded_at
+            ):
+                # Even the first poll after a stop may carry a standby reading.
+                m.excluded_at = changed
     m.tick(
         now,
         dict(
             a,
             price_slot=getattr(controller, "_response_price_slot", None),
             current_price=getattr(controller, "_current_price", None),
+            run_exclusion=_run_exclusion(
+                hass.states.get(observations["run_prerequisite"]), now
+            )
+            if observations.get("run_prerequisite")
+            else None,
+            auxiliary_configured=bool(observations.get("auxiliary")),
             space_configured=bool(observations.get("space_heating")),
             compressor_configured=bool(observations.get("compressor")),
             valve_heat_state=observations.get("valve_heat_state")

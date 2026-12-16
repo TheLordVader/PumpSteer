@@ -49,13 +49,14 @@ def valid_limits(start, full):
     )
 
 
-def report(now, state):
+def report(now, state, *, allow_held=False):
     when = getattr(state, "last_reported", None)
     if (
         not isinstance(when, datetime)
         or when.utcoffset() is None
         or state.attributes.get("restored")
-        or not 0 <= now.timestamp() - when.timestamp() < MAX_AGE_SECONDS
+        or when.timestamp() > now.timestamp()
+        or (not allow_held and now.timestamp() - when.timestamp() >= MAX_AGE_SECONDS)
     ):
         return None
     return when
@@ -78,6 +79,26 @@ def _measurement_time(state, when, oldest):
         return None
 
 
+def _read_mode(role, state, values):
+    unit = state.attributes.get("unit_of_measurement")
+    if role == "valve":
+        if state.state not in (None, "", "unknown", "unavailable"):
+            values[role] = state.state
+    elif role in ("auxiliary", "space_heating", "compressor"):
+        if state.state in ("off", "on"):
+            values[role] = state.state
+        elif role in ("auxiliary", "compressor") and unit == "%":
+            percent = number(state.state, 0, 100)
+            if percent is not None:
+                values[f"{role}_percent"] = percent
+                values[role] = "on" if percent > 0 else "off"
+        elif role == "compressor" and unit == "Hz":
+            frequency = number(state.state, 0)
+            if frequency is not None:
+                values["compressor_hz"] = frequency
+                values[role] = "on" if frequency > 0 else "off"
+
+
 def read_observations(now, since, cfg, states):
     """Use device time when provided, otherwise the time HA received the report."""
     ids = [cfg[k] for k in ROLES if cfg.get(k)]
@@ -87,10 +108,26 @@ def read_observations(now, since, cfg, states):
     comparison_times = {}
     measured_at = {}
     values = {}
+    held = {}
     oldest = now.timestamp() - MAX_AGE_SECONDS
     for role, state in states.items():
-        when = report(now, state)
+        when = report(now, state, allow_held=True)
         if when is None:
+            continue
+        if when.timestamp() <= oldest:
+            # HA may only publish mode changes. A held state is a passive
+            # exclusion hint, never a new report or an input to control.
+            if "measurement_time" not in state.attributes and (
+                role in ("valve", "auxiliary")
+                or (
+                    role in ("compressor", "space_heating")
+                    and state.state in ("on", "off")
+                )
+            ):
+                mode = {}
+                _read_mode(role, state, mode)
+                if role in mode:
+                    held[role] = mode[role]
             continue
         reported_at[role] = when.isoformat()
         if "measurement_time" in state.attributes:
@@ -101,22 +138,8 @@ def read_observations(now, since, cfg, states):
         else:
             comparison_times[role] = when.timestamp()
         unit = state.attributes.get("unit_of_measurement")
-        if role == "valve":
-            if state.state not in (None, "", "unknown", "unavailable"):
-                values[role] = state.state
-        elif role in ("auxiliary", "space_heating", "compressor"):
-            if state.state in ("off", "on"):
-                values[role] = state.state
-            elif role in ("auxiliary", "compressor") and unit == "%":
-                percent = number(state.state, 0, 100)
-                if percent is not None:
-                    values[f"{role}_percent"] = percent
-                    values[role] = "on" if percent > 0 else "off"
-            elif role == "compressor" and unit == "Hz":
-                frequency = number(state.state, 0)
-                if frequency is not None:
-                    values["compressor_hz"] = frequency
-                    values[role] = "on" if frequency > 0 else "off"
+        if role in ("valve", "auxiliary", "space_heating", "compressor"):
+            _read_mode(role, state, values)
         elif role == "balance":
             value = scaled_balance(state.state, cfg)
             if value is not None:
@@ -145,6 +168,8 @@ def read_observations(now, since, cfg, states):
         "reported_at": reported_at,
         "measurement_time_epoch": measured_at,
     }
+    if held:
+        details["held_modes"] = held
     invalid_times = reported_at.keys() - comparison_times.keys()
     if invalid_times:
         details["invalid_measurement_time"] = sorted(invalid_times)

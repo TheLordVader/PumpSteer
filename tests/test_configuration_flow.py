@@ -739,3 +739,17 @@ def test_balance_reconnect_keeps_legacy_store_separate(flow, scale):
     assert restored == {**original, "balance_scale": scale or 1.0}
     assert (restored == corrected) == (scale == 0.1)
     assert save(original, {"balance_scale": scale or 1.0}) == restored
+
+
+def test_optional_prerequisite_never_supplies_compressor(flow):
+    step(flow, "basic_settings")
+    roles = {"run_prerequisite": "binary_sensor.circulation"}
+    result = step(flow, "basic_settings", {"observations": roles})
+    assert result["data"]["heatpump_observations"] == roles
+    flow.entry.options.update(result["data"])
+    step(flow, "basic_settings")
+    dup = dict(roles, compressor=roles["run_prerequisite"])
+    assert (
+        step(flow, "basic_settings", {"observations": dup})["errors"]["base"]
+        == "duplicate_sensor"
+    )

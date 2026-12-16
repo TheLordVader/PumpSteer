@@ -106,7 +106,7 @@ const TEXT = {
     tech: "Tekniska uppgifter", baseSignal: "Ordinarie Base-signal", signalChange: "Adaptiv ändring",
     recentDecision: "Senaste styrbeslut", noRanges: "Elpriset saknas för perioden.", commandError: "Home Assistant kunde inte utföra ändringen.",
     safeReasons: { temperatures_changed: "Temperaturunderlaget ändrades under beräkningen.", starting: "Väntar på att Home Assistant startar.", missing_temperatures: "Temperaturunderlag saknas.", missing_prices: "Elprisunderlag saknas." },
-    telemetryLabels: { power: "Värmepumpens eleffekt", compressor: "Kompressor", valve: "Växelventil", supply: "Framledning", calculated_supply: "Beräknad framledning", return: "Retur", balance: "Pumpbalans", auxiliary: "Tillsats", space_heating: "Rumsvärme" },
+    telemetryLabels: { power: "Värmepumpens eleffekt", compressor: "Kompressor", run_prerequisite: "Driftvillkor för effektinlärning", valve: "Växelventil", supply: "Framledning", calculated_supply: "Beräknad framledning", return: "Retur", balance: "Pumpbalans", auxiliary: "Tillsats", space_heating: "Rumsvärme" },
     yes: "På", no: "Av", planTitle: "Elpris och värmeplan", thresholds: "Prisgränser", outlookStates: { preheat: "Vädret talar för förvärmning", precool: "Risk för övervärme", idle: "Ingen särskild åtgärd" },
     historyPoint: "Välj tidpunkt i diagrammet", temperatureDiff: "Skillnad mot ute",
     title: "PumpSteer",
@@ -302,7 +302,7 @@ const TEXT = {
     tech: "Technical details", baseSignal: "Ordinary Base signal", signalChange: "Adaptive change",
     recentDecision: "Last control decision", noRanges: "No prices for this period.", commandError: "Home Assistant could not apply the change.",
     safeReasons: { temperatures_changed: "The temperature inputs changed during the calculation.", starting: "Waiting for Home Assistant to start.", missing_temperatures: "Temperature data is missing.", missing_prices: "Electricity price data is missing." },
-    telemetryLabels: { power: "Heat pump electrical power", compressor: "Compressor", valve: "Diverter valve", supply: "Supply", calculated_supply: "Calculated supply", return: "Return", balance: "Pump balance", auxiliary: "Auxiliary heat", space_heating: "Space heating" },
+    telemetryLabels: { power: "Heat pump electrical power", compressor: "Compressor", run_prerequisite: "Power learning prerequisite", valve: "Diverter valve", supply: "Supply", calculated_supply: "Calculated supply", return: "Return", balance: "Pump balance", auxiliary: "Auxiliary heat", space_heating: "Space heating" },
     yes: "On", no: "Off", planTitle: "Electricity price and heating plan", thresholds: "Price thresholds", outlookStates: { preheat: "Weather favours preheating", precool: "Overheating risk", idle: "No action indicated" },
     historyPoint: "Select a point in the chart", temperatureDiff: "Difference from outdoor",
     title: "PumpSteer",
@@ -2382,6 +2382,8 @@ class PumpSteerPanel extends HTMLElement {
       `${this._fmt(last.cost[0],2)}–${this._fmt(last.cost[1],2)} ${esc(last.unit)}`) : "";
     const paused = {
       auxiliary: label("Tillsatsvärme","Auxiliary heat"),
+      standby: label("Driftvillkor av", "Run prerequisite off"),
+      starting: label("Väntar på effektunderlag efter start", "Waiting for power samples after start"),
       stopped: label("Driftstopp", "Stopped"),
       unknown_mode: label("Driftsignal saknas", "Operating signal unavailable"),
       other_mode: label("Annan drift än rumsvärme","Non-space-heating mode"),

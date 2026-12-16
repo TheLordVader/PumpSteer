@@ -896,13 +896,23 @@ class PumpSteerSensor(RestoreEntity):
             NOTIFICATION_COOLDOWN_OPTION,
             "notify_service",
         }
-        return {
+        control = {
             key: value
             for key, value in options.items()
             if key not in passive
             and key not in NAME_OPTIONS
             and not key.startswith("zone_")
         }
+        # A change to passive filtering must not interrupt active learning
+        # or requalify control inputs. Leave the persisted mapping intact.
+        roles = control.get("heatpump_observations")
+        if isinstance(roles, dict):
+            active = {k: v for k, v in roles.items() if k != "run_prerequisite"}
+            if active:
+                control["heatpump_observations"] = active
+            else:
+                control.pop("heatpump_observations")
+        return control
 
     def _cfg(self) -> Dict[str, Any]:
         return self._control_options(self._entry_options())

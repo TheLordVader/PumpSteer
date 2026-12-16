@@ -114,12 +114,14 @@
               "space_heating": "Space heating active",
               "auxiliary": "Auxiliary heat active",
               "compressor": "Compressor running",
+              "run_prerequisite": "Run prerequisite for power learning (optional)",
               "valve": "Diverter valve",
               "valve_heat_state": "Valve state for space heating"
             },
             "data_description": {
               "space_heating": "Choose a signal active exclusively during space heating. It must exclude hot water and defrost.",
               "compressor": "Select the compressor status, frequency or load.",
+              "run_prerequisite": "Only select a signal that is always on while the compressor runs, such as a brine pump. Off rules out operation. On does not confirm compressor activity. Observation only.",
               "valve_heat_state": "Enter the reported state for space heating, such as on or off for a binary sensor. The signals must distinguish space heating from hot water and defrost."
             },
             "description": "Use the available signals. Supply and return report water temperatures. Compressor and valve together can indicate space heating."
