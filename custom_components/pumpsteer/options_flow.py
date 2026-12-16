@@ -335,8 +335,12 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         limits = ("deficit_start", "deficit_full")
         if not obs.get("balance"):
             obs.pop("balance_scale", None)
-        elif "balance_scale" in previous or obs.get("balance_scale", 1) != 1:
-            # Explicit unity after a source correction must not reopen an
+        elif (
+            obs["balance"] != previous.get("balance")
+            or "balance_scale" in previous
+            or obs.get("balance_scale", 1) != 1
+        ):
+            # Explicit unity on (re)connection or after a correction must not reopen an
             # old store trained on uncorrected raw readings.
             obs["balance_scale"] = safe_float(obs.get("balance_scale", 1.0))
         else:
