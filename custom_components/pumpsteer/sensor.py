@@ -244,6 +244,7 @@ class PumpSteerSensor(RestoreEntity):
             f"{DOMAIN}_{config_entry.entry_id}_input_temperatures"
         )
         self._ohmigo_last_push = None
+        self._ohmigo_safe_sent = False
         self._temperature_reported_after: Optional[datetime] = None
         self._remove_start_listener = None
         self._temperature_unloaded = False
@@ -1793,11 +1794,16 @@ class PumpSteerSensor(RestoreEntity):
             return not interrupted
 
         if check():
-            self._ohmigo_last_push = await async_push_ohmigo(
+            # Only a normal output can re-arm the immediate safety write.
+            # A missing outdoor value or a guarded rejection is not a write.
+            safe = self._attributes.get("mode") == MODE_SAFE
+            last = self._ohmigo_last_push
+            pushed = await async_push_ohmigo(
                 self.hass,
                 self._config_entry,
                 fake_temp,
-                self._ohmigo_last_push,
+                last,
+                safety_transition=safe and not self._ohmigo_safe_sent,
                 temperature_check=check,
                 temperature_sources=(
                     self._temperature_cycle.guard_sources
@@ -1805,6 +1811,9 @@ class PumpSteerSensor(RestoreEntity):
                     else None
                 ),
             )
+            if pushed is not None and pushed is not last:
+                self._ohmigo_safe_sent = safe
+            self._ohmigo_last_push = pushed
         if not check():
             await self._temperature_interrupted(cfg)
 

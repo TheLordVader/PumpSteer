@@ -39,7 +39,7 @@ from .const import (
     STRATEGY_HEPS,
 )
 from .external_heat import normalize_external_heat_sources
-from .heatpump_advice import ROLES, valid_limits
+from .heatpump_advice import ROLES, scaled_balance, valid_limits
 from .savings import MAX_KWH_PER_C_HOUR, MIN_KWH_PER_C_HOUR
 from .source_names import source_labels
 from .notify import (
@@ -242,6 +242,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             },
             "observations": roles,
             "calibration": {
+                "balance_scale": number(step="any"),
                 "deficit_start": number(step="any"),
                 "deficit_full": number(step="any"),
             },
@@ -332,7 +333,20 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                     errors[role] = "duplicate_sensor"
                 used.add(value)
         limits = ("deficit_start", "deficit_full")
-        if any(obs.get(k) != previous.get(k) for k in ("balance", *limits)):
+        if not obs.get("balance"):
+            obs.pop("balance_scale", None)
+        elif "balance_scale" in previous or obs.get("balance_scale", 1) != 1:
+            # Explicit unity after a source correction must not reopen an
+            # old store trained on uncorrected raw readings.
+            obs["balance_scale"] = safe_float(obs.get("balance_scale", 1.0))
+        else:
+            obs.pop("balance_scale", None)
+        if scaled_balance(1, obs) is None:
+            errors["balance_scale"] = "positive_number"
+        changed = any(
+            obs.get(k) != previous.get(k) for k in ("balance", "balance_scale")
+        )
+        if changed or any(obs.get(k) != previous.get(k) for k in limits):
             if any(obs.get(k) is not None for k in limits):
                 state = (
                     self.hass.states.get(obs.get("balance"))
@@ -340,9 +354,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                     else None
                 )
                 unit = getattr(state, "attributes", {}).get("unit_of_measurement")
-                if obs.get("balance") != previous.get("balance") and any(
-                    previous.get(k) is not None for k in limits
-                ):
+                if changed and any(previous.get(k) is not None for k in limits):
                     errors["balance"] = "clear_calibration"
                 elif not unit or not valid_limits(*(obs.get(k) for k in limits)):
                     errors["deficit_start"] = "invalid_calibration"
@@ -508,12 +520,13 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             if previous.get("balance")
             else None
         )
+        reading = scaled_balance(getattr(balance, "state", None), previous)
         placeholders = {
             "balance_reading": " ".join(
                 filter(
                     None,
                     [
-                        str(getattr(balance, "state", "—")),
+                        f"{reading:.12g}" if reading is not None else "—",
                         getattr(balance, "attributes", {}).get("unit_of_measurement"),
                     ],
                 )
@@ -538,6 +551,8 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                         key, saved.get(key, defaults.get(key))
                     )
                 )
+                if key == "balance_scale" and value is None and not user_input:
+                    value = 1.0
                 if key == NOTIFICATION_COOLDOWN_OPTION and value is not None:
                     value = str(value)
                 desc = {"suggested_value": value} if value not in (None, "") else {}

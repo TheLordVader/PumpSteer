@@ -8,13 +8,15 @@ from probes.heating_cycle import History, cycles, purchase
 
 def test_frozen_archive_excludes_crossing_and_later_examples():
     model = PowerResponse()
-    for t in (0, 100):
+    for t in (-8000, -4000, 0, 100):
         model.observe_step(PumpState(t, 1), PumpState(t + 1800, 2))
     frozen = model.freeze(1900)
     model.observe_step(PumpState(101, 1), PumpState(1901, 9))
     assert frozen.predict(PumpState(2199, 1), 30) is None
     state = PumpState(2200, 1)
-    assert frozen.predict(state, 30).available == 1
+    assert frozen.predict(state, 30).available == 3
+    assert frozen.predict(state, 30).last_outcome == 1800
+    assert model.predict(PumpState(2300, 1), 30).last_outcome == 1901
     assert model.predict(state, 30).available == 3
     with pytest.raises(ValueError):
         model.freeze(float("nan"))

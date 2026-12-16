@@ -112,15 +112,16 @@ def _predict(history, current, minutes):
     """Forecast the last five minutes of a horizon, never an energy saving."""
     if not _measured(current) or minutes not in HORIZONS:
         return None
-    past = [r for r in history[minutes] if r[0] < current.time]
-    if not past:
+    past = [r for r in history[minutes] if r[0] < current.time - 300]
+    # Three is the smallest median that can reject one extreme response.
+    if len(past) < 3:
         return None
     fields = ["kw"]
     for field in ("supply_error", "deficit"):
         if not _valid(getattr(current, field)):
             continue
         peers = [r for r in past if _valid(getattr(r[1], field))]
-        if peers:
+        if len(peers) >= 3:
             fields.append(field)
             past = peers
 
@@ -132,8 +133,20 @@ def _predict(history, current, minutes):
         rank = bisect_right(values, getattr(current, field))
         for i, value in enumerate(column):
             distances[i] += abs(rank - bisect_right(values, value))
-    limit = sorted(distances)[isqrt(len(past)) - 1]
-    changes = [row[2] for d, row in zip(distances, past, strict=True) if d <= limit]
+    limit = sorted(distances)[max(3, isqrt(len(past))) - 1]
+    # Keep the original ranking. Require support beyond one command cluster,
+    # including the five-minute input median in each comparison interval.
+    changes = []
+    boundary = None
+    separate = 0
+    for distance, (end, start, change) in zip(distances, past, strict=True):
+        if distance <= limit:
+            changes.append(change)
+            if boundary is None or start.time - 300 > boundary:
+                separate += 1
+                boundary = end
+    if separate < 3:
+        return None
     return Prediction(
         minutes,
         max(0.0, current.kw + median(changes)),

@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.5] — Safety output and passive response quality
+
+- Send the validated outdoor temperature immediately on transition to safe output. Preserve receiver limits, relay supervision and normal keepalive timing thereafter.
+- Interrupt passive observations on known stops and missing mapped mode reports. Require separate completed examples before forecasting. Preserve unpaired recovery measurements.
+- Optional positive heat balance scale (default 1) before display, calibration and observation. Separate response stores by scale.
+
 ## [3.4.1-beta.4] — Aggregate power provenance
 
 - Require recent phase reports within the existing power median window, including reports of unchanged values. Separate learning stores by the registered channels behind each sum. Preserve earlier stores. No control changes.

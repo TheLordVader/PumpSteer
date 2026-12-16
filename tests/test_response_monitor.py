@@ -21,9 +21,14 @@ def attrs(mode="normal"):
 
 def learned():
     m = rm.Monitor()
+    for t in (-7200, -3600):
+        for h in rm.HORIZONS:
+            assert m.model.observe_step(
+                rm.PumpState(t, 1), rm.PumpState(t + h * 60, 1.5)
+            )
     for t in range(0, 3601, 30):
         m.tick(t, attrs(), 1 if t < 300 else 2, (t, 1 if t < 600 else 1.5))
-    assert m.summary()["steps"] == 1
+    assert m.summary()["steps"] == 3
     return m
 
 
@@ -44,7 +49,7 @@ def test_freeze_replay_and_immutable_snapshot():
     assert m.last["baseline"] == 1.125 and m.last["proxy"] == 1.5
     assert 2.5 <= m.last["cost"][0] <= m.last["cost"][1] <= 2.6
     assert rm.Monitor(json.loads(json.dumps(m.dump()))).summary() == m.summary()
-    assert rm.Monitor(old).summary()["steps"] == 1
+    assert rm.Monitor(old).summary()["steps"] == 3
     assert "30" not in rm.Monitor(old).summary()
 
 

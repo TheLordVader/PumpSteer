@@ -679,3 +679,39 @@ def test_old_tenths_evidence_does_not_follow_replacement_receiver(flow):
     assert result["data"]["ohmigo_entity"] == "number.new"
     assert "ohmigo_tenths" not in result["data"]
     assert result["data"]["future_setting"] == {"keep": ["me"]}
+
+
+def test_balance_scaling_round_trip(flow):
+    flow.hass.states["sensor.balance"] = SimpleNamespace(
+        state="-661", attributes={"unit_of_measurement": "°min"}
+    )
+    key = "heatpump_observations"
+    flow.entry.data[key] = {"balance": "sensor.balance"}
+
+    def save(calibration):
+        step(flow, "basic_settings")
+        result = step(flow, "basic_settings", {"calibration": calibration})
+        if "data" in result:
+            flow.entry.options.update(result["data"])
+        return result
+
+    assert key not in save({"balance_scale": 1})["data"]
+    for v in (0, -1, float("inf")):
+        assert save({"balance_scale": v})["errors"]["base"] == "positive_number"
+    assert (
+        save({"balance_scale": 0.1, "deficit_start": -50, "deficit_full": -100})[
+            "data"
+        ][key]["balance_scale"]
+        == 0.1
+    )
+    assert (
+        "-66.1 °min"
+        in step(flow, "basic_settings")["description_placeholders"]["balance_reading"]
+    )
+    assert (
+        save({"balance_scale": 1, "deficit_start": -50, "deficit_full": -100})[
+            "errors"
+        ]["base"]
+        == "clear_calibration"
+    )
+    assert save({})["data"][key]["balance_scale"] == 1

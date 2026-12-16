@@ -127,11 +127,13 @@
           "calibration": {
             "name": "Valfritt · kalibrera värmeunderskott",
             "data": {
+              "balance_scale": "Skalningsfaktor (valfritt)",
               "deficit_start": "Börja mildra vid",
               "deficit_full": "Mildra maximalt vid"
             },
-            "description": "Senaste värde för den sparade givaren: {balance_reading}. Gränserna använder givarens enhet automatiskt. Kontrollera tecken, enhet och skala mot pumpens display innan du anger gränser.",
+            "description": "Senaste värde med sparad skala: {balance_reading}. Kontrollera tecken och enhet mot pumpen. Ange gränser i den skalade enheten.",
             "data_description": {
+              "balance_scale": "Multiplicerar givarvärdet före visning, kalibrering och inlärning. Normalt 1. Välj 0,1 om givaren visar tio gånger för mycket. Olika skalor har separat historik.",
               "deficit_start": "Vid detta underskott börjar pumpens signal påverka rådet.",
               "deficit_full": "Ange ett större underskott med samma tecken för fullt genomslag. Lämna båda gränserna tomma för att avstå."
             }
@@ -314,7 +316,7 @@
       "invalid_price_source": "Välj en elprisgivare med prisuppgifter.",
       "entity_unavailable": "Entiteten är otillgänglig just nu.",
       "duplicate_sensor": "Välj olika givare för ingångarna.",
-      "clear_calibration": "Töm kalibreringen av värmeunderskott innan du byter givare.",
+      "clear_calibration": "Töm båda gränserna innan du byter givare eller skala.",
       "invalid_calibration": "Välj en givare med enhet och två gränser med samma tecken och ökande storlek, eller töm båda gränserna.",
       "check_control_sources": "Kontrollera konfigurerade temperatur- och prisgivare innan du aktiverar adaptiv styrning.",
       "positive_number": "Ange ett tal större än noll.",

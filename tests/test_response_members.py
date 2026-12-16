@@ -68,6 +68,8 @@ def sample(monkeypatch):
         rm._update(c, t)
         return getattr(c, "_response_session", None)
 
+    tick.config = cfg
+    tick.attrs = c._attributes
     return tick, states, members, entries, state
 
 
@@ -151,3 +153,37 @@ def test_failed_resolution_never_uses_legacy_sum(sample, case):
         entries[members[0]].platform = "min_max"
     assert tick(10030) is None
     assert not original.monitor.points
+
+
+def test_scale_profiles_are_separate_and_reversible(sample):
+    tick, _, _, _, _ = sample
+    obs = {"balance": "sensor.balance"}
+    tick.config["heatpump_observations"] = obs
+    original = tick(10000)
+    assert original.monitor.model.observe_step(
+        rm.PumpState(10, 1, None, -661), rm.PumpState(1810, 2)
+    )
+    obs["balance_scale"] = 0.1
+    corrected = tick(10030)
+    assert corrected is not original and not corrected.monitor.summary()["steps"]
+    obs["balance_scale"] = 1.0
+    repaired = tick(10060)
+    assert repaired is not original and repaired is not corrected
+    assert not repaired.monitor.summary()["steps"]
+    obs["balance_scale"] = 0.1
+    assert tick(10090) is corrected
+    assert original.monitor.summary()["steps"] == 1
+
+
+@pytest.mark.parametrize("value, interrupted", [("on", True), ("45", False)])
+def test_binary_restart_between_ticks_not_modulation(sample, value, interrupted):
+    tick, states, _, _, state = sample
+    tick.config["heatpump_observations"] = {"compressor": "sensor.comp"}
+    tick.attrs["heatpump_advice"] = {"reported": {"compressor": "on"}}
+    states["sensor.comp"] = state(10000)
+    m = tick(10000).monitor
+    m.pending.append((rm.PumpState(10000, 1), {30}))
+    states["sensor.comp"].state = value
+    states["sensor.comp"].last_changed = datetime.fromtimestamp(10010, timezone.utc)
+    tick(10030)
+    assert bool(m.pending) is not interrupted

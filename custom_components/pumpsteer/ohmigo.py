@@ -385,6 +385,7 @@ async def async_push_ohmigo(
     fake_temp: float,
     last_push_time: Optional[datetime],
     *,
+    safety_transition: bool = False,
     temperature_check: Optional[Callable[[], bool]] = None,
     temperature_sources: tuple[str, ...] | None = None,
 ) -> Optional[datetime]:
@@ -406,7 +407,7 @@ async def async_push_ohmigo(
         cfg.get("ohmigo_interval_minutes", OHMIGO_DEFAULT_INTERVAL_MINUTES)
     )
     now = dt_util.now()
-    if last_push_time is not None:
+    if last_push_time is not None and not safety_transition:
         elapsed = (now.timestamp() - last_push_time.timestamp()) / 60.0
         if elapsed < interval_minutes:
             return last_push_time

@@ -143,7 +143,7 @@ def test_safe_mode_preserves_independent_output_intervals(setup_sensor):
 
     clock[0] += timedelta(minutes=4)
     asyncio.run(sensor.async_update())
-    assert sensor.hass.services.calls == []
+    assert len(sensor.hass.services.calls) == 1
 
     clock[0] += timedelta(minutes=1)
     asyncio.run(sensor.async_update())
@@ -160,7 +160,7 @@ def test_safe_mode_preserves_independent_output_intervals(setup_sensor):
     )
     assert len(sensor.hass.services.calls) == 2
 
-    clock[0] += timedelta(minutes=3)
+    clock[0] += timedelta(minutes=2)
     asyncio.run(sensor.async_update())
     assert len(sensor.hass.services.calls) == 3
     assert sensor._ohmigo_last_push == clock[0]

@@ -1817,7 +1817,7 @@ class PumpSteerPanel extends HTMLElement {
     const inUse = indoors.filter(({entity_id}) => activeIndoor?.includes(entity_id)).length;
     const preview = activeIndoor && indoors.length ? `${inUse}/${indoors.length} ${t.usedIndoor}` : t.unconfirmed;
     const stateOf = (id) => this._hass.states[id];
-    const sensor = (id, category, active, resolvedName) => {
+    const sensor = (id, category, active, resolvedName, scale = 1) => {
       const state = stateOf(id);
       const name = resolvedName || state?.attributes?.friendly_name || id;
       let val = state?.state;
@@ -1825,7 +1825,7 @@ class PumpSteerPanel extends HTMLElement {
       if (!available) val = t.unavailable;
       else if (val === "on" || val === "off") val = val === "on" ? t.yes : t.no;
       else {
-        const number = Number(val);
+        const number = Number(val) * scale;
         const value = Number.isFinite(number) && val.trim?.() !== "" ? this._fmt(number) : val;
         val = `${value} ${state?.attributes?.unit_of_measurement || ""}`.trim();
       }
@@ -1856,7 +1856,7 @@ class PumpSteerPanel extends HTMLElement {
       sources.push(sensor(entity_id, `${t.zone} ${slot} · ${details.join(" · ")}`, undefined, name));
     }
     const telemetry = Object.entries(cfg?.telemetry || {}).filter(([role, id]) => id && Object.hasOwn(t.telemetryLabels, role));
-    const pumpRows = telemetry.map(([role, id]) => sensor(id, t.telemetryLabels[role])).join("");
+    const pumpRows = telemetry.map(([role, id]) => sensor(id, t.telemetryLabels[role], undefined, undefined, role === "balance" ? cfg.balance_scale : 1)).join("");
     const extHealth = a.external_heat_sensor_health || {};
     const extRows = (cfg?.external_heat_sources || []).map((src) => {
       const ents = src.entities || [];
@@ -2382,6 +2382,8 @@ class PumpSteerPanel extends HTMLElement {
       `${this._fmt(last.cost[0],2)}–${this._fmt(last.cost[1],2)} ${esc(last.unit)}`) : "";
     const paused = {
       auxiliary: label("Tillsatsvärme","Auxiliary heat"),
+      stopped: label("Driftstopp", "Stopped"),
+      unknown_mode: label("Driftsignal saknas", "Operating signal unavailable"),
       other_mode: label("Annan drift än rumsvärme","Non-space-heating mode"),
       external_heat: label("Externvärme eller eftervärme","External or residual heat"),
     }[r.excluded];

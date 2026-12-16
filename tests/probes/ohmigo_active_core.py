@@ -174,6 +174,23 @@ async def main():
         await hass.async_block_till_done()
         assert not ready()
         result["scenarios"].append("step_round_trip_revokes_receipt")
+        # A normal guarded write, then a loss well inside the interval.
+        hass.states.async_set("sensor.outdoor", "3.9", {"unit_of_measurement": "°C"})
+        sensor._ohmigo_last_push = None
+        await sensor.async_update()
+        await hass.async_block_till_done()
+        assert applied[0] == (3.9 if tenths else 4)
+        n = len(calls)
+        hass.states.async_set("sensor.outdoor", "1.6", {"unit_of_measurement": "°C"})
+        hass.states.async_set("sensor.indoor", "unavailable")
+        for _ in range(3):
+            await sensor.async_update()
+            await hass.async_block_till_done()
+        assert applied[0] == (1.6 if tenths else 1.5)
+        assert calls[n:].count("number_applied") == 1
+        assert calls[n] == "number_applied"
+        assert ready()
+        result["scenarios"].append("safe_transition_once_with_guard")
         result["calls"] = calls
         result["physical_ack_verified"] = False
         print(json.dumps(result, indent=2))

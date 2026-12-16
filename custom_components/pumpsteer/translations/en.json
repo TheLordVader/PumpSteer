@@ -127,11 +127,13 @@
           "calibration": {
             "name": "Optional · heat deficit calibration",
             "data": {
+              "balance_scale": "Scale factor (optional)",
               "deficit_start": "Start easing at",
               "deficit_full": "Maximum easing at"
             },
-            "description": "Latest reading from the saved sensor: {balance_reading}. Limits use its unit automatically. Verify the sign, unit and scale against the pump display before entering limits.",
+            "description": "Latest reading with saved scale: {balance_reading}. Check sign and unit against the pump. Enter limits in scaled units.",
             "data_description": {
+              "balance_scale": "Multiplies the reading before display, calibration and learning. Default 1. Use 0.1 if the reading is ten times too high. Each scale has separate history.",
               "deficit_start": "At this deficit the pump signal begins contributing to the advice.",
               "deficit_full": "Enter a larger deficit of the same sign for full influence. Leave both limits blank to disable calibration."
             }
@@ -314,7 +316,7 @@
       "invalid_price_source": "Choose an electricity price sensor with price data.",
       "entity_unavailable": "The entity is currently unavailable.",
       "duplicate_sensor": "Select a different sensor for each input.",
-      "clear_calibration": "Clear the heat balance calibration before changing this sensor.",
+      "clear_calibration": "Clear both limits before changing the sensor or scale.",
       "invalid_calibration": "Choose a sensor with a unit and two limits of the same sign and increasing magnitude, or clear both limits.",
       "check_control_sources": "Check the configured temperature and price sensors before enabling adaptation.",
       "positive_number": "Enter a number greater than zero.",

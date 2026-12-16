@@ -131,6 +131,8 @@ def _panel_sources(hass, entry, can_read):
         "adaptive_enabled": cfg.get("adaptive_control_enabled") is True,
         "control_strategy": control_strategy,
     }
+    if "balance" in result["telemetry"] and "balance_scale" in telemetry:
+        result["balance_scale"] = telemetry["balance_scale"]
     if power_entity := visible(cfg.get(HEATPUMP_POWER_ENTITY)):
         result["telemetry"]["power"] = power_entity
     if ext_sources:

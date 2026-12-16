@@ -110,14 +110,16 @@ def test_known_heating_requires_basis_throughout(mode):
     for t in range(-30, 1830, 30):
         advice = dict(
             space_heat_basis=["space_heating"],
-            reported=dict(space_heating="on", auxiliary="off", valve="heat"),
+            reported=dict(
+                space_heating="on", compressor="on", auxiliary="off", valve="heat"
+            ),
         )
         if t == 600 and mode == "unknown":
             advice = {}
         if t == 600 and mode == "valve":
             advice["reported"]["valve"] = "other"
         cycle(m, t, heatpump_advice=advice, valve_heat_state="heat")
-    if mode == "valve":
+    if mode in ("valve", "unknown"):
         assert m.dropped == 1 and not m.last
     else:
         assert m.last["room_only"] is (mode == "room")

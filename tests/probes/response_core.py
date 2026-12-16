@@ -233,17 +233,18 @@ async def run(directory, second):
             m = current.monitor
             assert m.scores["30"][0] == 0
             if second:
-                assert m.summary()["steps"] == 1
-                assert m.model.predict(rm.PumpState(4000, 1), 30).kw == 1 + delta
+                assert m.summary()["steps"] == 3
+                assert m.model.predict(rm.PumpState(14000, 1), 30).kw == 1 + delta
             else:
                 assert m.summary()["steps"] == 0
-                assert m.model.observe_step(
-                    rm.PumpState(1000, 1), rm.PumpState(2800, 1 + delta)
-                )
+                for t in (1000, 5000, 9000):
+                    assert m.model.observe_step(
+                        rm.PumpState(t, 1), rm.PumpState(t + 1800, 1 + delta)
+                    )
                 m.dirty = True
                 current.save()
         again = await select(members[::-1])
-        assert again.monitor.model.predict(rm.PumpState(4000, 1), 30).kw == 1.5
+        assert again.monitor.model.predict(rm.PumpState(14000, 1), 30).kw == 1.5
         assert await legacy.async_load() == old.dump()
         print(
             "PASS separate physical compositions, order, preserved legacy store", second
@@ -257,12 +258,18 @@ async def run(directory, second):
         m = session.monitor
         assert m.command == 3 and m.points[-1][1] == 1
         if second:
-            assert sensor.extra_state_attributes["power_response"]["steps"] == 1
+            assert sensor.extra_state_attributes["power_response"]["steps"] == 3
             assert not m.pending and m.watch is None
             assert m.summary()["45"] == [1, 0.0, 0.5]
         else:
             m.interrupt()
             epoch = time() - 10000
+            for offset in (-8000, -4000):
+                for h in rm.HORIZONS:
+                    t = epoch + offset
+                    assert m.model.observe_step(
+                        rm.PumpState(t, 1), rm.PumpState(t + h * 60, 1.5)
+                    )
             for i in range(0, 6601, 30):
                 now = epoch + i
                 a = dict(sensor._attributes, mode="braking" if i == 3630 else "normal")

@@ -26,8 +26,12 @@ def test_window_identity_replay_and_strict_time():
     assert obs.predict(PumpState(1800, 1), 30) is None
     assert obs.predict(PumpState(1801, 1), 45) is None
     assert obs.observe_step(start, PumpState(2700, 0))
-    assert obs.predict(PumpState(3000, 0.25), 45).kw == 0
-    assert obs.predict(PumpState(3000, 1), 30).kw == 2
+    assert obs.predict(PumpState(3000, 0.25), 45) is None
+    for t in (4000, 8000):
+        for h, x in ((30, 2), (45, 0)):
+            obs.observe_step(PumpState(t, 1), PumpState(t + h * 60, x))
+    assert obs.predict(PumpState(12000, 0.25), 45).kw == 0
+    assert obs.predict(PumpState(12000, 1), 30).kw == 2
 
 
 @pytest.mark.parametrize("invalid", [None, True, -1, nan, inf, "unknown"])
@@ -42,12 +46,14 @@ def test_unmeasured_power_never_learns(invalid):
 def test_ties_optional_data_and_capacity():
     obs = PowerResponse()
     for i in range(_MAX_STEPS + 1):
-        assert obs.observe_step(PumpState(i, 1, 1), PumpState(i + 1800, 1 + i % 2))
-    result = obs.predict(PumpState(5000, 1, 1, -100), 30)
+        assert obs.observe_step(
+            PumpState(i * 3600, 1, 1), PumpState(i * 3600 + 1800, 1 + i % 2)
+        )
+    result = obs.predict(PumpState(5000000, 1, 1, -100), 30)
     assert result.available == result.matched == _MAX_STEPS
     assert result.features == ("kw", "supply_error")
     assert result.kw == 1.5
-    assert obs.predict(PumpState(5000, 1, nan), 30).features == ("kw",)
+    assert obs.predict(PumpState(5000000, 1, nan), 30).features == ("kw",)
 
 
 def test_rank_predictions_reproduce_original_experiment():
@@ -60,12 +66,12 @@ def test_rank_predictions_reproduce_original_experiment():
         obs = PowerResponse()
         for i, r in enumerate(rows):
             obs.observe_step(
-                PumpState(i, r["before"], r["gap"], scale * r["gm"]),
-                PumpState(i + 1800, r["before"] + r["delta"]),
+                PumpState(i * 3600, r["before"], r["gap"], scale * r["gm"]),
+                PumpState(i * 3600 + 1800, r["before"] + r["delta"]),
             )
-        assert obs.predict(PumpState(2000, 1.5, 2, scale * 5), 30).kw == pytest.approx(
-            1.5 + reference
-        )
+        assert obs.predict(
+            PumpState(200000, 1.5, 2, scale * 5), 30
+        ).kw == pytest.approx(1.5 + reference)
 
 
 def history(*, later=3):
@@ -82,6 +88,17 @@ def history(*, later=3):
             ("power", 699, 1),
             ("power", 2500, 1.25),
             ("power", 3400, 1.5),
+            *[
+                (k, t + offset, x)
+                for offset in (4000, 8000)
+                for k, t, x in [
+                    ("command", 0, 1),
+                    ("command", 700, 0),
+                    ("power", 699, 1),
+                    ("power", 2500, 1.25),
+                    ("power", 3400, 1.5),
+                ]
+            ],
             ("ctrl", 86450, dict(control_strategy="heps", mode="braking")),
             ("ctrl", 86750, dict(control_strategy="heps", mode="normal", status="ok")),
             ("power", 86749, 1),
@@ -99,13 +116,13 @@ def test_validation_never_trains_or_changes_a_frozen_forecast():
         cut = split(hist, UTC)
         assert cut == 86400
         obs, counts = train(hist, cut)
-        assert counts == {30: 1, 45: 1}
+        assert counts == {30: 3, 45: 3}
         meter, _ = train(hist, cut, meter_only=True)
         rows = list(score(hist, obs, meter, cut, UTC, Counter()))
         assert len(rows) == 4
         assert [r["state"] for r in rows] == [0.25, 0.5, 0.25, 0.5]
         assert rows[0]["delta"] == measured - 1
-        assert obs.predict(PumpState(99999, 1), 30).available == 1
+        assert obs.predict(PumpState(99999, 1), 30).available == 3
         excluded = Counter()
         assert not list(score(hist, obs, meter, cut, UTC, excluded, since=86750))
         assert not excluded
@@ -124,14 +141,15 @@ def test_meter_only_without_internal_signals_and_cutoff_boundary():
     assert not train(hist, 2500, meter_only=True)[1]
     obs, counts = train(hist, 2501, meter_only=True)
     assert counts == {30: 1}
-    assert obs.predict(PumpState(3000, 1), 30).kw == 1.5
+    assert obs.predict(PumpState(3000, 1), 30) is None
     with pytest.raises(ValueError):
         split(hist, UTC)
 
 
 def test_forecast_scored_only_at_correct_boundary_after_further_learning():
     model = PowerResponse()
-    model.observe_step(PumpState(0, 1), PumpState(1800, 2))
+    for t in (-8000, -4000, -500):
+        model.observe_step(PumpState(t, 1), PumpState(t + 1800, 2))
     prediction = model.predict(PumpState(1900, 2), 30)
     model.observe_step(PumpState(500, 1), PumpState(2300, 15))
     assert prediction.error_kw(PumpState(3700, 4)) == 1
@@ -161,4 +179,4 @@ def test_window_fit_ends_strictly_before_validation():
     assert not fit(History(rows), 2500, True)[1]
     obs, counts = fit(History(rows), 2501, True)
     assert counts == {30: 1}
-    assert obs.predict(PumpState(3000, 1), 30).kw == 1.5
+    assert obs.predict(PumpState(3000, 1), 30) is None

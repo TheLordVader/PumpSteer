@@ -34,6 +34,14 @@ def number(value, low=None, high=None):
     return None if isinstance(value, bool) else safe_float(value, low, high)
 
 
+def scaled_balance(raw, cfg):
+    scale = number(cfg.get("balance_scale", 1))
+    value = number(raw)
+    if value is None or scale is None or scale <= 0:
+        return None
+    return number(value * scale)
+
+
 def valid_limits(start, full):
     a, b = number(start), number(full)
     return (
@@ -110,7 +118,7 @@ def read_observations(now, since, cfg, states):
                     values["compressor_hz"] = frequency
                     values[role] = "on" if frequency > 0 else "off"
         elif role == "balance":
-            value = number(state.state)
+            value = scaled_balance(state.state, cfg)
             if value is not None:
                 values["balance"] = value
                 values["balance_unit"] = unit
@@ -137,6 +145,9 @@ def read_observations(now, since, cfg, states):
         "reported_at": reported_at,
         "measurement_time_epoch": measured_at,
     }
+    invalid_times = reported_at.keys() - comparison_times.keys()
+    if invalid_times:
+        details["invalid_measurement_time"] = sorted(invalid_times)
     # The valve must have an explicitly mapped space-heating position. The
     # pair is suitable only on installations where it also excludes defrost.
     mode_roles = []

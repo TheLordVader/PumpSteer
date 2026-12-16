@@ -837,3 +837,16 @@ test("overview prioritizes the price plan and expands only actionable details", 
     assert.match(show(),/card ohmigo[\s\S]*class="technical"/);
   }
 });
+
+test("balance is converted once in the source list; the advised value is already scaled", () => {
+  for (const lang of ["en","sv"]) {
+    const {p,states}=panel(lang);
+    states["sensor.gm"]={state:"-661",attributes:{unit_of_measurement:"°min"}};
+    const cfg={indoor:[],outdoor:{},telemetry:{balance:"sensor.gm"}};
+    assert.match(p._sources({},cfg),/[-−]661/);
+    const html=p._sources({},{...cfg,balance_scale:0.1});
+    assert.match(html,/[-−]66[.,]1 °min/);
+    assert.doesNotMatch(html,/[-−]661/);
+    assert.equal(states["sensor.gm"].state,"-661");
+  }
+});

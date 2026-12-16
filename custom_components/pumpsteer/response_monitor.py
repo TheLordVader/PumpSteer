@@ -27,7 +27,8 @@ def numeric(v):
 
 
 def disturbance(attrs):
-    reported = (attrs.get("heatpump_advice") or {}).get("reported", {})
+    advice = attrs.get("heatpump_advice") or {}
+    reported = advice.get("reported", {})
     valve = attrs.get("valve_heat_state")
     if reported.get("auxiliary") == "on":
         return "auxiliary"
@@ -36,6 +37,21 @@ def disturbance(attrs):
     ):
         # A non-heating valve position alone does not prove DHW production.
         return "other_mode"
+    compressor = reported.get("compressor")
+    if compressor == "off":
+        return "stopped"
+    if (
+        attrs.get("compressor_configured") or "compressor" in reported
+    ) and compressor != "on":
+        return "unknown_mode"
+    if attrs.get("space_configured") and reported.get("space_heating") != "on":
+        return "unknown_mode"
+    if {"compressor", "valve", "space_heating"}.intersection(
+        advice.get("invalid_measurement_time", ())
+    ):
+        return "unknown_mode"
+    if valve and not reported.get("valve"):
+        return "unknown_mode"
     if attrs.get("external_heat_active") or attrs.get("external_heat_afterheat"):
         return "external_heat"
     return None
@@ -118,6 +134,8 @@ class Monitor:
         ):
             self.interrupt()
         self.excluded = disturbance(attrs)
+        if power and power[1] == 0:
+            self.excluded = "stopped"
         if self.excluded:
             self.excluded_at = t
         if self.excluded or attrs.get("status") != "ok" or power is None:
@@ -128,7 +146,7 @@ class Monitor:
         room = bool(
             advice.get("space_heat_basis")
             and advice.get("reported", {}).get("auxiliary") == "off"
-            and advice["reported"].get("compressor") != "off"
+            and advice["reported"].get("compressor") == "on"
         )
         if not room:
             self.unknown_at = t
@@ -162,7 +180,9 @@ class Monitor:
                 t,
                 self.power(t),
                 None if gap is None else -gap,
-                numeric(water.get("balance")),
+                None
+                if "balance" in advice.get("invalid_measurement_time", ())
+                else numeric(water.get("balance")),
             )
             if release:
                 if start.kw is not None:
@@ -504,6 +524,7 @@ def _update(controller, now):
     if a.get("status") != "ok":
         detach(controller)
         return
+    observations = cfg.get("heatpump_observations") or {}
     mapping = [
         power,
         receiver,
@@ -572,15 +593,24 @@ def _update(controller, now):
     if getattr(session, "sources", sources) != sources:
         m.interrupt()
     session.sources = sources
+    # A binary transition back to on can occur entirely between controller
+    # ticks. Changes in a running compressor's Hz or % are not restarts.
+    if m.last_time is not None and observations.get("compressor"):
+        comp = hass.states.get(observations["compressor"])
+        if comp and comp.state == "on" and comp.last_changed.timestamp() > m.last_time:
+            m.interrupt()
+            m.excluded_at = comp.last_changed.timestamp()
     m.tick(
         now,
         dict(
             a,
             price_slot=getattr(controller, "_response_price_slot", None),
             current_price=getattr(controller, "_current_price", None),
-            valve_heat_state=(cfg.get("heatpump_observations") or {}).get(
-                "valve_heat_state"
-            ),
+            space_configured=bool(observations.get("space_heating")),
+            compressor_configured=bool(observations.get("compressor")),
+            valve_heat_state=observations.get("valve_heat_state")
+            if observations.get("valve")
+            else None,
         ),
         value,
         _reading(hass, power, {"w": 0.001, "kw": 1}, now),
