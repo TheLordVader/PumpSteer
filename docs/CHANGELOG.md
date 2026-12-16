@@ -15,6 +15,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.6] — Passive observation history
+
+- Record unity explicitly when connecting a balance sensor, including reconnection after a source correction. Keep unchanged legacy mappings intact.
+- Take the median over disjoint matches after ranking, including five minutes of input history. The peer count now reports only contributing windows.
+
+---
+
 ## [3.4.1-beta.5] — Safety output and passive response quality
 
 - Send the validated outdoor temperature immediately on transition to safe output. Preserve receiver limits, relay supervision and normal keepalive timing thereafter.

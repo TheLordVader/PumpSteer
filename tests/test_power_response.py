@@ -180,3 +180,33 @@ def test_window_fit_ends_strictly_before_validation():
     obs, counts = fit(History(rows), 2501, True)
     assert counts == {30: 1}
     assert obs.predict(PumpState(3000, 1), 30) is None
+
+
+@pytest.mark.parametrize("minutes", [30, 45])
+@pytest.mark.parametrize("extreme", [0.1, 4.0])
+def test_one_dense_episode_cannot_outvote_two_separate_runs(minutes, extreme):
+    model = PowerResponse()
+    for t in (0, 300, 600, 3600, 7200):
+        assert model.observe_step(
+            PumpState(t, 1), PumpState(t + minutes * 60, extreme if t < 3600 else 1)
+        )
+    for predictor in (model, model.freeze(12000)):
+        result = predictor.predict(PumpState(15000, 1), minutes)
+        assert result.kw == 1
+        assert result.available == 5
+        assert result.matched == 3
+
+
+@pytest.mark.parametrize("minutes", [30, 45])
+def test_peer_window_includes_input_and_skips_overlapping_chain(minutes):
+    model = PowerResponse()
+    span = minutes * 60 + 300
+    # A touching input is ineligible. Skipping it must not extend the boundary.
+    for t in (0, span, span + 1, 2 * span + 2):
+        change = 3 if t == span else 0
+        assert model.observe_step(
+            PumpState(t, 1), PumpState(t + minutes * 60, 1 + change)
+        )
+    result = model.predict(PumpState(5 * span, 1), minutes)
+    assert result.matched == 3
+    assert result.kw == 1

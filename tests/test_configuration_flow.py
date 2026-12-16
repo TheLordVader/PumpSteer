@@ -715,3 +715,27 @@ def test_balance_scaling_round_trip(flow):
         == "clear_calibration"
     )
     assert save({})["data"][key]["balance_scale"] == 1
+
+
+@pytest.mark.parametrize("scale", [1.0, None, 0.1])
+def test_balance_reconnect_keeps_legacy_store_separate(flow, scale):
+    key = "heatpump_observations"
+    original = {"balance": "sensor.balance", "compressor": "binary_sensor.comp"}
+    flow.entry.data[key] = original.copy()
+
+    def save(roles, calibration):
+        step(flow, "basic_settings")
+        result = step(
+            flow, "basic_settings", {"observations": roles, "calibration": calibration}
+        )
+        flow.entry.options.update(result["data"])
+        return flow.entry.options[key]
+
+    corrected = save(original, {"balance_scale": 0.1})
+    assert save({"compressor": original["compressor"]}, {}) == {
+        "compressor": original["compressor"]
+    }
+    restored = save(original, {} if scale is None else {"balance_scale": scale})
+    assert restored == {**original, "balance_scale": scale or 1.0}
+    assert (restored == corrected) == (scale == 0.1)
+    assert save(original, {"balance_scale": scale or 1.0}) == restored

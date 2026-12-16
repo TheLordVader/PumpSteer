@@ -134,18 +134,17 @@ def _predict(history, current, minutes):
         for i, value in enumerate(column):
             distances[i] += abs(rank - bisect_right(values, value))
     limit = sorted(distances)[max(3, isqrt(len(past))) - 1]
-    # Keep the original ranking. Require support beyond one command cluster,
-    # including the five-minute input median in each comparison interval.
+    # Rank first. In chronological order, take the earliest finishing match
+    # then skip windows sharing any input or outcome time with it. Equal
+    # durations make this a maximum-size set of disjoint comparisons.
     changes = []
     boundary = None
-    separate = 0
     for distance, (end, start, change) in zip(distances, past, strict=True):
-        if distance <= limit:
-            changes.append(change)
-            if boundary is None or start.time - 300 > boundary:
-                separate += 1
-                boundary = end
-    if separate < 3:
+        if distance > limit or (boundary is not None and start.time - 300 <= boundary):
+            continue
+        changes.append(change)
+        boundary = end
+    if len(changes) < 3:
         return None
     return Prediction(
         minutes,
