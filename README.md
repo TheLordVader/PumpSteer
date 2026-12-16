@@ -16,6 +16,8 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork candidate review
 
+[3.4.1-beta.8 · Shared hourly weather and revision latency](docs/review/3.4.1-beta.8/README.md)
+
 [3.4.1-beta.7 · Sparse reports, standby and passive power observations](docs/review/3.4.1-beta.7/README.md)
 
 [3.4.1-beta.6 · Separate balance histories and disjoint forecast peers](docs/review/3.4.1-beta.6/README.md)

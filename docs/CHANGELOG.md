@@ -15,6 +15,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.8] — Weather forecast reuse
+
+- Share parsed hourly weather within one entry for up to ten minutes, refreshing at UTC hour boundaries. Prices and decisions remain live.
+- Keep diagnostic fallback independent of control. No persistent cache or new options.
+
+---
+
 ## [3.4.1-beta.7] — Passive monitoring of sustained operation
 
 - Keep electrical observations across unchanged operating states without treating them as fresh telemetry. Exclude known disturbances and missing configured signals.

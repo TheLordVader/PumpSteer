@@ -271,6 +271,9 @@ class PumpSteerSensor(RestoreEntity):
         self._thermal_learning_active: bool = False
         self._thermal_learning_reason: str = "not_evaluated"
         self._last_outlook: Optional[Any] = None
+        from .forecast import WeatherCache
+
+        self._weather_cache = WeatherCache()
         self._last_forecast_points: List[Any] = []
         self._last_pi_result = None
 
@@ -777,6 +780,7 @@ class PumpSteerSensor(RestoreEntity):
     async def async_will_remove_from_hass(self) -> None:
         """Cancel options update listener on unload."""
         self._temperature_unloaded = True
+        self._weather_cache.clear()
         response_monitor.detach(self)
         self._watch_zone_entities(frozenset())
         self._schedule_zone_alarm(None, dt_util.now())
@@ -804,6 +808,10 @@ class PumpSteerSensor(RestoreEntity):
         """Handle updated options."""
         self._config_entry = entry
         previous, self._options_snapshot = self._options_snapshot, self._entry_options()
+        if previous.get("weather_entity") != self._options_snapshot.get(
+            "weather_entity"
+        ):
+            self._weather_cache.clear()
         if previous == self._options_snapshot:
             return
         # HA can run the sensor listener before the integration listener.
@@ -1303,6 +1311,7 @@ class PumpSteerSensor(RestoreEntity):
                 price_entity_id=price_entity,
                 weather_entity_id=weather_entity,
                 horizon_hours=PRECOOL_LOOKAHEAD,
+                cache=self._weather_cache,
             )
         except Exception as err:
             if self._forecast_available_last is not False:
@@ -4974,7 +4983,10 @@ class ThermalOutlookSensor(SensorEntity):
     _attr_icon = "mdi:weather-partly-cloudy"
     _attr_should_poll = True
 
-    def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry) -> None:
+    def __init__(
+        self, hass: HomeAssistant, config_entry: ConfigEntry, weather_cache=None
+    ) -> None:
+        self._weather_cache = weather_cache
         self.hass = hass
         self._config_entry = config_entry
         self._attr_unique_id = f"{config_entry.entry_id}_thermal_outlook"
@@ -5048,6 +5060,8 @@ class ThermalOutlookSensor(SensorEntity):
                 price_entity_id=price_entity,
                 weather_entity_id=weather_entity,
                 horizon_hours=24,
+                cache=self._weather_cache,
+                diagnostic=True,
             )
             self._outlook = analyze_thermal_outlook(
                 points,
@@ -5069,7 +5083,7 @@ async def async_setup_entry(
     from .savings_sensor import PumpSteerSavingsSensor
 
     sensor = PumpSteerSensor(hass, config_entry)
-    outlook_sensor = ThermalOutlookSensor(hass, config_entry)
+    outlook_sensor = ThermalOutlookSensor(hass, config_entry, sensor._weather_cache)
     async_add_entities(
         [
             sensor,

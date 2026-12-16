@@ -15,7 +15,10 @@ used only when ThermalOutlook cannot be built.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import math
+from time import monotonic
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Optional
@@ -133,6 +136,79 @@ def _wind_chill(temp_c: float, wind_ms: float) -> float:
         return temp_c
     v016 = wind_ms**0.16
     return 13.12 + 0.6215 * temp_c - 11.37 * v016 + 0.3965 * temp_c * v016
+
+
+_WEATHER_TTL = 600
+
+
+class WeatherCache:
+    """One entry, one controller writer. Diagnostics may join or fall back."""
+
+    def __init__(self):
+        self.sample = None
+        self.pending = None
+
+    def clear(self):
+        self.sample = None
+        self.pending = None
+
+    async def read(self, hass, entity, hours, *, diagnostic):
+        if diagnostic:
+            # Give a controller scheduled in the same HA poll first access.
+            await asyncio.sleep(0)
+        if diagnostic and self.pending:
+            try:
+                async with asyncio.timeout(0.1):
+                    await self.pending.wait()
+            except TimeoutError:
+                pass
+
+        now = dt_util.utcnow()
+        state = hass.states.get(entity)
+        available = (
+            state is not None
+            and state.state not in ("unknown", "unavailable")
+            and not state.attributes.get("restored")
+        )
+        if available and self.sample:
+            source, fetched, tick, horizon, data = self.sample
+            if (
+                source == entity
+                and 0 <= monotonic() - tick < _WEATHER_TTL
+                and 0 <= (now - fetched).total_seconds() < _WEATHER_TTL
+                and hours == horizon
+                and _round_to_hour(now) == _round_to_hour(fetched)
+            ):
+                return data
+        self.sample = None
+        if diagnostic:
+            # Never let a diagnostic request delay or populate control.
+            return await _async_extract_weather_points(hass, entity, hours)
+
+        done = self.pending = asyncio.Event()
+        try:
+            # The extractor clips absolute UTC hours. Refresh on rollover
+            # even if ten minutes have not elapsed (including DST changes).
+            tick = monotonic()
+            points = await _async_extract_weather_points(hass, entity, hours)
+            fetched = dt_util.utcnow()
+            if self.pending is not done:
+                return {}
+            if (
+                available
+                and _round_to_hour(now) == _round_to_hour(fetched)
+                and points
+                and all(
+                    p.outdoor_temp is not None and math.isfinite(p.outdoor_temp)
+                    for p in points.values()
+                )
+            ):
+                self.sample = (entity, fetched, tick, hours, points)
+            return points
+        finally:
+            if self.pending is done:
+                self.pending = None
+            done.set()
 
 
 async def _async_extract_weather_points(
@@ -283,6 +359,8 @@ async def async_build_forecast(
     price_entity_id: str,
     weather_entity_id: str,
     horizon_hours: int = 24,
+    cache: WeatherCache | None = None,
+    diagnostic: bool = False,
 ) -> list[ForecastPoint]:
     """
     Build a normalized hourly forecast for PumpSteer utility and diagnostics.
@@ -295,8 +373,10 @@ async def async_build_forecast(
     - control-facing ThermalOutlook analysis for bounded preheat
     - diagnostic forecast observability
     """
-    weather_points = await _async_extract_weather_points(
-        hass, weather_entity_id, horizon_hours
+    weather_points = (
+        await cache.read(hass, weather_entity_id, horizon_hours, diagnostic=diagnostic)
+        if cache is not None
+        else await _async_extract_weather_points(hass, weather_entity_id, horizon_hours)
     )
     price_points = _extract_price_points(hass, price_entity_id, horizon_hours)
 
