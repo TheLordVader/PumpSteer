@@ -5,7 +5,7 @@ Ported from PumpSteer 81632a494063aa5b8e9fc05a6bf2cff69fcab99d (AGPL-3.0).
 
 from datetime import datetime, timedelta, timezone
 
-from .utils import safe_float, temperature_from_state
+from .utils import safe_float, temperature_from_state, temperature_report_time
 
 _EVENTS = ("temperature", "forecast", "heat_shortage", "sensor_fault")
 _GAP = timedelta(minutes=35)
@@ -86,6 +86,11 @@ def _fresh(state, now, max_age=_MAX_AGE):
 def _temperature(state, now, max_age=_MAX_AGE):
     if (
         _fresh(state, now, max_age)
+        and (stamp := temperature_report_time(state)) is not None
+        and (
+            max_age is None
+            or now.timestamp() - stamp.timestamp() <= max_age.total_seconds()
+        )
         and (getattr(state, "attributes", {}) or {}).get("unit_of_measurement") == "°C"
     ):
         return temperature_from_state(state)
@@ -228,7 +233,7 @@ class ExtraZones:
             if (
                 value is None
                 or value != alert.get("temperature")
-                or getattr(state, "last_reported", None) != zone["report"]
+                or temperature_report_time(state) != zone["report"]
             ):
                 return None
             if event == "recovery" and (threshold is None or value < threshold + 0.5):
@@ -359,7 +364,7 @@ class ExtraZones:
             state = states.get(entity)
             value = _temperature(state, now, None)
             valid = value is not None and threshold is not None
-            report = getattr(state, "last_reported", None)
+            report = temperature_report_time(state)
             if isinstance(report, datetime) and report.utcoffset() is not None:
                 report = report.astimezone(timezone.utc)
             if valid and zone["restored_active"] and self._started_at is not None:
@@ -457,7 +462,7 @@ class ExtraZones:
                             report,
                             value,
                             outdoor_value,
-                            getattr(outdoor, "last_reported", None),
+                            temperature_report_time(outdoor),
                         )
                     )
                 zone["samples"] = [

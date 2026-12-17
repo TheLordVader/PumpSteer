@@ -86,37 +86,57 @@ def get_state(
     return entity.state
 
 
+TEMPERATURE_TIME = "temperature_reported_at"
+
+
+def temperature_report_time(state):
+    """Optional source receipt, never newer than the HA receipt it accompanies."""
+    receipt = getattr(state, "last_reported", None)
+    attrs = getattr(state, "attributes", {}) or {}
+    if TEMPERATURE_TIME not in attrs:
+        return receipt
+    try:
+        stamp = datetime.fromisoformat(attrs[TEMPERATURE_TIME])
+        if (
+            stamp.utcoffset() is not None
+            and receipt.utcoffset() is not None
+            and stamp.timestamp() <= receipt.timestamp()
+        ):
+            return stamp
+    except (ValueError, TypeError, AttributeError, OverflowError, OSError):
+        pass
+    return None
+
+
+def temperature_reading(state, cutoff):
+    """Return a value or one reason shared by control and diagnostics."""
+    if state is None or state.state in (None, STATE_UNKNOWN, STATE_UNAVAILABLE):
+        return None, "missing"
+    if state.attributes.get("restored"):
+        return None, "restored"
+    value = temperature_from_state(state)
+    if value is None:
+        return None, "invalid"
+    stamp = temperature_report_time(state)
+    if not isinstance(stamp, datetime) or stamp.utcoffset() is None:
+        if cutoff is not None or TEMPERATURE_TIME in state.attributes:
+            return None, "time"
+    else:
+        now = dt_util.now().timestamp()
+        if stamp.timestamp() > now or state.last_reported.timestamp() > now:
+            return None, "time"
+        if cutoff is not None and (
+            cutoff.utcoffset() is None or stamp.timestamp() <= cutoff.timestamp()
+        ):
+            return None, "old"
+    return value, None
+
+
 def get_temperature(
     hass: HomeAssistant, entity_id: str, reported_after: Optional[datetime] = None
 ) -> Optional[float]:
-    """Read a numeric, non-restored temperature; HA report time is not measurement time."""
-    if not entity_id:
-        return None
-    entity = hass.states.get(entity_id)
-    if entity is None or entity.attributes.get("restored"):
-        return None
-    reported = getattr(entity, "last_reported", None)
-    if reported_after is not None:
-        try:
-            if (
-                not isinstance(reported, datetime)
-                or reported.utcoffset() is None
-                or reported_after.utcoffset() is None
-                or reported.timestamp() <= reported_after.timestamp()
-                or reported.timestamp() > dt_util.now().timestamp()
-            ):
-                return None
-        except TypeError:
-            return None
-    elif isinstance(reported, datetime):
-        # Without a cutoff, still refuse reports dated after "now" (clock moved
-        # backwards). Self-healing once the clock passes the report time.
-        if (
-            reported.utcoffset() is not None
-            and reported.timestamp() > dt_util.now().timestamp()
-        ):
-            return None
-    return temperature_from_state(entity)
+    state = hass.states.get(entity_id) if entity_id else None
+    return temperature_reading(state, reported_after)[0]
 
 
 CELSIUS_UNITS = (None, "°C")

@@ -850,3 +850,17 @@ test("balance is converted once in the source list; the advised value is already
     assert.equal(states["sensor.gm"].state,"-661");
   }
 });
+
+test("Reduced coverage explains effective weights and passive pause in both languages", () => {
+  for (const language of ["en","sv"]) {
+    const {p,states}=panel(language);
+    const indoor=["living","office","hall"].map((name,i)=>({name,entity_id:"sensor."+name,weight:[60,30,10][i]}));
+    for (const x of indoor) states[x.entity_id]={state:"18",attributes:{unit_of_measurement:"°C"}};
+    const a={temperature_sources:{indoor_active:["sensor.office","sensor.hall"],indoor_configured:3,issues:{"sensor.living":"old"},effective_weights:{"sensor.office":.75,"sensor.hall":.25}}};
+    const html=p._indoorReadings(a, indoor);
+    assert.match(html,/75[.,]0%/);
+    assert.match(html,/25[.,]0%/);
+    assert.match(html,language==="sv"?/Väntar på ny rapport/:/Waiting for a fresh report/);
+    assert.match(p._responseCard({steps:0,excluded:"indoor_coverage"}),language==="sv"?/innegivare/:/indoor sensors/);
+  }
+});

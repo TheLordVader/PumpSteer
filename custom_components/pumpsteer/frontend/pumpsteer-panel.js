@@ -1710,6 +1710,18 @@ class PumpSteerPanel extends HTMLElement {
     return num(value) === null ? "–" : `${this._fmt(value)}°`;
   }
 
+  _sourceIssue(coverage, id) {
+    const code = coverage?.issues?.[id];
+    const sv = this._t === TEXT.sv;
+    return ({
+      old: sv ? "Väntar på ny rapport" : "Waiting for a fresh report",
+      time: sv ? "Ogiltig rapporttid" : "Invalid report time",
+      invalid: sv ? "Ogiltig temperatur eller enhet" : "Invalid temperature or unit",
+      missing: this._t.unavailable,
+      restored: sv ? "Återläst värde" : "Restored value",
+    })[code] || "";
+  }
+
   _indoorReadings(a, sensors) {
     const active = a.temperature_sources?.indoor_active;
     const t = this._t;
@@ -1720,9 +1732,12 @@ class PumpSteerPanel extends HTMLElement {
       const label = name || this._hass.states[entity_id]?.attributes?.friendly_name || entity_id;
       const formattedWeight = num(weight) === null ? "–" :
         Number(weight).toLocaleString(this._lang, {maximumSignificantDigits: 15});
+      const issue = this._sourceIssue(a.temperature_sources, entity_id);
       const status = used ? t.unavailable : active ? t.standby : t.unconfirmed;
+      const share = a.temperature_sources?.effective_weights?.[entity_id];
+      const caption = used && share != null ? (this._t === TEXT.sv ? "Aktiv vikt " : "Active weight ") + this._fmt(100 * share, 1) + "%" : t.weight + " " + formattedWeight;
       return `<li><span>${esc(label)}</span><b>${this._temp(reading)}</b>
-        <small>${t.weight} ${formattedWeight}${reading === null ? ` · ${status}` : ""}</small></li>`;
+        <small>${issue || (caption + (reading === null ? " · " + status : ""))}</small></li>`;
     }).join("")}</ul>`;
   }
 
@@ -1829,7 +1844,10 @@ class PumpSteerPanel extends HTMLElement {
         const value = Number.isFinite(number) && val.trim?.() !== "" ? this._fmt(number) : val;
         val = `${value} ${state?.attributes?.unit_of_measurement || ""}`.trim();
       }
-      return `<div class="source"><div><strong>${esc(name)}</strong><small>${esc(category)}${active === undefined ? "" : ` · ${active === null ? t.unconfirmed : active ? t.used : t.standby}`}</small></div><b>${esc(val)}</b></div>`;
+      const issue = this._sourceIssue(coverage, id);
+      const date = Date.parse(state?.attributes?.temperature_reported_at ?? state?.last_reported);
+      const detail = issue && Number.isFinite(date) && issue === "old" ? " · " + new Date(date).toLocaleString(this._lang,{dateStyle:"short", timeStyle:"short"}) : "";
+      return `<div class="source"><div><strong>${esc(name)}</strong><small>${esc(category)}${active === undefined ? "" : ` · ${active === null ? t.unconfirmed : active ? t.used : t.standby}`}${issue ? " · " + esc(issue + detail) : ""}</small></div><b>${esc(val)}</b></div>`;
     };
     const sources = indoors.map(({entity_id, weight, name}) => sensor(entity_id,
       indoors.length > 1 && num(weight) !== null ? `${t.indoor} · ${t.weight} ${Number(weight).toLocaleString(this._lang, {maximumSignificantDigits: 15})}` : t.indoor,
@@ -2382,6 +2400,7 @@ class PumpSteerPanel extends HTMLElement {
       `${this._fmt(last.cost[0],2)}–${this._fmt(last.cost[1],2)} ${esc(last.unit)}`) : "";
     const paused = {
       auxiliary: label("Tillsatsvärme","Auxiliary heat"),
+      indoor_coverage: label("Alla innegivare är inte tillgängliga för reglering", "Not all indoor sensors can be used for control"),
       standby: label("Driftvillkor av", "Run prerequisite off"),
       starting: label("Väntar på effektunderlag efter start", "Waiting for power samples after start"),
       stopped: label("Driftstopp", "Stopped"),

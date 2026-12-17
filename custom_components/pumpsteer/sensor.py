@@ -143,6 +143,8 @@ from .settings import (
     RAMP_SCALE,
 )
 from .utils import (
+    temperature_report_time,
+    TEMPERATURE_TIME,
     compute_price_slot_index,
     detect_price_interval_minutes,
     get_attr,
@@ -3992,7 +3994,18 @@ class PumpSteerSensor(RestoreEntity):
                 temp_c = (
                     safe_float(getattr(st, "state", None)) if st is not None else None
                 )
-                stamp = getattr(st, "last_reported", None)
+                stamp = temperature_report_time(st)
+                if TEMPERATURE_TIME in (getattr(st, "attributes", {}) or {}):
+                    if stamp is None or stamp.timestamp() > now.timestamp():
+                        valid = False
+                    else:
+                        age_s = now.timestamp() - stamp.timestamp()
+                        if (
+                            self._temperature_reported_after is not None
+                            and stamp.timestamp()
+                            <= self._temperature_reported_after.timestamp()
+                        ):
+                            valid = False
                 room_readings.append(
                     RoomSourceReading(
                         entity_id=temp_eid,

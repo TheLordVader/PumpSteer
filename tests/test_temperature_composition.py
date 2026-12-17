@@ -428,3 +428,124 @@ def test_new_primary_needs_its_own_recovery_cycles(control, backup_available):
     clock[0] += timedelta(minutes=1)
     asyncio.run(sensor.async_update())
     assert sensor.extra_state_attributes["outdoor_temperature"] == -2
+
+
+def test_old_source_cannot_be_rejuvenated_by_ha_and_weight_recovers(control):
+    sensor, states, clock = control
+    cfg = sensor._config_entry.options
+    cfg.update(
+        indoor_temp_entity_2="sensor.b",
+        indoor_temp_entity_3="sensor.c",
+        indoor_temp_weight_1=60,
+        indoor_temp_weight_2=30,
+        indoor_temp_weight_3=10,
+    )
+    _report(states, clock)
+    room = states["sensor.indoor"]
+    room.state = "18.4"
+    for key, temp in [("sensor.b", "18"), ("sensor.c", "17.7")]:
+        states[key] = SimpleNamespace(
+            state=temp, attributes={}, last_reported=clock[0], last_changed=clock[0]
+        )
+    room.attributes["temperature_reported_at"] = (
+        clock[0] - timedelta(hours=6)
+    ).isoformat()
+    asyncio.run(sensor.async_update())
+    attrs = sensor.extra_state_attributes
+    assert attrs["indoor_temperature"] == pytest.approx(17.925)
+    assert attrs["temperature_sources"]["issues"] == {"sensor.indoor": "old"}
+    assert attrs["temperature_sources"]["effective_weights"] == {
+        "sensor.indoor": 0,
+        "sensor.b": 0.75,
+        "sensor.c": 0.25,
+    }
+    room.attributes["temperature_reported_at"] = clock[0].isoformat()
+    asyncio.run(sensor.async_update())
+    assert sensor.extra_state_attributes["indoor_temperature"] == pytest.approx(18.21)
+
+
+@pytest.mark.parametrize(
+    "stamp", [None, "invalid", "2020-01-01T10:00:00", "future", "replay"]
+)
+def test_explicit_clock_fails_closed(control, stamp):
+    sensor, states, clock = control
+    _report(states, clock)
+    if stamp == "future":
+        stamp = (clock[0] + timedelta(seconds=1)).isoformat()
+    if stamp == "replay":
+        stamp = (clock[0] - timedelta(hours=9)).isoformat()
+    states["sensor.indoor"].attributes["temperature_reported_at"] = stamp
+    asyncio.run(sensor.async_update())
+    assert sensor._temperature_cycle.indoor is None
+
+
+def test_source_time_backup_and_fireplace(control, monkeypatch):
+    sensor, states, clock = control
+    _report(states, clock)
+    states["sensor.outdoor"].attributes["temperature_reported_at"] = (
+        clock[0] - timedelta(hours=25)
+    ).isoformat()
+    states["sensor.backup"] = SimpleNamespace(
+        state="2", attributes={}, last_reported=clock[0]
+    )
+    sensor._config_entry.options["outdoor_temp_entity_2"] = "sensor.backup"
+    asyncio.run(sensor.async_update())
+    assert sensor._temperature_cycle.outdoor_entity == "sensor.backup"
+    monkeypatch.setattr(
+        sensor._external_heat, "update", lambda *a, **kw: kw["room_sources"][0]
+    )
+    result = sensor._read_external_heat_state(
+        {},
+        clock[0],
+        20,
+        sources=[
+            dict(id="f", name="Room", kind="fireplace", temp_entity="sensor.outdoor")
+        ],
+    )
+    assert result.age_seconds == 90000
+    sensor._temperature_reported_after = clock[0] - timedelta(minutes=1)
+
+    def reading(seconds):
+        states["sensor.outdoor"].attributes["temperature_reported_at"] = (
+            clock[0] - timedelta(seconds=seconds)
+        ).isoformat()
+        return sensor._read_external_heat_state(
+            {},
+            clock[0],
+            20,
+            sources=[
+                dict(
+                    id="f", name="Room", kind="fireplace", temp_entity="sensor.outdoor"
+                )
+            ],
+        )
+
+    assert not reading(120).valid
+    assert reading(0).valid
+
+
+def test_only_advancing_report_is_heartbeat(control):
+    from custom_components.pumpsteer.relay_guard import _report_clock_only
+
+    _, _, clock = control
+
+    def report(seconds, value="18"):
+        return SimpleNamespace(
+            state=value,
+            last_reported=clock[0],
+            attributes={
+                "temperature_reported_at": (
+                    clock[0] - timedelta(seconds=seconds)
+                ).isoformat()
+            },
+        )
+
+    def heartbeat(previous, current):
+        return _report_clock_only(
+            SimpleNamespace(data=dict(old_state=previous, new_state=current))
+        )
+
+    assert heartbeat(report(60), report(0))
+    assert not heartbeat(report(60), report(0, "19"))
+    assert not heartbeat(report(0), report(60))
+    assert not heartbeat(report(0), report(-1))

@@ -6,7 +6,13 @@ from math import isfinite
 
 from .const import HEPS_EXTERNAL_HEAT_CONTROL_OPTION
 from .settings import STARTUP_REPORT_GRACE_MINUTES
-from .utils import get_temperature, safe_float
+from .utils import (
+    get_temperature,
+    safe_float,
+    temperature_reading,
+    temperature_report_time,
+    TEMPERATURE_TIME,
+)
 
 INDOOR_KEYS = ("indoor_temp_entity", "indoor_temp_entity_2", "indoor_temp_entity_3")
 INDOOR_WEIGHT_KEYS = (
@@ -28,7 +34,7 @@ def uses_source_limits(cfg):
     )
 
 
-def report_cutoff(cfg, now, started, *, outdoor):
+def report_cutoff(cfg, now, started, *, outdoor, require_age=False):
     """Bound HA receipt age independently of the time of physical measurement."""
     if started is not None and now - started >= timedelta(
         minutes=STARTUP_REPORT_GRACE_MINUTES
@@ -40,7 +46,7 @@ def report_cutoff(cfg, now, started, *, outdoor):
         default = min(120, shared) if shared is not None and shared > 0 else 120
     limit = safe_float(cfg.get(OUTDOOR_AGE if outdoor else INDOOR_AGE))
     if limit is None or limit <= 0:
-        if started is None and not uses_source_limits(cfg):
+        if started is None and not require_age and not uses_source_limits(cfg):
             return None
         limit = default
     try:
@@ -65,6 +71,7 @@ class TemperatureInputs:
     indoor_configured_weights: tuple[tuple[str, float], ...] = ()
     indoor_latest_report_time: float | None = None
     indoor_composition: tuple = ()
+    issues: tuple = ()
 
     @property
     def complete_indoor(self):
@@ -86,6 +93,12 @@ class TemperatureInputs:
     @property
     def coverage(self):
         return {
+            **({"issues": dict(self.issues)} if self.issues else {}),
+            **(
+                {"effective_weights": self.indoor_attributes["effective_weights"]}
+                if self.rows and not self.complete_indoor
+                else {}
+            ),
             "indoor_active": [row[0] for row in self.rows],
             "indoor_configured": self.configured,
             "indoor_coverage": "complete"
@@ -138,8 +151,8 @@ class TemperatureInputs:
 
 
 def _indoor_report_time(hass, entity, contributors, cutoff):
-    """Oldest HA receipt represented by this published room temperature."""
-    stamp = getattr(hass.states.get(entity), "last_reported", None)
+    """Oldest report represented by this published room temperature."""
+    stamp = temperature_report_time(hass.states.get(entity))
     if not isinstance(stamp, datetime) or stamp.utcoffset() is None:
         return None
     published = stamp.timestamp()
@@ -147,7 +160,7 @@ def _indoor_report_time(hass, entity, contributors, cutoff):
     for source in contributors:
         if get_temperature(hass, source, cutoff) is None:
             return None
-        stamp = getattr(hass.states.get(source), "last_reported", None)
+        stamp = temperature_report_time(hass.states.get(source))
         if not isinstance(stamp, datetime) or stamp.utcoffset() is None:
             return None
         reported = stamp.timestamp()
@@ -173,6 +186,27 @@ def read_inputs(
     prefer_backup=False,
     resume_observations=False,
 ):
+    issues = {}
+
+    def read(entity, cutoff, outdoor=False):
+        if not entity:
+            return None
+        state = hass.states.get(entity)
+        if cutoff is None and TEMPERATURE_TIME in (
+            getattr(state, "attributes", {}) or {}
+        ):
+            # Legacy single-input entries have no steady-state HA age limit.
+            # Explicit source reports use the normal source-specific defaults.
+            from homeassistant.util import dt as dt_util
+
+            cutoff = report_cutoff(
+                cfg, dt_util.now(), None, outdoor=outdoor, require_age=True
+            )
+        value, reason = temperature_reading(state, cutoff)
+        if reason:
+            issues[entity] = reason
+        return value
+
     rows = []
     configured = 0
     configured_weights = []
@@ -186,8 +220,10 @@ def read_inputs(
         configured_weights.append(
             (entity, float(weight) if weight is not None and weight > 0 else 0.0)
         )
-        temp = get_temperature(hass, entity, indoor_cutoff)
-        if temp is not None and weight is not None and weight > 0:
+        if not weight or weight <= 0:
+            continue
+        temp = read(entity, indoor_cutoff)
+        if temp is not None:
             rows.append((entity, weight, temp))
     indoor = None
     if rows and not multiple:
@@ -200,8 +236,8 @@ def read_inputs(
 
     primary, backup = (cfg.get(key) for key in OUTDOOR_KEYS)
     primary_temp, backup_temp = (
-        get_temperature(hass, primary, outdoor_cutoff),
-        get_temperature(hass, backup, outdoor_cutoff),
+        read(primary, outdoor_cutoff, True),
+        read(backup, outdoor_cutoff, True),
     )
     primary_good, backup_good = primary_temp is not None, backup_temp is not None
     if backup_good and (prefer_backup or not primary_good):
@@ -260,4 +296,5 @@ def read_inputs(
         tuple(configured_weights),
         indoor_latest_report_time,
         indoor_composition,
+        tuple(issues.items()),
     )

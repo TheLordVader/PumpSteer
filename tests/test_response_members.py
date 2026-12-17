@@ -68,6 +68,7 @@ def sample(monkeypatch):
         rm._update(c, t)
         return getattr(c, "_response_session", None)
 
+    tick.controller = c
     tick.config = cfg
     tick.attrs = c._attributes
     return tick, states, members, entries, state
@@ -231,3 +232,19 @@ def test_reconnected_binary_compressor_rejects_power_before_start(sample):
     assert not m.points
     tick(10030)
     assert list(m.points) == [(10030, 1)]
+
+
+def test_partial_indoor_replaces_standby_and_resumes(sample):
+    tick, states, _, _, state = sample
+    tick.config["heatpump_observations"] = {"run_prerequisite": "binary_sensor.loop"}
+    loop = states["binary_sensor.loop"] = state(10000)
+    loop.state = "off"
+    m = tick(10000).monitor
+    assert m.excluded == "standby"
+    loop.state = "on"
+    tick.controller._temperature_cycle = NS(coverage={"indoor_coverage": "reduced"})
+    tick(10030)
+    assert tick.controller._response_summary["excluded"] == "indoor_coverage"
+    tick.controller._temperature_cycle.coverage["indoor_coverage"] = "complete"
+    loop.last_changed = loop.last_reported = datetime.fromtimestamp(10050, timezone.utc)
+    assert tick(10060).monitor.excluded == "starting"

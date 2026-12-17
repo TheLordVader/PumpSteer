@@ -20,7 +20,12 @@ from homeassistant.helpers.event import (
 from .const import DOMAIN, OHMIGO_RELAY_ENTITY
 from .settings import OHMIGO_DEFAULT_INTERVAL_MINUTES
 from .temperature_inputs import TEMPERATURE_KEYS
-from .utils import safe_float, temperature_from_state
+from .utils import (
+    safe_float,
+    temperature_from_state,
+    temperature_report_time,
+    TEMPERATURE_TIME,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -70,6 +75,18 @@ def _report_clock_only(event) -> bool:
 
     before = dict(old.attributes)
     after = dict(new.attributes)
+    if before.get(TEMPERATURE_TIME) != after.get(TEMPERATURE_TIME):
+        first, last = temperature_report_time(old), temperature_report_time(new)
+        return bool(
+            TEMPERATURE_TIME in before
+            and TEMPERATURE_TIME in after
+            and first
+            and last
+            and first.timestamp() < last.timestamp()
+            and before.pop(TEMPERATURE_TIME) != after.pop(TEMPERATURE_TIME)
+            and before == after
+            and temperature_from_state(new) is not None
+        )
     key = "source_report_clock"
     return (
         key in before

@@ -15,6 +15,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.10] — Temperature provenance
+
+- Honor optional timestamped temperature reports, explain missing coverage and show when passive tracking pauses.
+
 ## [3.4.1-beta.9] — Weather refresh
 
 - Reuse hourly weather for up to five minutes or until the next UTC hour.

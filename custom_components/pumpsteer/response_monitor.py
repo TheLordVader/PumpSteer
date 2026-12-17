@@ -621,6 +621,7 @@ def _update(controller, now):
     sources = coverage.get("indoor_active")
     if coverage.get("indoor_coverage", "complete") != "complete":
         session.stop()
+        m.excluded = "indoor_coverage"
         controller._response_summary = m.summary()
         return
     if getattr(session, "sources", sources) != sources:
