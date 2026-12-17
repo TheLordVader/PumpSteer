@@ -858,6 +858,9 @@ test("Reduced coverage explains effective weights and passive pause in both lang
     for (const x of indoor) states[x.entity_id]={state:"18",attributes:{unit_of_measurement:"°C"}};
     const a={temperature_sources:{indoor_active:["sensor.office","sensor.hall"],indoor_configured:3,issues:{"sensor.living":"old"},effective_weights:{"sensor.office":.75,"sensor.hall":.25}}};
     const html=p._indoorReadings(a, indoor);
+    states["sensor.living"].attributes.temperature_reported_at="2026-01-03T01:00:00Z";
+    const sources=p._sources(a,{indoor,outdoor:{},telemetry:{}});
+    assert.ok(sources.includes(new Date("2026-01-03T01:00:00Z").toLocaleString(p._lang,{dateStyle:"short",timeStyle:"short"})));
     assert.match(html,/75[.,]0%/);
     assert.match(html,/25[.,]0%/);
     assert.match(html,language==="sv"?/Väntar på ny rapport/:/Waiting for a fresh report/);

@@ -1846,7 +1846,7 @@ class PumpSteerPanel extends HTMLElement {
       }
       const issue = this._sourceIssue(coverage, id);
       const date = Date.parse(state?.attributes?.temperature_reported_at ?? state?.last_reported);
-      const detail = issue && Number.isFinite(date) && issue === "old" ? " · " + new Date(date).toLocaleString(this._lang,{dateStyle:"short", timeStyle:"short"}) : "";
+      const detail = issue && Number.isFinite(date) && coverage?.issues?.[id] === "old" ? " · " + new Date(date).toLocaleString(this._lang,{dateStyle:"short", timeStyle:"short"}) : "";
       return `<div class="source"><div><strong>${esc(name)}</strong><small>${esc(category)}${active === undefined ? "" : ` · ${active === null ? t.unconfirmed : active ? t.used : t.standby}`}${issue ? " · " + esc(issue + detail) : ""}</small></div><b>${esc(val)}</b></div>`;
     };
     const sources = indoors.map(({entity_id, weight, name}) => sensor(entity_id,
