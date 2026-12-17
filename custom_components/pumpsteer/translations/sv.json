@@ -84,8 +84,8 @@
               "indoor_temp_name_3": "Lämna tomt för att använda namnet från Home Assistant.",
               "indoor_temp_weight_3": "Tom vikt räknas som 1. En givare med vikt 2 påverkar medeltemperaturen dubbelt så mycket som en med vikt 1.",
               "outdoor_temp_name_2": "Lämna tomt för att använda namnet från Home Assistant.",
-              "temperature_report_max_age_minutes": "Räknas från senaste rapport till Home Assistant. Även oförändrad temperatur kan rapporteras. Anpassa till givarens normala rapportintervall.",
-              "outdoor_temperature_report_max_age_minutes": "Räknas från senaste rapport till Home Assistant. Även oförändrad temperatur kan rapporteras. Anpassa till givarens normala rapportintervall."
+              "temperature_report_max_age_minutes": "Räknas från källans rapporttid (temperature_reported_at) om den anges, annars från mottagningen i Home Assistant. Även oförändrade värden räknas. Anpassa till givarens normala rapportintervall.",
+              "outdoor_temperature_report_max_age_minutes": "Räknas från källans rapporttid (temperature_reported_at) om den anges, annars från mottagningen i Home Assistant. Även oförändrade värden räknas. Anpassa till givarens normala rapportintervall."
             }
           },
           "output_settings": {

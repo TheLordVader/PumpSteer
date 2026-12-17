@@ -5,7 +5,13 @@ Ported from PumpSteer 81632a494063aa5b8e9fc05a6bf2cff69fcab99d (AGPL-3.0).
 
 from datetime import datetime, timedelta, timezone
 
-from .utils import safe_float, temperature_from_state, temperature_report_time
+from .utils import (
+    TEMPERATURE_TIME,
+    parse_temperature_time,
+    safe_float,
+    temperature_from_state,
+    temperature_report_time,
+)
 
 _EVENTS = ("temperature", "forecast", "heat_shortage", "sensor_fault")
 _GAP = timedelta(minutes=35)
@@ -39,11 +45,11 @@ def zone_restore_data(diagnostics):
         if not isinstance(entity, str) or not 0 < len(entity) <= 255:
             continue
         record = {"entity": entity}
-        for key in ("profile", "climate", "last_event", "last_event_at"):
+        for key in ("profile", "climate", "last_event", "last_event_at", "accepted_at"):
             value = zone.get(key)
             if isinstance(value, str) and len(value) <= 255:
                 record[key] = value
-        for key in ("threshold", "alarm_delay_minutes"):
+        for key in ("threshold", "alarm_delay_minutes", "accepted_temperature"):
             value = zone.get(key)
             if type(value) in (int, float) and -1000 <= value <= 1000:
                 record[key] = value
@@ -336,7 +342,12 @@ class ExtraZones:
                     ),
                     "seen": False,
                     "last": None,
-                    "report": None,
+                    "report": parse_temperature_time(saved.get("accepted_at"))
+                    if same
+                    else None,
+                    "accepted_temperature": saved.get("accepted_temperature")
+                    if same
+                    else None,
                     "samples": [],
                     "heat_since": None,
                     "climate_report": None,
@@ -367,6 +378,14 @@ class ExtraZones:
             report = temperature_report_time(state)
             if isinstance(report, datetime) and report.utcoffset() is not None:
                 report = report.astimezone(timezone.utc)
+            # A gap can reset a trend, but must never erase the ordering of reports.
+            if valid and zone["report"] is not None:
+                if report < zone["report"] or (
+                    report == zone["report"]
+                    and TEMPERATURE_TIME in state.attributes
+                    and value != zone["accepted_temperature"]
+                ):
+                    valid = False
             if valid and zone["restored_active"] and self._started_at is not None:
                 if report <= self._started_at:
                     valid = False
@@ -442,10 +461,7 @@ class ExtraZones:
                 else False
             )
             # An invalid or out-of-order state breaks a pending alarm.
-            if not valid or (
-                zone["report"] is not None
-                and (now < zone["last"] or report < zone["report"])
-            ):
+            if not valid or (zone["last"] is not None and now < zone["last"]):
                 zone["alarm_due"] = None
             if not continuous:
                 zone["heat_since"] = None
@@ -486,7 +502,9 @@ class ExtraZones:
                 else:
                     zone["heat_since"] = None
             zone["last"] = now if valid else None
-            zone["report"] = report if valid else None
+            if valid:
+                zone["report"] = report
+                zone["accepted_temperature"] = value
             samples = zone["samples"]
             trend, fit = _trend(samples)
             relative_samples = [
@@ -685,6 +703,8 @@ class ExtraZones:
                 "last_reported": report.isoformat()
                 if isinstance(report, datetime)
                 else None,
+                "accepted_at": zone["report"].isoformat() if zone["report"] else None,
+                "accepted_temperature": zone["accepted_temperature"],
                 "report_fresh": valid,
                 "physical_measurement_time": "unknown",
                 "trend_c_per_hour": trend,

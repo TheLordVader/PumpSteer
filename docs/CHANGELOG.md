@@ -15,6 +15,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.11] — Temperature ordering and timestamp validation
+
+- Prevent out-of-order zone readings from clearing a newer low temperature alarm.
+- Validate optional report times before conversion and clarify the receipt-time fallback.
+
 ## [3.4.1-beta.10] — Temperature provenance
 
 - Honor optional timestamped temperature reports, explain missing coverage and show when passive tracking pauses.

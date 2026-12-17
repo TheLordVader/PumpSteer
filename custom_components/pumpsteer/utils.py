@@ -1,7 +1,8 @@
 import json
 import logging
 import math
-from datetime import datetime
+import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, List, Optional
 
@@ -89,6 +90,23 @@ def get_state(
 TEMPERATURE_TIME = "temperature_reported_at"
 
 
+# fromisoformat alone accepts arbitrary date separators and normalizes +00:60.
+_REPORT_FORMAT = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}"
+    r"(?::[0-9]{2}(?:[.,][0-9]+)?)?(?:Z|[+-](?:[01][0-9]|2[0-3])(?::?[0-5][0-9])?)"
+)
+
+
+def parse_temperature_time(raw):
+    """Parse an explicit, offset-aware report into an unambiguous UTC instant."""
+    if not isinstance(raw, str) or not _REPORT_FORMAT.fullmatch(raw):
+        return None
+    try:
+        return datetime.fromisoformat(raw).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
 def temperature_report_time(state):
     """Optional source receipt, never newer than the HA receipt it accompanies."""
     receipt = getattr(state, "last_reported", None)
@@ -96,9 +114,9 @@ def temperature_report_time(state):
     if TEMPERATURE_TIME not in attrs:
         return receipt
     try:
-        stamp = datetime.fromisoformat(attrs[TEMPERATURE_TIME])
+        stamp = parse_temperature_time(attrs[TEMPERATURE_TIME])
         if (
-            stamp.utcoffset() is not None
+            stamp is not None
             and receipt.utcoffset() is not None
             and stamp.timestamp() <= receipt.timestamp()
         ):

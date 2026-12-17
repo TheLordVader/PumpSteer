@@ -659,3 +659,70 @@ def test_saving_effective_minimum_keeps_active_alarm_and_trend():
     active, alerts = restored.observe(state.last_reported, [cfg], states)
     assert not alerts and active["1"]["status"] == "normal"
     assert active["1"]["threshold"] == 16
+
+
+def test_zone_source_order_survives_gap_and_restore():
+    start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    cfg = [dict(entity="sensor.zone", threshold=5, enabled=True, alarm_delay_minutes=1)]
+    monitor = ExtraZones()
+    states = {}
+
+    def observe(minute, value, stamp):
+        now = start + timedelta(minutes=minute)
+        states["sensor.zone"] = SimpleNamespace(
+            state=str(value),
+            last_reported=now,
+            attributes={
+                "unit_of_measurement": "°C",
+                "temperature_reported_at": (
+                    start + timedelta(minutes=stamp)
+                ).isoformat(),
+            },
+        )
+        data, events = monitor.observe(now, cfg, states)
+        return data, [a for a in events if monitor.notification_payload(a, now, states)]
+
+    observe(0, 4, 0)
+    data, events = observe(1, 4, 0)
+    assert events[0]["event"] == "temperature"
+    monitor.mark_sent(1)
+    for minute, value, stamp in [
+        (2, 6, -1),
+        (3, 6, -1),
+        (4, "unavailable", 4),
+        (5, 6, 0),
+    ]:
+        data, events = observe(minute, value, stamp)
+        assert data["1"]["alarm_active"]
+        assert not any(a["event"] == "recovery" for a in events)
+    monitor = ExtraZones(zone_restore_data(data))
+    data, events = observe(6, 6, -1)
+    assert data["1"]["alarm_active"]
+    assert not any(a["event"] == "recovery" for a in events)
+    data, events = observe(7, 6, 7)
+    assert not data["1"]["alarm_active"]
+    assert [a["event"] for a in events] == ["recovery"]
+    states["sensor.zone"].attributes["temperature_reported_at"] = start.isoformat()
+    assert (
+        monitor.notification_payload(events[0], start + timedelta(minutes=8), states)
+        is None
+    )
+
+
+def test_zone_legacy_receipt_cannot_go_backwards():
+    start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    cfg = [dict(entity="sensor.zone", threshold=5, enabled=True, alarm_delay_minutes=1)]
+    monitor = ExtraZones()
+    state = SimpleNamespace(
+        state="4", last_reported=start, attributes={"unit_of_measurement": "°C"}
+    )
+    for n in range(2):
+        monitor.observe(start + timedelta(minutes=n), cfg, {"sensor.zone": state})
+    monitor.mark_sent(1)
+    state.last_reported = start - timedelta(seconds=1)
+    state.state = "7"
+    data, events = monitor.observe(
+        start + timedelta(minutes=2), cfg, {"sensor.zone": state}
+    )
+    assert data["1"]["alarm_active"]
+    assert not any(a["event"] == "recovery" for a in events)

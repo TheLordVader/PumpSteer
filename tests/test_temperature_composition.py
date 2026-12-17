@@ -1,7 +1,7 @@
 """Production temperature regressions ported from PumpSteer 81632a4, plus candidate output tests."""
 
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -549,3 +549,47 @@ def test_only_advancing_report_is_heartbeat(control):
     assert not heartbeat(report(60), report(0, "19"))
     assert not heartbeat(report(0), report(60))
     assert not heartbeat(report(0), report(-1))
+
+
+@pytest.mark.parametrize(
+    "clock",
+    [
+        "2026-10-11T12:30:00+00:60",
+        "2026-10-11X11:30:00Z",
+        "2026-10-11T11:30:00+00:00:80",
+        "2026-10-11T12:30:00-03:99",
+        "2026-02-29T11:30Z",
+        "0001-01-01T00:00:00+01:00",
+        "2026-10-11T00:00:00+24:00",
+        "2026-10-11T11:30:00Z\n",
+    ],
+)
+def test_invalid_explicit_offset_or_date(clock):
+    from custom_components.pumpsteer.utils import temperature_report_time
+
+    assert (
+        temperature_report_time(
+            SimpleNamespace(
+                attributes={"temperature_reported_at": clock},
+                last_reported=datetime(2027, 1, 1, tzinfo=timezone.utc),
+            )
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "clock",
+    [
+        "2026-10-11T11:30:00Z",
+        "2026-10-11T12:30:00+01:00",
+        "2026-10-11T06:00:00.000-0530",
+        "2026-10-11 13:30+02:00",
+    ],
+)
+def test_equivalent_source_instants(clock):
+    from custom_components.pumpsteer.utils import parse_temperature_time
+
+    assert parse_temperature_time(clock) == datetime(
+        2026, 10, 11, 11, 30, tzinfo=timezone.utc
+    )

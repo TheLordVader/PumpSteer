@@ -16,6 +16,10 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork candidate review
 
+[3.4.1-beta.11 · Zone alarms and report times](docs/review/3.4.1-beta.11/README.md)
+
+[3.4.1-beta.10 · Temperature provenance](docs/review/3.4.1-beta.10/README.md)
+
 [3.4.1-beta.9 · Five-minute weather refresh and gap recovery](docs/review/3.4.1-beta.9/README.md)
 
 [3.4.1-beta.8 · Shared hourly weather and revision latency](docs/review/3.4.1-beta.8/README.md)

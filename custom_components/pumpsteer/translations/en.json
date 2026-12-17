@@ -84,8 +84,8 @@
               "indoor_temp_name_3": "Leave empty to use the Home Assistant name.",
               "indoor_temp_weight_3": "An empty weight counts as 1. A sensor with weight 2 contributes twice as much as one with weight 1.",
               "outdoor_temp_name_2": "Leave empty to use the Home Assistant name.",
-              "temperature_report_max_age_minutes": "Measured from the latest report to Home Assistant. An unchanged temperature can be reported again. Allow for the normal reporting interval.",
-              "outdoor_temperature_report_max_age_minutes": "Measured from the latest report to Home Assistant. An unchanged temperature can be reported again. Allow for the normal reporting interval."
+              "temperature_report_max_age_minutes": "Uses the source report time (temperature_reported_at) when provided, otherwise the time Home Assistant received the value. Unchanged readings count. Allow for the normal reporting interval.",
+              "outdoor_temperature_report_max_age_minutes": "Uses the source report time (temperature_reported_at) when provided, otherwise the time Home Assistant received the value. Unchanged readings count. Allow for the normal reporting interval."
             }
           },
           "output_settings": {
