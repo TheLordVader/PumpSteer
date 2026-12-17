@@ -15,6 +15,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.9] — Weather refresh
+
+- Reuse hourly weather for up to five minutes or until the next UTC hour.
+- Retry an internal hourly gap once on the next control poll. Short contiguous forecasts retain normal reuse.
+
 ## [3.4.1-beta.8] — Weather forecast reuse
 
 - Share parsed hourly weather within one entry for up to ten minutes, refreshing at UTC hour boundaries. Prices and decisions remain live.

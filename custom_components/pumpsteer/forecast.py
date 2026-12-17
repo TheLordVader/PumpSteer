@@ -138,17 +138,18 @@ def _wind_chill(temp_c: float, wind_ms: float) -> float:
     return 13.12 + 0.6215 * temp_c - 11.37 * v016 + 0.3965 * temp_c * v016
 
 
-_WEATHER_TTL = 600
+_WEATHER_TTL = 300
 
 
 class WeatherCache:
     """One entry, one controller writer. Diagnostics may join or fall back."""
 
     def __init__(self):
-        self.sample = None
-        self.pending = None
+        self.clear()
 
     def clear(self):
+        self._gap_source = None
+        self._retry_gap = False
         self.sample = None
         self.pending = None
 
@@ -174,6 +175,7 @@ class WeatherCache:
             source, fetched, tick, horizon, data = self.sample
             if (
                 source == entity
+                and (diagnostic or not self._retry_gap)
                 and 0 <= monotonic() - tick < _WEATHER_TTL
                 and 0 <= (now - fetched).total_seconds() < _WEATHER_TTL
                 and hours == horizon
@@ -188,7 +190,7 @@ class WeatherCache:
         done = self.pending = asyncio.Event()
         try:
             # The extractor clips absolute UTC hours. Refresh on rollover
-            # even if ten minutes have not elapsed (including DST changes).
+            # even if five minutes have not elapsed (including DST changes).
             tick = monotonic()
             points = await _async_extract_weather_points(hass, entity, hours)
             fetched = dt_util.utcnow()
@@ -203,6 +205,11 @@ class WeatherCache:
                     for p in points.values()
                 )
             ):
+                # Rounded UTC keys are unique. Only holes *between* returned
+                # hours warrant one early retry per continuous gap episode.
+                gap = max(points) - min(points) > timedelta(hours=len(points) - 1)
+                self._retry_gap = gap and self._gap_source != entity
+                self._gap_source = entity if gap else None
                 self.sample = (entity, fetched, tick, hours, points)
             return points
         finally:

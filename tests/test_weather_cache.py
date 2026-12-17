@@ -58,7 +58,7 @@ def test_reuse_reprices_without_mutating_previous_forecast(feed):
     fetched = x.cache.sample[1]
     x.price["price"] = 7
     x.value = -10
-    x.now += timedelta(seconds=599)
+    x.now += timedelta(seconds=299)
     newer = asyncio.run(x.read())
     assert newer[0].outdoor_temp == 5 and newer[0].price == 7
     assert start[0].price == 1 and x.cache.sample[1] == fetched
@@ -198,3 +198,35 @@ def test_reload_in_flight_discards_old_result(feed):
         assert x.call.await_count == 2
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("kind", ["repaired", "persistent", "short"])
+def test_internal_gap_gets_one_control_retry_only(feed, kind):
+    response = feed.call.side_effect
+
+    def forecast(*args, **kwargs):
+        result = response(*args, **kwargs)
+        rows = result["weather.one"]["forecast"]
+        if kind == "short":
+            del rows[4:]
+        elif kind == "persistent" or feed.call.await_count == 1:
+            del rows[1]
+        return result
+
+    feed.call.side_effect = forecast
+    first = asyncio.run(feed.read())
+    assert len(first) == (4 if kind == "short" else 23)
+    assert asyncio.run(feed.read(diag=True)) == first
+    assert feed.call.await_count == 1
+    for cycle in range(1, 15):
+        feed.now += timedelta(seconds=30)
+        current = asyncio.run(feed.read())
+        assert asyncio.run(feed.read(diag=True)) == current
+        if kind == "repaired":
+            assert len(current) == 24
+            assert current[1].timestamp == first[1].timestamp - timedelta(hours=1)
+        else:
+            assert current == first
+        if cycle == 1:
+            assert feed.call.await_count == (1 if kind == "short" else 2)
+    assert feed.call.await_count == (2 if kind == "short" else 3)
