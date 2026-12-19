@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.15] — Strict control/uncertainty separation and residual spread guard
+
+- Add explicit `control_guard` and `uncertain_heat` fields on `ExternalHeatState` so passive `source_uncertain` never activates PI anti-windup alongside weak attributed afterheat (`gain < 0.35 °C`) while continuing to pause passive `ThermalModel` fitting.
+- Separate the bounded 2 h `source_uncertain` observation window (`competing_until_ts`) from the residual-warmth attribution barrier (`competing_peak`), clearing the barrier only on cooldown (`excess < 0.55 °C`) or a clear local breakout (`+0.80 °C`), and simplify post-competing start rules.
+- Require meaningful local rise (`>= 0.35 °C`) before starting a new episode purely from elevated excess on a flat or falling slope (preventing `+0.1 °C` plateau bounces after a room's own afterheat timeout) and preserve residual barrier state across restarts without re-enabling an expired `source_uncertain` window.
+
 ## [3.4.1-beta.14] — Decoupled external heat attribution and zone fault ordering
 
 - Rebuilt from `3.4.1-beta.11` with order-independent attribution, bounded competing-heat context (2 h tail TTL), short-outage episode continuity and separate handling of uncertain heat spread.

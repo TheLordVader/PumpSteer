@@ -328,6 +328,8 @@ class ExternalHeatState:
     # One (gain, remaining hours) pair per physical source.
     heat_curves: tuple[tuple[float, float], ...] = ()
     fireplace_gains_c: dict[str, float] = field(default_factory=dict)
+    control_guard: bool = False
+    uncertain_heat: bool = False
 
 
 NEUTRAL_EXTERNAL_HEAT_STATE = ExternalHeatState(
@@ -544,12 +546,10 @@ class ExternalHeatTracker:
                     "peak_ts": ep.peak_ts if ep else room.history[-1][0],
                     "firing": bool(ep and ep.firing),
                 }
-                if (
-                    room.competing_peak > 0
-                    and room.competing_until_ts > room.history[-1][0]
-                ):
+                if room.competing_peak > 0:
                     rows[sid]["competing_peak"] = room.competing_peak
-                    rows[sid]["competing_until"] = room.competing_until_ts
+                    if room.competing_until_ts > 0:
+                        rows[sid]["competing_until"] = room.competing_until_ts
                 if watching:
                     rows[sid]["recovery"] = list(recovery)
         return rows
@@ -616,12 +616,12 @@ class ExternalHeatTracker:
             if (
                 type(competing_until) in (float, int)
                 and math.isfinite(competing_until)
-                and now < competing_until <= last + _COMPETING_TAIL_SECONDS
+                and 0 < competing_until <= last + _COMPETING_TAIL_SECONDS
             ):
                 st.competing_peak = float(competing)
                 st.competing_until_ts = float(competing_until)
                 st.tail_min_local = r.temp_c
-            elif competing_until is None and now < last + _COMPETING_TAIL_SECONDS:
+            elif competing_until is None:
                 st.competing_peak = float(competing)
                 st.competing_until_ts = float(last + _COMPETING_TAIL_SECONDS)
                 st.tail_min_local = r.temp_c
@@ -801,11 +801,13 @@ class ExternalHeatTracker:
         min_recent_local = min(local for _, _, local in st.history)
         recent_local_rise = r.temp_c - min_recent_local
 
+        competing_uncertain = competing_peak > 0.0 or (
+            st.competing_peak > 0.0 and now_ts < st.competing_until_ts
+        )
         slope = self._compute_slope(st.history, now_ts, raw_delta)
         prov_excess = raw_delta - st.baseline
         if (
-            not competing_peak
-            and not st.competing_peak
+            not competing_uncertain
             and st.episode is None
             and abs(slope) <= 0.15
             and abs(prov_excess) < 1.2
@@ -842,7 +844,9 @@ class ExternalHeatTracker:
                 st.competing_until_ts = now_ts + _COMPETING_TAIL_SECONDS
                 st.tail_min_local = r.temp_c
             elif st.competing_peak > 0.0:
-                if excess < _AFTERHEAT_MIN_EXCESS_C or now_ts >= st.competing_until_ts:
+                # Clear the residual-warmth attribution barrier only once the room cools.
+                # The bounded source_uncertain window is governed separately by competing_until_ts.
+                if excess < _AFTERHEAT_MIN_EXCESS_C:
                     st.competing_peak = 0.0
                     st.competing_until_ts = 0.0
                     st.tail_min_local = None
@@ -853,20 +857,32 @@ class ExternalHeatTracker:
                         else min(st.tail_min_local, r.temp_c)
                     )
 
+            meaningful_local_rise = (
+                recent_local_rise >= _RELIGHT_MIN_LOCAL_RISE_C
+                or math.isclose(
+                    recent_local_rise,
+                    _RELIGHT_MIN_LOCAL_RISE_C,
+                    rel_tol=0.0,
+                    abs_tol=1e-9,
+                )
+            )
             started_from_competing = False
             if st.competing_peak == 0.0:
-                has_local_warming = (
-                    len(st.history) < 2
-                    or local_rise > 0.0
-                    or (
-                        recent_local_rise >= _ACTIVE_SLOPE_EXCESS_C
-                        and slope >= _ACTIVE_MODERATE_SLOPE_C_PER_H
+                if len(st.history) < 2:
+                    has_local_warming = True
+                elif slope >= _ACTIVE_MODERATE_SLOPE_C_PER_H:
+                    has_local_warming = (
+                        local_rise > 0.0 or recent_local_rise >= _ACTIVE_SLOPE_EXCESS_C
                     )
-                )
+                else:
+                    has_local_warming = local_rise > 0.0 and meaningful_local_rise
                 can_start = firing_now and has_local_warming
             elif competing_peak > 0.0:
                 can_start = (
-                    firing_now and local_rise > 0.0 and excess > st.competing_peak
+                    firing_now
+                    and local_rise > 0.0
+                    and meaningful_local_rise
+                    and excess > st.competing_peak
                 )
                 started_from_competing = can_start
             else:
@@ -878,11 +894,7 @@ class ExternalHeatTracker:
                 tail_breakout = tail_rise >= _TAIL_NEW_FIRE_RISE_C or math.isclose(
                     tail_rise, _TAIL_NEW_FIRE_RISE_C, rel_tol=0.0, abs_tol=1e-9
                 )
-                can_start = (
-                    firing_now
-                    and local_rise > 0.0
-                    and (excess > st.competing_peak or tail_breakout)
-                )
+                can_start = firing_now and local_rise > 0.0 and tail_breakout
                 if can_start:
                     st.competing_peak = 0.0
                     st.competing_until_ts = 0.0
@@ -1224,6 +1236,7 @@ class ExternalHeatTracker:
                 and r.temp_c is not None
                 and r.temp_c > indoor_temp
                 and room.competing_peak > 0.0
+                and now_ts < room.competing_until_ts
                 and room.baseline is not None
                 and r.temp_c - indoor_temp - room.baseline >= _AFTERHEAT_MIN_EXCESS_C
             )
@@ -1302,6 +1315,8 @@ class ExternalHeatTracker:
                 primary_profile_basis=idle_basis,
                 source_profile_basis=basis_map,
                 source_activity=activity,
+                control_guard=False,
+                uncertain_heat=uncertain_heat,
             )
 
         # Prioritize active firing over afterheat, then highest thermal gain
@@ -1327,11 +1342,10 @@ class ExternalHeatTracker:
             )
         total_gain = min(6.0, sum(g for g, _ in gains.values()))
         max_rem = max(hours for _, hours in gains.values())
-        learning_inhibited = (
-            uncertain_heat
-            or any_active
-            or (any_afterheat and total_gain >= _MIN_LEARNING_INHIBIT_GAIN_C)
+        control_guard = any_active or (
+            any_afterheat and total_gain >= _MIN_LEARNING_INHIBIT_GAIN_C
         )
+        learning_inhibited = uncertain_heat or control_guard
         reason = "external_heat_active" if any_active else "external_afterheat"
 
         return ExternalHeatState(
@@ -1351,4 +1365,6 @@ class ExternalHeatTracker:
             source_activity=activity,
             heat_curves=tuple(sorted(gains.values())),
             fireplace_gains_c=fireplace_gains,
+            control_guard=control_guard,
+            uncertain_heat=uncertain_heat,
         )

@@ -3549,11 +3549,7 @@ class PumpSteerSensor(RestoreEntity):
         will_offset = abs(preview_fake - preview_pi_fake) > 1e-4
 
         # Keep PI anti-windup strictly bound to attributed heat, never passive uncertainty.
-        pi_ext_heat_guard = (
-            ext_heat_control_enabled
-            and ext_state.learning_inhibited
-            and (ext_state.active or ext_state.afterheat)
-        )
+        pi_ext_heat_guard = ext_heat_control_enabled and ext_state.control_guard
         pi_demand = self._pi_output(
             target,
             indoor,
@@ -3681,11 +3677,13 @@ class PumpSteerSensor(RestoreEntity):
             solar_wm2=solar_learning_guard,
             sh_power_kw=sh_power_kw,
             compressor_on=compressor_on,
-            external_heat_observed=ext_state.active
-            or (ext_state.learning_inhibited and not ext_state.afterheat)
-            or self._external_heat.awaiting_observations,
+            external_heat_observed=(
+                ext_state.active
+                or ext_state.uncertain_heat
+                or self._external_heat.awaiting_observations
+            ),
             external_afterheat_observed=(
-                ext_state.afterheat and ext_state.learning_inhibited
+                ext_state.afterheat and ext_state.control_guard
             ),
         )
         if mode == MODE_BRAKING:

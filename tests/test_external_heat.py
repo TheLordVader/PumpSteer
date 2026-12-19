@@ -2178,7 +2178,8 @@ def test_frozen_primary_releases_competing_source_and_ttl_restore_respects_expir
     assert st_frozen.sensor_health["a"] == "frozen"
     assert tracker._rooms["a"].episode is None
 
-    # Expired competing_until must not restore a stale uncertain lock after restart.
+    # Expired competing_until must not restore a stale uncertain lock after restart,
+    # while keeping the residual-warmth attribution barrier until cooldown.
     saved = tracker.export_observations()
     saved["b"]["competing_until"] = saved["b"]["last"] + 10
     restored = ExternalHeatTracker()
@@ -2186,7 +2187,7 @@ def test_frozen_primary_releases_competing_source_and_ttl_restore_respects_expir
     restored.restore_profiles(tracker.export_profiles())
     restored.restore_observations(saved, start + timedelta(minutes=55))
     now_after = start + timedelta(minutes=56)
-    restored.update(
+    st_after = restored.update(
         now_after,
         18.5,
         [
@@ -2202,4 +2203,322 @@ def test_frozen_primary_releases_competing_source_and_ttl_restore_respects_expir
         ],
         indoor_report=now_after.timestamp(),
     )
+    assert st_after.source_activity["b"] == "idle"
+    assert st_after.reason == "none"
+    assert st_after.learning_inhibited is False
+    assert restored._rooms["b"].competing_peak > 0.0
+    now_bounce = start + timedelta(minutes=57)
+    st_bounce = restored.update(
+        now_bounce,
+        18.5,
+        [
+            RoomSourceReading(
+                "b",
+                19.7,
+                0,
+                0,
+                source_kind="fireplace",
+                entity_id="sensor.b",
+                reported_at=now_bounce.timestamp(),
+            )
+        ],
+        indoor_report=now_bounce.timestamp(),
+    )
+    assert st_bounce.source_activity["b"] == "idle"
+    now_cool = start + timedelta(minutes=58)
+    restored.update(
+        now_cool,
+        18.5,
+        [
+            RoomSourceReading(
+                "b",
+                18.5,
+                0,
+                0,
+                source_kind="fireplace",
+                entity_id="sensor.b",
+                reported_at=now_cool.timestamp(),
+            )
+        ],
+        indoor_report=now_cool.timestamp(),
+    )
     assert restored._rooms["b"].competing_peak == 0.0
+
+
+def test_residual_spread_does_not_train_after_competing_tail_expiry():
+    tracker = ExternalHeatTracker()
+    start = datetime(2026, 12, 19, tzinfo=timezone.utc)
+    # Synthetic truth: only A is fired; B warms through heat spread.
+    # B remains warm well beyond primary episode end, then has one 0.1 C bounce.
+    points = [
+        (0, 20, 20),
+        (20, 24, 20),
+        (60, 23.5, 20.4),
+        (100, 23, 20.9),
+        (140, 22.4, 21.4),
+        (180, 21.5, 21.9),
+        (220, 20.4, 21.9),
+        (330, 20.4, 21.9),
+        (331, 20.4, 22),
+        (360, 20.4, 21.9),
+        (400, 20.3, 21.5),
+        (450, 20.2, 20.3),
+        (500, 20, 20),
+    ]
+    b_active = []
+    for (m0, a0, b0), (m1, a1, b1) in zip(points, points[1:]):
+        for i in range(round((m1 - m0) * 2)):
+            m = m0 + i / 2
+            f = (m - m0) / (m1 - m0)
+            a, b = round(a0 + (a1 - a0) * f, 1), round(b0 + (b1 - b0) * f, 1)
+            now = start + timedelta(minutes=m)
+            readings = [
+                RoomSourceReading(
+                    s,
+                    t,
+                    0,
+                    0,
+                    source_kind="fireplace",
+                    entity_id="sensor." + s,
+                    reported_at=now.timestamp(),
+                )
+                for s, t in (("a", a), ("b", b))
+            ]
+            state = tracker.update(now, 20.0, readings, indoor_report=now.timestamp())
+            if state.source_activity["b"] == "active":
+                b_active.append(m)
+    assert tracker.profiles["b"].episodes == 0
+    assert not b_active
+
+
+def _run_weak_afterheat_case(request, monkeypatch, spread):
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+    sensor._config_entry.options.update(
+        control_strategy="heps",
+        target_temperature=18.0,
+        heps_external_heat_control_enabled=True,
+        external_heat_sources=[
+            {"id": s, "kind": "fireplace", "temp_entity": "sensor." + s}
+            for s in ("a", "b")
+        ],
+    )
+    sensor._external_heat.restore_profiles(
+        {
+            "a": {
+                "source_id": "a",
+                "source_kind": "fireplace",
+                "episodes": 2,
+                "typical_peak_c": 3,
+                "typical_duration_min": 30,
+                "spread_ratio": 0.15,
+                "afterheat_half_life_min": 90,
+                "profile_basis": "learned",
+            }
+        }
+    )
+    observed = []
+    orig = sensor._update_thermal_learning
+
+    def spy(*args, **kwargs):
+        observed.append(
+            (
+                kwargs.get("external_heat_observed"),
+                kwargs.get("external_afterheat_observed"),
+            )
+        )
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(sensor, "_update_thermal_learning", spy)
+    t0 = clock[0]
+    for step in range(181):
+        m = step * 0.5
+        a = 18.5 + 3 * m / 20 if m <= 20 else max(20.0, 21.5 - 2 * (m - 20) / 40)
+        b = 18.5 + 0.8 * min(40, max(0, m - 20)) / 40 if spread else 18.5
+        now = clock[0] = t0 + timedelta(minutes=m)
+        _set_intervals(sensor, [1.5] * 40, now)
+        for k, t in (
+            ("indoor", 18.5),
+            ("outdoor", 2),
+            ("a", round(a, 1)),
+            ("b", round(b, 1)),
+        ):
+            states["sensor." + k] = SimpleNamespace(
+                state=str(t),
+                attributes={},
+                last_reported=now,
+                last_updated=now,
+                last_changed=now,
+            )
+        # Same initial PI state at minute 50 isolates the following 40 minutes.
+        if step == 100:
+            sensor._pi._integral = -1.5
+        asyncio.run(sensor.async_update())
+    return sensor.state, dict(sensor.extra_state_attributes), observed[-1]
+
+
+@pytest.mark.parametrize("spread", [False, True])
+def test_uncertainty_does_not_change_pi_with_weak_confirmed_afterheat(
+    request, monkeypatch, spread
+):
+    state, attrs, thermal_flags = _run_weak_afterheat_case(request, monkeypatch, spread)
+    assert attrs["external_heat_afterheat"]
+    assert not attrs["external_heat_active"]
+    assert attrs["external_heat_gain_c"] < 0.35
+    assert attrs["pi_i_term"] < -1.5
+    if spread:
+        assert attrs["external_heat_source_activity"]["b"] == "unknown"
+        assert thermal_flags == (True, False)
+    else:
+        assert attrs["external_heat_source_activity"]["b"] == "idle"
+        assert thermal_flags == (False, False)
+
+
+def test_weak_afterheat_pi_parity_with_and_without_spread(request, monkeypatch):
+    state_no, attrs_no, _ = _run_weak_afterheat_case(request, monkeypatch, False)
+    state_sp, attrs_sp, _ = _run_weak_afterheat_case(request, monkeypatch, True)
+    assert attrs_sp["pi_i_term"] == attrs_no["pi_i_term"]
+    assert state_sp == state_no
+
+
+def test_restart_after_tail_expiry_keeps_residual_spread_barrier_without_uncertain_lock():
+    tracker = ExternalHeatTracker()
+    tracker.observe_composition(("indoor",))
+    start = datetime(2026, 12, 19, tzinfo=timezone.utc)
+    points = [
+        (0, 20, 20),
+        (20, 24, 20),
+        (60, 23.5, 20.4),
+        (100, 23, 20.9),
+        (140, 22.4, 21.4),
+        (180, 21.5, 21.9),
+        (220, 20.4, 21.9),
+        (330, 20.4, 21.9),
+    ]
+    for (m0, a0, b0), (m1, a1, b1) in zip(points, points[1:]):
+        for i in range(round((m1 - m0) * 2)):
+            m = m0 + i / 2
+            f = (m - m0) / (m1 - m0)
+            a, b = round(a0 + (a1 - a0) * f, 1), round(b0 + (b1 - b0) * f, 1)
+            now = start + timedelta(minutes=m)
+            tracker.update(
+                now,
+                20.0,
+                [
+                    RoomSourceReading(
+                        s,
+                        t,
+                        0,
+                        0,
+                        source_kind="fireplace",
+                        entity_id="sensor." + s,
+                        reported_at=now.timestamp(),
+                    )
+                    for s, t in (("a", a), ("b", b))
+                ],
+                indoor_report=now.timestamp(),
+            )
+    saved = tracker.export_observations()
+    assert saved["b"]["competing_peak"] > 0
+    assert saved["b"]["competing_until"] < saved["b"]["last"]
+
+    restored = ExternalHeatTracker()
+    restored.observe_composition(("indoor",))
+    restored.restore_profiles(tracker.export_profiles())
+    restored.restore_observations(saved, start + timedelta(minutes=335))
+
+    def step(minute, b_temp):
+        now = start + timedelta(minutes=minute)
+        return restored.update(
+            now,
+            20.0,
+            [
+                RoomSourceReading(
+                    s,
+                    t,
+                    0,
+                    0,
+                    source_kind="fireplace",
+                    entity_id="sensor." + s,
+                    reported_at=now.timestamp(),
+                )
+                for s, t in (("a", 20.4), ("b", b_temp))
+            ],
+            indoor_report=now.timestamp(),
+        )
+
+    st_idle = step(336, 21.9)
+    assert st_idle.source_activity["b"] == "idle"
+    assert st_idle.reason == "none"
+    assert st_idle.learning_inhibited is False
+    assert step(337, 22.0).source_activity["b"] == "idle"
+    assert restored.profiles["b"].episodes == 0
+    for minute, temp in ((340, 22.2), (344, 22.4), (348, 22.7)):
+        st_fire = step(minute, temp)
+    assert st_fire.source_activity["b"] == "active"
+    assert restored._rooms["b"].episode.interrupted is True
+
+
+def test_own_afterheat_timeout_flat_plateau_bounce_does_not_start_second_episode():
+    tracker = ExternalHeatTracker()
+    start = datetime(2026, 12, 19, tzinfo=timezone.utc)
+    tracker.restore_profiles(
+        {
+            "a": {
+                "source_id": "a",
+                "source_kind": "fireplace",
+                "episodes": 2,
+                "typical_peak_c": 4.0,
+                "typical_duration_min": 30.0,
+                "spread_ratio": 0.45,
+                "afterheat_half_life_min": 45.0,
+                "profile_basis": "learned",
+            }
+        }
+    )
+
+    def report(minute, temp):
+        return tracker.update(
+            start + timedelta(minutes=minute),
+            20.0,
+            [RoomSourceReading("a", temp, 0, 0, source_kind="fireplace")],
+        )
+
+    report(0, 20.0)
+    assert report(20, 24.0).active
+    assert report(60, 22.0).afterheat
+    # max_ah_h = max(2.0, 2.5 * 0.75) = 2.0 h -> expires at minute 140
+    assert not report(145, 22.0).active
+    assert tracker.profiles["a"].episodes == 3
+    bounce = report(146, 22.1)
+    assert bounce.source_activity["a"] == "idle"
+    assert not bounce.active
+    assert tracker.profiles["a"].episodes == 3
+
+
+def test_post_competing_cooldown_restores_clean_profile_learning_and_blocks_small_drift():
+    tracker = ExternalHeatTracker()
+    start = datetime(2026, 12, 19, tzinfo=timezone.utc)
+
+    def report(minute, a, b):
+        return tracker.update(
+            start + timedelta(minutes=minute),
+            20.0,
+            [
+                RoomSourceReading(s, t, 0, 0, source_kind="fireplace")
+                for s, t in (("a", a), ("b", b))
+            ],
+        )
+
+    report(0, 20.0, 20.0)
+    assert report(20, 21.1, 20.0).source_activity["a"] == "active"
+    assert report(60, 20.0, 21.0).source_activity["a"] == "idle"
+    # Exceeds small primary peak (1.1) with only +0.2 drift (< +0.80 breakout): must stay blocked.
+    st_drift = report(70, 20.0, 21.2)
+    assert st_drift.source_activity["b"] in ("idle", "unknown")
+    assert tracker.profiles["b"].episodes == 0
+    # Cool below 0.55 C to clear barrier cleanly, then a real fire learns cleanly.
+    report(120, 20.0, 20.2)
+    assert tracker._rooms["b"].competing_peak == 0.0
+    for minute, temp in ((200, 20.0), (220, 23.0), (260, 21.5), (320, 20.1)):
+        report(minute, 20.0, temp)
+    assert tracker.profiles["b"].episodes == 1
