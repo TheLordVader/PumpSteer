@@ -15,6 +15,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.12] — Fireplace detection during heat spread
+
+- Require a distinct local rise before a second fireplace can enter detection or learning while a separate fireplace is delivering heat.
+- Keep small room temperature fluctuations during afterheat from restarting a fireplace episode.
+
 ## [3.4.1-beta.11] — Temperature ordering and timestamp validation
 
 - Prevent out-of-order zone readings from clearing a newer low temperature alarm.

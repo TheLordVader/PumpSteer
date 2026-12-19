@@ -48,6 +48,8 @@ _ACTIVE_SLOPE_EXCESS_C = 0.50
 _ACTIVE_EXCESS_STRONG_C = 1.70
 _ACTIVE_MODERATE_EXCESS_C = 1.00
 _ACTIVE_MODERATE_SLOPE_C_PER_H = 0.20
+# Separate local heat input from transport from a stove in another room.
+_LOCAL_RISE_WINDOW_SECONDS = 1800.0
 _AFTERHEAT_MIN_EXCESS_C = 0.55
 _MAX_AFTERHEAT_HOURS = 6.0
 _MIN_LEARNING_INHIBIT_GAIN_C = 0.35
@@ -358,11 +360,10 @@ class _RoomEpisode:
 
 @dataclass
 class _RoomTrackerState:
-    last_local_c: Optional[float] = None
     entity_id: Optional[str] = None
     baseline: Optional[float] = None
     quiet_samples: int = 0
-    history: Deque[tuple[float, float]] = field(
+    history: Deque[tuple[float, float, float]] = field(
         default_factory=lambda: deque(maxlen=90)
     )
     episode: Optional[_RoomEpisode] = None
@@ -640,9 +641,9 @@ class ExternalHeatTracker:
 
     @staticmethod
     def _compute_slope(
-        history: Deque[tuple[float, float]], now_ts: float, cur_delta: float
+        history: Deque[tuple[float, float, float]], now_ts: float, cur_delta: float
     ) -> float:
-        for old_ts, old_delta in history:
+        for old_ts, old_delta, _ in history:
             dt_s = now_ts - old_ts
             if 900.0 <= dt_s <= _SLOPE_WINDOW_SECONDS:
                 return (cur_delta - old_delta) / (dt_s / 3600.0)
@@ -692,6 +693,7 @@ class ExternalHeatTracker:
         now_ts: float,
         indoor_temp: float,
         indoor_report=None,
+        other_fireplace=False,
     ) -> tuple[str, bool, bool, float, float, float]:
         """Return (health, active, afterheat, gain_c, remaining_h, half_life_h)."""
         prof = self._get_profile(r.source_id, r.source_kind)
@@ -731,11 +733,30 @@ class ExternalHeatTracker:
             return "frozen", False, False, 0.0, 0.0, prof.afterheat_half_life_min / 60.0
 
         local_rise = (
-            r.temp_c - st.last_local_c
-            if st.history and st.last_local_c is not None and now_ts > st.history[-1][0]
+            r.temp_c - st.history[-1][2]
+            if st.history and now_ts > st.history[-1][0]
             else 0.0
         )
-        st.last_local_c = r.temp_c
+        recent_rise = 0.0
+        # The house-relative slope also rises when the house cools. For a
+        # competing start or relight require evidence from this room itself.
+        checking_start = other_fireplace and st.episode is None
+        checking_relight = (
+            r.source_kind == "fireplace"
+            and st.episode is not None
+            and not st.episode.firing
+            and local_rise > 0
+        )
+        if checking_start or checking_relight:
+            recent_rise = r.temp_c - min(
+                (
+                    local
+                    for stamp, _, local in st.history
+                    if now_ts - _LOCAL_RISE_WINDOW_SECONDS <= stamp < now_ts
+                ),
+                default=r.temp_c,
+            )
+        independent = not other_fireplace or recent_rise >= _ACTIVE_MODERATE_EXCESS_C
         raw_delta = r.temp_c - indoor_temp
         if st.baseline is None:
             st.baseline = _clamp(
@@ -744,9 +765,9 @@ class ExternalHeatTracker:
 
         # Keep monotone strictly increasing timestamps in history
         if not st.history or now_ts > st.history[-1][0]:
-            st.history.append((now_ts, raw_delta))
+            st.history.append((now_ts, raw_delta, r.temp_c))
         elif now_ts == st.history[-1][0]:
-            st.history[-1] = (now_ts, raw_delta)
+            st.history[-1] = (now_ts, raw_delta, r.temp_c)
 
         slope = self._compute_slope(st.history, now_ts, raw_delta)
         prov_excess = raw_delta - st.baseline
@@ -778,7 +799,7 @@ class ExternalHeatTracker:
 
         ep = st.episode
         if ep is None:
-            if firing_now:
+            if firing_now and independent:
                 st.episode = _RoomEpisode(
                     start_ts=now_ts,
                     start_indoor=indoor_temp,
@@ -823,6 +844,11 @@ class ExternalHeatTracker:
                 )
                 if (
                     local_rise > 0
+                    and (
+                        r.source_kind != "fireplace"
+                        or max(local_rise, recent_rise) >= _ACTIVE_SLOPE_EXCESS_C
+                    )
+                    and independent
                     and firing_now
                     and excess >= 0.8
                     and (slope >= 0.6 or strong_rise)
@@ -1047,9 +1073,23 @@ class ExternalHeatTracker:
             tuple[bool, bool, float, float, float, str, str, str, str]
         ] = []
 
+        # Take a snapshot before updating rooms to keep the result independent
+        # of configuration order. Two channels from one appliance share an id.
+        fireplaces = {
+            physical_ids[r.source_id]
+            for r in room_sources
+            if r.source_kind == "fireplace"
+            and r.valid
+            and r.age_seconds <= _ROOM_STALE_SECONDS
+            and (room := self._rooms.get(r.source_id)) is not None
+            and room.episode is not None
+        }
         for r in room_sources:
+            other_fireplace = r.source_kind == "fireplace" and bool(
+                fireplaces - {physical_ids[r.source_id]}
+            )
             st_h, act, ah, gain, rem, hl = self._update_room(
-                r, now_ts, indoor_temp, indoor_report
+                r, now_ts, indoor_temp, indoor_report, other_fireplace
             )
             activity[r.source_id] = phase(act, ah, st_h)
             health[r.source_id] = st_h

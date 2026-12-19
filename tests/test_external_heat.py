@@ -1428,7 +1428,7 @@ def test_fireplace_catchup_and_independent_second_fire(reverse):
     assert heat.source_activity == {"a": "active", "b": "idle"}
     assert "b" not in heat.fireplace_gains_c
     assert tracker.profiles["b"].episodes == 0
-    assert sample(45, 22.3, 20.1).source_activity == {"a": "active", "b": "active"}
+    assert sample(45, 22.3, 20.4).source_activity == {"a": "active", "b": "active"}
 
 
 def test_cold_fireplace_can_still_ignite_below_house_mean():
@@ -1550,3 +1550,50 @@ def test_cooling_house_cannot_relight_unchanged_fireplace():
     assert report(70, 20, 22).afterheat
     assert report(110, 19, 22).afterheat
     assert report(130, 19, 24).active
+
+
+def test_heat_spread_does_not_start_or_train_second_fireplace():
+    tracker = ExternalHeatTracker()
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    def report(minute, indoor, primary, secondary):
+        return tracker.update(
+            start + timedelta(minutes=minute),
+            indoor,
+            [
+                RoomSourceReading("a", primary, 0, 0, source_kind="fireplace"),
+                RoomSourceReading("b", secondary, 0, 0, source_kind="fireplace"),
+            ],
+        )
+
+    report(0, 18.5, 19.5, 18.3)
+    assert report(15, 18.4, 20.3, 18.3).source_activity["a"] == "active"
+    # The nearby room warmed in a single, sparse report.
+    spread = report(30, 18.4, 20.6, 18.7)
+    assert spread.source_activity["b"] == "idle"
+    assert "b" not in spread.fireplace_gains_c
+    report(60, 18.5, 21.3, 19.3)
+    report(90, 18.6, 22.0, 19.7)
+    report(120, 18.8, 21.4, 19.0)
+    report(180, 18.7, 20.0, 18.6)
+    assert tracker.profiles["b"].episodes == 0
+
+
+def test_single_quantized_report_does_not_restart_cooling_fire():
+    tracker = ExternalHeatTracker()
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    def report(minute, indoor, temperature):
+        return tracker.update(
+            start + timedelta(minutes=minute),
+            indoor,
+            [RoomSourceReading("a", temperature, 0, 0, source_kind="fireplace")],
+        )
+
+    report(0, 18.5, 19.5)
+    assert report(20, 18.7, 24.0).active
+    assert report(75, 19.0, 23.0).afterheat
+    assert report(130, 19.0, 22.1).afterheat
+    assert report(145, 19.0, 22.0).afterheat
+    assert report(146, 18.7, 22.1).afterheat
+    assert report(165, 18.7, 23.2).active
