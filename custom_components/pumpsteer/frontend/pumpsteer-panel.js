@@ -1759,10 +1759,16 @@ class PumpSteerPanel extends HTMLElement {
       // A combined appliance can report its room-temperature phase separately.
       const phases = [activity[id], activity[`${id}:temp`]];
       const phase = ["active", "afterheat", "idle"].find((value) => phases.includes(value)) || "unknown";
-      return {name, phase, label: phase === "active" && kind === "fireplace" ? t.heroHeat.fire : t.sourcePhases[phase]};
+      return {id, name, phase, label: phase === "active" && kind === "fireplace" ? t.heroHeat.fire : t.sourcePhases[phase]};
     });
+    const extHealth = a.external_heat_sensor_health || {};
     const present = observed.filter(({phase}) => phase === "active" || phase === "afterheat");
-    const unknown = observed.filter(({phase}) => phase === "unknown");
+    const unknown = observed.filter(
+      ({id, phase}) =>
+        phase === "unknown" &&
+        extHealth[id] !== "ok" &&
+        extHealth[`${id}:temp`] !== "ok",
+    );
     const rows = [...present, ...unknown].map(({name, label}) =>
       `<li><strong>${esc(name)}</strong><span>${label}</span></li>`).join("");
     const enabled = a.heps_external_heat_control_enabled === true;

@@ -15,6 +15,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.14] — Decoupled external heat attribution and zone fault ordering
+
+- Rebuilt from `3.4.1-beta.11` with order-independent attribution, bounded competing-heat context (2 h tail TTL), short-outage episode continuity and separate handling of uncertain heat spread.
+- Keep PI anti-windup strictly bound to attributed active or afterheat states so uncertain spread never clamps PI control; pause only passive `ThermalModel` fitting during uncertain spread.
+- Use a time-bounded slope window targeting ~40 minutes (fallback 65 minutes), cumulative local rise (`0.35 °C`) for relights and `0.80 °C` breakout rise during a warm tail, with floating-point tolerance (`1e-9`).
+- Preserve solo-fireplace detection across empty-history restarts and composition changes, clear stale history after long outages, and keep the overview card calm when an uncertain sensor has `health="ok"`.
+- Fix `B11-01` in extra zones by sharing timestamp ordering and contradiction validation between `observe()` and `notification_payload()`.
+
 ## [3.4.1-beta.11] — Temperature ordering and timestamp validation
 
 - Prevent out-of-order zone readings from clearing a newer low temperature alarm.

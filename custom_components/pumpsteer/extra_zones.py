@@ -222,6 +222,27 @@ class ExtraZones:
             else zone["events"].get(event, False)
         )
 
+    def _validated_temperature(self, zone, state, now, threshold):
+        """Return (value, report, valid) enforcing timestamp order without mutating state."""
+        value = _temperature(state, now, None)
+        valid = value is not None and threshold is not None
+        report = temperature_report_time(state)
+        if isinstance(report, datetime) and report.utcoffset() is not None:
+            report = report.astimezone(timezone.utc)
+        attrs = getattr(state, "attributes", None) or {}
+        # A gap can reset a trend, but must never erase the ordering of reports.
+        if valid and zone["report"] is not None:
+            if report < zone["report"] or (
+                report == zone["report"]
+                and TEMPERATURE_TIME in attrs
+                and value != zone["accepted_temperature"]
+            ):
+                valid = False
+        if valid and zone["restored_active"] and self._started_at is not None:
+            if report <= self._started_at:
+                valid = False
+        return value, report, valid
+
     def notification_payload(self, alert, now, states):
         """Recheck the observations before an asynchronously queued message."""
         if not self.notification_current(alert):
@@ -230,16 +251,16 @@ class ExtraZones:
         zone = self._zones[alert["slot"]]
         entity, threshold, _, climate_entity, _ = zone["signature"]
         state = states.get(entity)
-        value = _temperature(state, now, None)
+        value, report, valid = self._validated_temperature(zone, state, now, threshold)
         event = alert["event"]
         if event == "sensor_fault":
-            if value is not None:
+            if valid:
                 return None
         else:
             if (
-                value is None
+                not valid
                 or value != alert.get("temperature")
-                or temperature_report_time(state) != zone["report"]
+                or report != zone["report"]
             ):
                 return None
             if event == "recovery" and (threshold is None or value < threshold + 0.5):
@@ -373,24 +394,11 @@ class ExtraZones:
                 }
                 self._zones[slot] = zone
             state = states.get(entity)
-            value = _temperature(state, now, None)
-            valid = value is not None and threshold is not None
-            report = temperature_report_time(state)
-            if isinstance(report, datetime) and report.utcoffset() is not None:
-                report = report.astimezone(timezone.utc)
-            # A gap can reset a trend, but must never erase the ordering of reports.
-            if valid and zone["report"] is not None:
-                if report < zone["report"] or (
-                    report == zone["report"]
-                    and TEMPERATURE_TIME in state.attributes
-                    and value != zone["accepted_temperature"]
-                ):
-                    valid = False
+            value, report, valid = self._validated_temperature(
+                zone, state, now, threshold
+            )
             if valid and zone["restored_active"] and self._started_at is not None:
-                if report <= self._started_at:
-                    valid = False
-                else:
-                    zone["restored_active"] = False
+                zone["restored_active"] = False
             climate = states.get(cfg.get("climate")) if cfg.get("climate") else None
             climate_fresh = _fresh(climate, now, _CLIMATE_GAP)
             climate_attrs = getattr(climate, "attributes", {}) or {}

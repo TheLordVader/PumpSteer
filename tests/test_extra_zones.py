@@ -726,3 +726,107 @@ def test_zone_legacy_receipt_cannot_go_backwards():
     )
     assert data["1"]["alarm_active"]
     assert not any(a["event"] == "recovery" for a in events)
+
+
+def test_b11_01_sensor_fault_payload_respects_timestamp_ordering_and_contradiction():
+    monitor = ExtraZones()
+    start = datetime(2026, 12, 17, 10, 0, tzinfo=timezone.utc)
+    cfg = [{"entity": "sensor.zone", "name": "Zone", "threshold": 8, "enabled": True}]
+
+    def state_at(temp, report_at, last_reported=None):
+        return SimpleNamespace(
+            state=str(temp),
+            attributes={
+                "unit_of_measurement": "°C",
+                "temperature_reported_at": report_at.isoformat(),
+            },
+            last_reported=last_reported or report_at,
+        )
+
+    t0 = start
+    res, alerts = monitor.observe(t0, cfg, {"sensor.zone": state_at(10.0, t0)})
+    assert res["1"]["status"] == "normal" and not alerts
+
+    # Older timestamp triggers sensor_fault; async payload recheck keeps it deliverable.
+    old_state = state_at(
+        9.5, t0 - timedelta(minutes=5), last_reported=t0 + timedelta(minutes=1)
+    )
+    res_old, alerts_old = monitor.observe(
+        t0 + timedelta(minutes=1), cfg, {"sensor.zone": old_state}
+    )
+    assert res_old["1"]["events"]["sensor_fault"] is True
+    assert any(a["event"] == "sensor_fault" for a in alerts_old)
+    fault_alert = next(a for a in alerts_old if a["event"] == "sensor_fault")
+    assert (
+        monitor.notification_payload(
+            fault_alert, t0 + timedelta(minutes=2), {"sensor.zone": old_state}
+        )
+        is not None
+    )
+
+    # Identical repeated report is still valid and suppresses the queued fault.
+    same_state = state_at(10.0, t0, last_reported=t0 + timedelta(minutes=2))
+    assert (
+        monitor.notification_payload(
+            fault_alert, t0 + timedelta(minutes=2), {"sensor.zone": same_state}
+        )
+        is None
+    )
+
+    # Same timestamp with a contradicting value triggers sensor_fault and keeps payload.
+    contradict = state_at(11.0, t0, last_reported=t0 + timedelta(minutes=3))
+    res_c, alerts_c = monitor.observe(
+        t0 + timedelta(minutes=3), cfg, {"sensor.zone": contradict}
+    )
+    assert res_c["1"]["events"]["sensor_fault"] is True
+    fault_c = next(a for a in alerts_c if a["event"] == "sensor_fault")
+    assert (
+        monitor.notification_payload(
+            fault_c, t0 + timedelta(minutes=4), {"sensor.zone": contradict}
+        )
+        is not None
+    )
+
+    # Genuine newer valid reading clears fault notification delivery.
+    recovered = state_at(10.2, t0 + timedelta(minutes=5))
+    assert (
+        monitor.notification_payload(
+            fault_c, t0 + timedelta(minutes=5), {"sensor.zone": recovered}
+        )
+        is None
+    )
+
+
+def test_b11_01_ongoing_cold_alarm_unaffected_by_older_report():
+    monitor = ExtraZones()
+    start = datetime(2026, 12, 17, 10, 0, tzinfo=timezone.utc)
+    cfg = [{"entity": "sensor.zone", "name": "Zone", "threshold": 8, "enabled": True}]
+
+    def state_at(temp, report_at, last_reported=None):
+        return SimpleNamespace(
+            state=str(temp),
+            attributes={
+                "unit_of_measurement": "°C",
+                "temperature_reported_at": report_at.isoformat(),
+            },
+            last_reported=last_reported or report_at,
+        )
+
+    for minute in range(16):
+        now = start + timedelta(minutes=minute)
+        fresh = state_at(6.0, now)
+        res, alerts = monitor.observe(now, cfg, {"sensor.zone": fresh})
+    cold_alert = next(a for a in alerts if a["event"] == "temperature")
+    assert res["1"]["alarm_active"] is True
+
+    older = state_at(12.0, start, last_reported=start + timedelta(minutes=16))
+    res_after, _ = monitor.observe(
+        start + timedelta(minutes=16), cfg, {"sensor.zone": older}
+    )
+    assert res_after["1"]["alarm_active"] is True
+    assert (
+        monitor.notification_payload(
+            cold_alert, start + timedelta(minutes=16), {"sensor.zone": fresh}
+        )
+        is not None
+    )

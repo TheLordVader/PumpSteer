@@ -867,3 +867,35 @@ test("Reduced coverage explains effective weights and passive pause in both lang
     assert.match(p._responseCard({steps:0,excluded:"indoor_coverage"}),language==="sv"?/innegivare/:/indoor sensors/);
   }
 });
+
+test("hero heat stays compact for healthy uncertain spread but expands on unhealthy unknown", () => {
+  for (const language of ["en", "sv"]) {
+    const {p} = panel(language);
+    const cfg = {external_heat_sources: [{id: "salon", name: "Salon", kind: "fireplace"}]};
+    const healthy = p._heroHeat(
+      {
+        external_heat_source_activity: {salon: "unknown"},
+        external_heat_sensor_health: {salon: "ok"},
+      },
+      cfg,
+    );
+    assert.match(healthy, /hero-heat idle/);
+    const srcHealthy = p._sources(
+      {
+        external_heat_source_activity: {salon: "unknown"},
+        external_heat_sensor_health: {salon: "ok"},
+      },
+      {indoor: [], outdoor: {}, telemetry: {}, external_heat_sources: [{id: "salon", name: "Salon", kind: "fireplace", entities: [{role: "temp_entity", entity_id: "sensor.salon"}]}]},
+    );
+    assert.ok(srcHealthy.includes(language === "sv" ? "Okänd aktivitet" : "Activity unknown"));
+    const broken = p._heroHeat(
+      {
+        external_heat_source_activity: {salon: "unknown"},
+        external_heat_sensor_health: {salon: "unavailable"},
+      },
+      cfg,
+    );
+    assert.doesNotMatch(broken, /hero-heat idle/);
+    assert.match(broken, /Salon/);
+  }
+});

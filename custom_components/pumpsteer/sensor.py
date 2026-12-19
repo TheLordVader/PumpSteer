@@ -3548,6 +3548,12 @@ class PumpSteerSensor(RestoreEntity):
         )
         will_offset = abs(preview_fake - preview_pi_fake) > 1e-4
 
+        # Keep PI anti-windup strictly bound to attributed heat, never passive uncertainty.
+        pi_ext_heat_guard = (
+            ext_heat_control_enabled
+            and ext_state.learning_inhibited
+            and (ext_state.active or ext_state.afterheat)
+        )
         pi_demand = self._pi_output(
             target,
             indoor,
@@ -3555,16 +3561,8 @@ class PumpSteerSensor(RestoreEntity):
             now,
             cfg,
             freeze_integral=will_offset,
-            neg_integral_clamp=(
-                -1.5
-                if (ext_heat_control_enabled and ext_state.learning_inhibited)
-                else None
-            ),
-            neg_unwind_gain=(
-                2.5
-                if ext_heat_control_enabled and ext_state.learning_inhibited
-                else 1.0
-            ),
+            neg_integral_clamp=-1.5 if pi_ext_heat_guard else None,
+            neg_unwind_gain=2.5 if pi_ext_heat_guard else 1.0,
         )
         pi_fake = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - pi_demand))
         fake_temp, preheat_boost_c = self._apply_heps_overlay(
@@ -3684,6 +3682,7 @@ class PumpSteerSensor(RestoreEntity):
             sh_power_kw=sh_power_kw,
             compressor_on=compressor_on,
             external_heat_observed=ext_state.active
+            or (ext_state.learning_inhibited and not ext_state.afterheat)
             or self._external_heat.awaiting_observations,
             external_afterheat_observed=(
                 ext_state.afterheat and ext_state.learning_inhibited
