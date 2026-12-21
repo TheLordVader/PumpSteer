@@ -1777,9 +1777,32 @@ class PumpSteerPanel extends HTMLElement {
     if (!rows && !applied) {
       return `<div class="hero-heat idle">${this._icon("fire")}<span>${t.optExtHeat} · ${t.heroHeat.idle}</span></div>`;
     }
-    const impact = applied
+    let impact = applied
       ? `<strong>${t.heroHeat.applied}</strong><span>${this._replacementTemperature(offset)} · ${t.heroHeat.rounding}</span>`
       : `<span>${enabled ? t.heroHeat.pending : t.heroHeat.observe}</span>`;
+    if (enabled && offset !== null && a.control_strategy === "heps") {
+      const sv = this._lang.startsWith("sv");
+      const reasons = {
+        pi: sv ? "PI täcker redan bidraget" : "PI already covers the contribution",
+        spread: sv ? "Ingen ny uppgång i viktad innetemperatur" : "No new rise in weighted indoor temperature",
+        comfort: sv ? "Komfortmarginal saknas" : "No comfort margin",
+        price: sv ? "Prisstyrningen har företräde" : "Price control takes priority",
+        limit: sv ? "Styrgräns eller otillräckligt underlag" : "Control limit or insufficient data",
+        no_source: sv ? "Ingen kvalificerad eldstad" : "No qualifying fireplace",
+      };
+      const reason = Object.hasOwn(reasons, a.heps_replacement_reason) && reasons[a.heps_replacement_reason];
+      if (!applied && reason) impact = `<span>${sv ? "Inget extra tillägg" : "No additional adjustment"} · ${reason}</span>`;
+      const real = num(a.outdoor_temperature), sent = num(a.fake_outdoor_temperature), demand = num(a.heating_demand_c);
+      if (real !== null && sent !== null && demand !== null) {
+        const net = Math.round((sent - real) * 10) / 10;
+        const pi = (num(a.preheat_boost_c) ?? 0) - demand;
+        const price = num(a.price_offset_c);
+        const priceText = price ? ` · ${sv ? "pris" : "price"} ${this._replacementTemperature(price)}` : "";
+        const label = net > 0 ? (sv ? "Värmedämpning" : "Heating reduction") :
+          net < 0 ? (sv ? "Ökat värmebehov" : "Heating increase") : "Neutral";
+        impact = `<strong>${label} · ${sv ? "utesignal" : "outdoor signal"} ${this._replacementTemperature(net)}</strong><span>PI ${this._replacementTemperature(pi)}${priceText} · ${sv ? "eldstad" : "fireplace"} ${this._replacementTemperature(offset)}</span>${impact}`;
+      }
+    }
     return `<div class="hero-heat${present.length ? " has-heat" : ""}${applied ? " is-applied" : ""}">
       ${this._icon("fire")}
       <div>
@@ -2303,7 +2326,7 @@ class PumpSteerPanel extends HTMLElement {
     if (!a || a.restored || ["unknown","unavailable"].includes(ctrl.state)) return {};
     // Never serialize free text, entity IDs, raw attributes, templates or service data.
     const keys = ["indoor_temperature","target_temperature","outdoor_temperature","fake_outdoor_temperature",
-      "pi_p_term","pi_i_term","price_offset_c","heps_applied_strength","heps_replacement_offset_c",
+      "heps_replacement_reason","preheat_boost_c","heating_demand_c","pi_p_term","pi_i_term","price_offset_c","heps_applied_strength","heps_replacement_offset_c",
       "thermal_learning_sessions","thermal_validated_sessions","thermal_confidence_percent",
       "thermal_prediction_mae_c","thermal_validation_mean_drop_c","thermal_validation_drop_count",
       "thermal_relative_prediction_error","thermal_expected_drop_c_per_hour"];

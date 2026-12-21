@@ -139,6 +139,34 @@ async def main(config):
         assert not sensor._external_heat.awaiting_observations
         assert sensor._external_heat._replacement_recovery
         assert sensor.extra_state_attributes["heps_replacement_offset_c"] == 0
+        # Exercise HA's real RestoreEntity serialization on a second load.
+        sensor._pi.restore_integral(-4)
+        await sensor.async_update()
+        memory = sensor.extra_restore_state_data.as_dict()
+        assert memory["pi_integral"] < -3.99
+        snapshot = restore_state.StoredState(
+            State("sensor.pumpsteer", "2"),
+            restore_state.RestoredExtraData(memory),
+            dt_util.now(),
+        )
+        await restore_state.async_get(hass).store.async_save([snapshot.as_dict()])
+        loaded = (await restore_state.async_get(hass).store.async_load())[0][
+            "extra_data"
+        ]
+        resumed = PumpSteerSensor(hass, entry)
+        resumed.async_write_ha_state = lambda: None
+        resumed._get_prices = sensor._get_prices
+        resumed._forecast_temps = sensor._forecast_temps
+        resumed.async_get_last_extra_data = AsyncMock(
+            return_value=restore_state.RestoredExtraData(loaded)
+        )
+        resumed.async_get_last_state = AsyncMock(return_value=None)
+        await resumed.async_added_to_hass()
+        for key in ("room_a", "room_b", "stove", "outdoor"):
+            report(key, 2 if key == "outdoor" else 21.2)
+        await resumed.async_update()
+        assert -4.1 < resumed._pi.integral < -3.99, resumed._pi.integral
+        print("PASS Core PI memory after Store round trip and reload")
         for key in ("room_a", "room_b", "stove"):
             report(key, 20.8)
         await sensor.async_update()

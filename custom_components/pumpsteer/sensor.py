@@ -303,6 +303,9 @@ class PumpSteerSensor(RestoreEntity):
         # Used to trigger a thermal-model fit only when a brake phase has ended.
         self._was_braking_last_cycle: bool = False
         self._last_control_t: Optional[datetime] = None
+        self._control_memory = {}
+        self._resume_pending = False
+        self._resume_brake = 0.0
         self._controller_held = False
         self._restored_ramp_pending = False
         self._ramp_in_minutes: float = 15.0
@@ -461,6 +464,7 @@ class PumpSteerSensor(RestoreEntity):
         experience = self._recovery_snapshot
         preheat_experience = self._experience_snapshot
         last_control = self._last_control_t
+        memory = self._control_memory.copy()
         thermal = self._thermal_restore_attributes()
         thermal["braking_samples"] = self._thermal_model.export_braking_samples()
         thermal["room_observations_v1"] = self._external_heat.export_observations()
@@ -515,6 +519,7 @@ class PumpSteerSensor(RestoreEntity):
                     else None,
                     **({"declared_receiver": receiver} if receiver else {}),
                     **budget,
+                    **memory,
                     "thermal_shadow": shadow,
                     "thermal_model": thermal,
                     _RESTORE_WAS_BRAKING: self.was_braking,
@@ -619,6 +624,22 @@ class PumpSteerSensor(RestoreEntity):
                 if _RESTORE_LAST_CONTROL_T in data
                 else self._brake_last_t
             )
+            if (
+                "control_basis" in data
+                and _RESTORE_LAST_CONTROL_T in data
+                and self._last_control_t
+                and self._last_control_t.timestamp() <= now.timestamp()
+            ):
+                self._control_memory = {
+                    key: data.get(key)
+                    for key in (
+                        "control_basis",
+                        "pi_integral",
+                        "preheat_ramp",
+                        "heps_brake",
+                    )
+                }
+                self._resume_pending = True
             # Restore only spent time. A fresh price plan must qualify any new
             # output. Never charge the downtime or resume a previous command.
             if self._control_strategy == STRATEGY_HEPS:
@@ -630,7 +651,7 @@ class PumpSteerSensor(RestoreEntity):
                     self._heps_preheat_block_end = end
                     self._heps_preheat_used_minutes = used
             self._controller_held = True
-            self._restored_ramp_pending = (
+            self._restored_ramp_pending = self._control_strategy == STRATEGY_BASE and (
                 self._brake_ramp > 0 or self._was_braking_last_cycle
             )
             thermal = data.get("thermal_model")
@@ -695,6 +716,8 @@ class PumpSteerSensor(RestoreEntity):
         self._external_heat.restore_observations(
             thermal_data.get("room_observations_v1"), now
         )
+        if not self._resume_pending:
+            self._external_heat.discard_pending_references()
 
         try:
             legacy_clean = self._attributes.pop("thermal_clean_sessions_json", None)
@@ -1620,6 +1643,7 @@ class PumpSteerSensor(RestoreEntity):
         *,
         reason_code: str | None = None,
     ) -> None:
+        self._resume_brake = 0.0
         self._thermal_model.cancel_validation_session()
         self._thermal_learning_active = False
         self._external_heat.interrupt_replacement(
@@ -1680,8 +1704,65 @@ class PumpSteerSensor(RestoreEntity):
             "missing_sensor" if reason_code == "missing_temperatures" else "safe_mode"
         )
 
+    def _control_basis(self, cfg, target, aggressiveness):
+        # Store only a fingerprint, never receiver templates or private options.
+        inputs = self._temperature_cycle
+        if not inputs or not inputs.complete_indoor:
+            return None
+        basis = [
+            cfg,
+            self._control_strategy,
+            target,
+            aggressiveness,
+            inputs.source_identity,
+        ]
+        try:
+            encoded = json.dumps(basis, sort_keys=True, allow_nan=False)
+        except (ValueError, TypeError):
+            # An unsupported option may disable restore, never live control.
+            return None
+        return hashlib.sha256(encoded.encode()).hexdigest()
+
+    def _resume_control(self, cfg, target, aggressiveness, now):
+        """Consume once, after normal input validation and before any PI preview."""
+        self._resume_pending = False
+        saved = self._control_memory
+        basis = self._control_basis(cfg, target, aggressiveness)
+        raw = saved.get("pi_integral")
+        clamp = float(cfg.get("pid_integral_clamp", PID_INTEGRAL_CLAMP))
+        integral = safe_float(raw, -clamp, clamp) if type(raw) in (float, int) else None
+        if (
+            not basis
+            or basis != saved.get("control_basis")
+            or integral is None
+            or self._controller_state_expired(now)
+            or self._last_control_t.timestamp() > now.timestamp()
+        ):
+            self._discard_memory()
+            self._brake_last_t = None
+            self._brake_last_expensive_t = None
+            self._brake_ramp = 0.0
+            self._was_braking_last_cycle = False
+            return
+        self._pi.restore_integral(integral)
+        self._prev_aggressiveness = aggressiveness
+        brake = saved.get("heps_brake")
+        if type(brake) in (float, int):
+            self._resume_brake = safe_float(brake, 0, 1) or 0.0
+        if self._control_strategy == STRATEGY_BASE:
+            preheat = saved.get("preheat_ramp")
+            if type(preheat) in (float, int):
+                self._preheat_ramp = safe_float(preheat, 0, 1) or 0.0
+
+    def _discard_memory(self):
+        self._control_memory = {}
+        self._resume_pending = False
+        self._resume_brake = 0.0
+        self._external_heat.discard_pending_references()
+
     def _reset_controller_state(self, now: datetime) -> None:
         """Clear PI memory and brake/preheat ramps (clean controller start)."""
+        self._discard_memory()
         self._restored_ramp_pending = False
         self._pi.reset(now)
         self._pi_precool_paused = False
@@ -2511,6 +2592,8 @@ class PumpSteerSensor(RestoreEntity):
             )
             return
 
+        if self._resume_pending:
+            self._resume_control(cfg, target, aggressiveness, now)
         adaptive = cfg.get("adaptive_control_enabled") is True
         if strategy == STRATEGY_BASE and not adaptive:
             self._experience.start = None
@@ -3425,9 +3508,14 @@ class PumpSteerSensor(RestoreEntity):
             indoor, target, preheat_headroom
         )
 
-        # Direct safety/comfort overrides (Codex condition 1): guards ALWAYS take
-        # precedence over actually applied control, including when desired_strength
-        # has the opposite sign while the ramp has not yet crossed zero.
+        # Only a newly confirmed brake may inherit progress. No saved boost.
+        if decision.desired_strength > 0 and self._resume_brake:
+            self._heps_applied = min(
+                decision.desired_strength * comfort_factor,
+                self._resume_brake,
+            )
+        self._resume_brake = 0.0
+        # Comfort guards still take precedence across a change of direction.
         prev_applied = self._heps_applied
         brake_blocked = indoor <= comfort_floor
         # Reserve one complete output interval to deliver the neutral signal.
@@ -3742,6 +3830,13 @@ class PumpSteerSensor(RestoreEntity):
                 pi_demand + preheat_boost_c,
             ),
             "heps_replacement_offset_c": round(replacement, 3),
+            "heps_replacement_reason": (
+                "price"
+                if self._heps_applied or decision.desired_strength
+                else self._external_heat.replacement_reason
+            )
+            if ext_heat_control_enabled and not holiday
+            else None,
             "price_offset_c": round(price_offset_c, 2),
             "brake_factor": round(max(0.0, self._heps_applied), 3),
             "comfort_floor_c": round(comfort_floor, 2),
@@ -4705,6 +4800,17 @@ class PumpSteerSensor(RestoreEntity):
             )
             log_event("SAFE_MODE_EXIT", new_mode=mode)
             self._safe_mode_warned = False
+        self._resume_brake = 0.0
+        self._control_memory = {
+            "control_basis": self._control_basis(
+                self._cfg(),
+                extra.get("target_temperature"),
+                extra.get("aggressiveness"),
+            ),
+            "pi_integral": self._pi.integral,
+            "preheat_ramp": self._preheat_ramp,
+            "heps_brake": max(0.0, self._heps_applied),
+        }
         self._last_control_t = now
         self._controller_held = False
         self._state = round(fake_temp, 1)

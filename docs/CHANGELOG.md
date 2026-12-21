@@ -15,6 +15,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.16] — Short restart continuity
+
+- Keep bounded PI memory and qualified ramp progress in existing HA restore data. Adapt the integral and derivative restart handling from JohanAlvedal/PumpSteer #322 and #323. Require a matching control context and fresh inputs. Older snapshots without this context start PI cold.
+- Retain the fireplace replacement baseline only for a requalified episode. Explain net suppression and additional compensation in the panel. No change to detection thresholds, gains or receiver safety.
+
 ## [3.4.1-beta.15] — Strict control/uncertainty separation and residual spread guard
 
 - Add explicit `control_guard` and `uncertain_heat` fields on `ExternalHeatState` so passive `source_uncertain` never activates PI anti-windup alongside weak attributed afterheat (`gain < 0.35 °C`) while continuing to pause passive `ThermalModel` fitting.

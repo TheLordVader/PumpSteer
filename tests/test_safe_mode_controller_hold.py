@@ -287,3 +287,80 @@ def test_normal_day_still_uses_today_and_tomorrow():
     assert len(prices) == 192
     assert slot == 48
     assert sensor._current_price == pytest.approx(1.48)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "none",
+        "expired",
+        "future",
+        "invalid",
+        "target",
+        "weights",
+        "gain",
+        "missing_time",
+        "missing_basis",
+    ],
+)
+def test_restart_memory_requires_same_live_control(monkeypatch, change):
+    from homeassistant.helpers import restore_state
+
+    monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
+    old, states = _sensor()
+    states["sensor.indoor"].state = "22"
+    old._pi.restore_integral(-4)
+    _cycle(old, monkeypatch, 10)
+    stored = old.extra_restore_state_data.as_dict()
+    assert stored["pi_integral"] < -4
+    if change in ("expired", "future"):
+        stored["last_control_t"] = (
+            BASE + timedelta(minutes=-25 if change == "expired" else 15)
+        ).isoformat()
+    if change == "invalid":
+        stored["pi_integral"] = True
+    if change == "missing_time":
+        stored.pop("last_control_t")
+    if change == "missing_basis":
+        stored.pop("control_basis")
+    sensor, states = _restarted(monkeypatch, stored)
+    states["sensor.indoor"].state = "22"
+    if change == "target":
+        sensor._config_entry.options["target_temperature"] = 20
+    if change == "gain":
+        sensor._config_entry.options["pid_kp"] = 5
+    if change == "weights":
+        sensor._config_entry.options["indoor_temp_entity_2"] = "sensor.other"
+    _cycle(sensor, monkeypatch, 12)
+    if change == "none":
+        assert sensor._pi.integral == pytest.approx(stored["pi_integral"] - PID_KI)
+    else:
+        assert abs(sensor._pi.integral) < 0.2
+
+
+def test_restart_derivative_starts_on_second_sample():
+    from custom_components.pumpsteer.control import PIController
+
+    pi = PIController()
+    pi.restore_integral(-3)
+    first = pi.compute(20, 21, 0, 1, BASE, kp=2, ki=0, kd=4)
+    second = pi.compute(20, 22, 0, 1, BASE + timedelta(minutes=1), kp=2, ki=0, kd=4)
+    assert (first.offset, second.offset) == (5, 11)
+
+
+def test_two_short_restarts_preserve_saturated_pi_in_pure_pi(monkeypatch):
+    from homeassistant.helpers import restore_state
+
+    monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
+    sensor, states = _sensor()
+    sensor._config_entry.options["aggressiveness"] = 0
+    states["sensor.indoor"].state = "22"
+    _cycle(sensor, monkeypatch, 0)
+    sensor._pi.restore_integral(-6)
+    for minute in (1, 4, 7):
+        sample = _cycle(sensor, monkeypatch, minute)
+        assert sample["pi_i_term"] == -6
+        saved = sensor.extra_restore_state_data.as_dict()
+        sensor, states = _restarted(monkeypatch, saved)
+        sensor._config_entry.options["aggressiveness"] = 0
+        states["sensor.indoor"].state = "22"

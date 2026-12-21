@@ -390,6 +390,7 @@ class ExternalHeatTracker:
     def __init__(self) -> None:
         self._pending_rooms = {}
         self._restart_ts = 0.0
+        self.replacement_reason = None
         self._indoor_identity = None
         self._replacement_recovery: dict[str, tuple[float, float, float]] = {}
         self._profiles: dict[str, ExternalSourceProfile] = {}
@@ -461,9 +462,14 @@ class ExternalHeatTracker:
                 self.interrupt_replacement(keep_pending=True)
             self._indoor_identity = identity
 
+    def discard_pending_references(self):
+        for row in self._pending_rooms.values():
+            row.pop("replacement_start", None)
+
     def interrupt_replacement(self, *, keep_pending=False):
         self._replacement_recovery.clear()
         if not keep_pending:
+            self.discard_pending_references()
             for row in self._pending_rooms.values():
                 row.pop("recovery", None)
         for room in self._rooms.values():
@@ -474,6 +480,7 @@ class ExternalHeatTracker:
         self, state, now, indoor, target, kp, pi_demand, room_margin, limit
     ):
         """Apply one heat replacement for the observed rise of the house."""
+        self.replacement_reason = "no_source"
         fireplaces = state.fireplace_gains_c
         timestamp = now.timestamp()
         for source, (end, old_target, shortfall) in list(
@@ -505,6 +512,8 @@ class ExternalHeatTracker:
                 episode.replacement_start_indoor = max(indoor, episode.start_indoor)
             spread = max(spread, indoor - episode.replacement_start_indoor)
 
+        if fireplaces:
+            self.replacement_reason = "limit" if limit <= 0 else "spread"
         if not fireplaces or limit <= 0 or spread <= 0:
             return 0.0
 
@@ -516,6 +525,9 @@ class ExternalHeatTracker:
         # conservative contribution and credit the PI reduction once.
         remaining = kp * max(fireplaces.values()) + min(0.0, pi_demand)
         offset = max(0.0, min(limit, kp * headroom, remaining))
+        self.replacement_reason = (
+            "applied" if offset > 0 else ("comfort" if headroom <= 0 else "pi")
+        )
         if offset > 0:
             for source in fireplaces:
                 if source not in self._replacement_recovery:
@@ -546,6 +558,8 @@ class ExternalHeatTracker:
                     "peak_ts": ep.peak_ts if ep else room.history[-1][0],
                     "firing": bool(ep and ep.firing),
                 }
+                if ep and ep.replacement_start_indoor is not None:
+                    rows[sid]["replacement_start"] = ep.replacement_start_indoor
                 if room.competing_peak > 0:
                     rows[sid]["competing_peak"] = room.competing_peak
                     if room.competing_until_ts > 0:
@@ -638,6 +652,9 @@ class ExternalHeatTracker:
                 interrupted=True,
                 afterheat_min_local=None if is_firing else r.temp_c,
             )
+            reference = row.get("replacement_start")
+            if type(reference) in (float, int) and 0 < reference < 50:
+                st.episode.replacement_start_indoor = reference
         # Resume monitoring only while the original window and comfort basis hold.
         recovery = row.get("recovery")
         if (

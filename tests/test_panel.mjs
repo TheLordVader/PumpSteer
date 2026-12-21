@@ -610,6 +610,9 @@ test("the indoor card separates detected heat, residual heat and applied replace
     assert.ok(hero().includes(language === "sv" ? "&lt;0,1 °C" : "&lt;0.1 °C"));
     attrs.heps_replacement_offset_c = 0;
     assert.ok(hero().includes(pending));
+    Object.assign(attrs, {heps_replacement_reason:"pi", outdoor_temperature:2, fake_outdoor_temperature:6.7, heating_demand_c:-4.7});
+    assert.ok(hero().includes(language === "sv" ? "PI täcker" : "PI already"));
+    assert.ok(hero().includes(language === "sv" ? "Värmedämpning" : "Heating reduction"));
     attrs.restored = true;
     html = hero();
     assert.ok(!html.includes(active));

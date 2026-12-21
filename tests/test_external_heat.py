@@ -1113,7 +1113,10 @@ def test_switch_replacement_during_fire(request, monkeypatch, afterheat):
 
 
 @pytest.mark.parametrize("tail", [False, True])
-def test_fire_restart_requalifies_live_heat_and_rebases_pi(request, monkeypatch, tail):
+@pytest.mark.parametrize("valid_memory", [True, False])
+def test_fire_restart_requalifies_live_heat_and_retains_reference(
+    request, monkeypatch, tail, valid_memory
+):
     from homeassistant.helpers import restore_state
     from test_adaptive_storage import boot
 
@@ -1153,6 +1156,8 @@ def test_fire_restart_requalifies_live_heat_and_rebases_pi(request, monkeypatch,
     assert before[phase] and before["heps_replacement_offset_c"] > 0
     monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
     data = json.loads(json.dumps(sensor.extra_restore_state_data.as_dict()))
+    if not valid_memory:
+        data["control_basis"] = "changed"
     sensor = PumpSteerSensor(sensor.hass, entry)
     _set_intervals(sensor, [1.5] * 40, clock[0])
     clock[0] += timedelta(minutes=1)
@@ -1194,7 +1199,13 @@ def test_fire_restart_requalifies_live_heat_and_rebases_pi(request, monkeypatch,
         == data["thermal_model"]["room_observations_v1"]["stove"]["last"]
     )
     resumed = cycle(21.4, stove)
-    assert resumed[phase] and resumed["heps_replacement_offset_c"] == 0
+    assert resumed[phase]
+    if valid_memory:
+        assert resumed["heps_replacement_offset_c"] == pytest.approx(0.96)
+        assert resumed["pi_i_term"] <= before["pi_i_term"]
+    else:
+        assert resumed["heps_replacement_offset_c"] == 0
+        assert resumed["heps_replacement_reason"] == "spread"
     assert not sensor._external_heat.awaiting_observations
     assert sensor._external_heat._replacement_recovery
     assert cycle(21.55, stove)["heps_replacement_offset_c"] > 0

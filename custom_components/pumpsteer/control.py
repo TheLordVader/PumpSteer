@@ -43,7 +43,7 @@ class PIController:
     def __init__(self) -> None:
         self._integral: float = 0.0
         self._last_time: Optional[datetime] = None
-        self._last_error: float = 0.0
+        self._last_error: Optional[float] = 0.0
 
     def reset(self, now: datetime) -> None:
         """Reset controller state (on mode switch or safe mode entry)."""
@@ -51,6 +51,16 @@ class PIController:
         self._last_time = now
         self._last_error = 0.0
         _LOGGER.debug("PIController reset")
+
+    @property
+    def integral(self) -> float:
+        return self._integral
+
+    def restore_integral(self, integral: float) -> None:
+        """Resume on a normal first step without a derivative across downtime."""
+        self._integral = integral
+        self._last_time = None
+        self._last_error = None
 
     def restart_clock(self, now: datetime) -> None:
         """Keep the integral but restart the time base.
@@ -86,7 +96,7 @@ class PIController:
         error = target_temp - indoor_temp
         p_term = kp * error
         d_term = 0.0
-        if kd > 0 and dt_minutes > 0:
+        if kd > 0 and dt_minutes > 0 and self._last_error is not None:
             d_term = kd * (error - self._last_error) / dt_minutes
         raw_output = -(p_term + integral + d_term + feedforward_bias)
         clamped = max(-output_clamp, min(output_clamp, raw_output))

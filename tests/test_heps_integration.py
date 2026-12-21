@@ -922,3 +922,38 @@ def test_restart_does_not_buy_a_second_preheat_budget(request, monkeypatch):
         {"heps_peak_start": saved["heps_peak_end"]},
     ):
         assert restart({**saved, **bad})._heps_preheat_used_minutes == 0
+
+
+def test_restart_brake_requires_new_price_and_comfort(request, monkeypatch):
+    from homeassistant.helpers import restore_state
+    from test_adaptive_storage import boot
+
+    monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+    high = [5.0] * 8 + [1.0] * 16
+    for _ in range(6):
+        clock[0] += timedelta(minutes=1)
+        for key in ("sensor.indoor", "sensor.outdoor"):
+            states[key].last_reported = clock[0]
+        _set_intervals(sensor, high, clock[0])
+        asyncio.run(sensor.async_update())
+    saved = json.loads(json.dumps(sensor.extra_restore_state_data.as_dict()))
+    assert saved["heps_brake"] > 0.15
+    for prices, indoor, resume in [
+        (high, 21, True),
+        ([1] * 24, 21, False),
+        (high, 18, False),
+    ]:
+        new = PumpSteerSensor(sensor.hass, sensor._config_entry)
+        boot(new, monkeypatch, saved)
+        assert not new._heps_applied
+        clock[0] += timedelta(minutes=1)
+        states["sensor.indoor"].state = str(indoor)
+        for key in ("sensor.indoor", "sensor.outdoor"):
+            states[key].last_reported = clock[0]
+        _set_intervals(new, prices, clock[0])
+        asyncio.run(new.async_update())
+        if resume:
+            assert new._heps_applied >= saved["heps_brake"]
+        else:
+            assert new._heps_applied == 0
