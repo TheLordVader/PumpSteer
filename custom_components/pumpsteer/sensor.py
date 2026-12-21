@@ -247,6 +247,7 @@ class PumpSteerSensor(RestoreEntity):
         )
         self._ohmigo_last_push = None
         self._ohmigo_safe_sent = False
+        self._ohmigo_provisional = None
         self._temperature_reported_after: Optional[datetime] = None
         self._remove_start_listener = None
         self._temperature_unloaded = False
@@ -304,7 +305,7 @@ class PumpSteerSensor(RestoreEntity):
         self._was_braking_last_cycle: bool = False
         self._last_control_t: Optional[datetime] = None
         self._control_memory = {}
-        self._resume_pending = False
+        self._resume_from = None
         self._resume_brake = 0.0
         self._controller_held = False
         self._restored_ramp_pending = False
@@ -463,7 +464,7 @@ class PumpSteerSensor(RestoreEntity):
         # HA may request its Base snapshot even while adaptation is disabled.
         experience = self._recovery_snapshot
         preheat_experience = self._experience_snapshot
-        last_control = self._last_control_t
+        last_control = self._resume_from or self._last_control_t
         memory = self._control_memory.copy()
         thermal = self._thermal_restore_attributes()
         thermal["braking_samples"] = self._thermal_model.export_braking_samples()
@@ -639,7 +640,7 @@ class PumpSteerSensor(RestoreEntity):
                         "heps_brake",
                     )
                 }
-                self._resume_pending = True
+                self._resume_from = self._last_control_t
             # Restore only spent time. A fresh price plan must qualify any new
             # output. Never charge the downtime or resume a previous command.
             if self._control_strategy == STRATEGY_HEPS:
@@ -716,7 +717,7 @@ class PumpSteerSensor(RestoreEntity):
         self._external_heat.restore_observations(
             thermal_data.get("room_observations_v1"), now
         )
-        if not self._resume_pending:
+        if not self._resume_from:
             self._external_heat.discard_pending_references()
 
         try:
@@ -1725,19 +1726,21 @@ class PumpSteerSensor(RestoreEntity):
 
     def _resume_control(self, cfg, target, aggressiveness, now):
         """Consume once, after normal input validation and before any PI preview."""
-        self._resume_pending = False
+        # Partial coverage can run live PI, but cannot establish a changed
+        # composition. Never refresh the original hold from those live cycles.
+        elapsed = now.timestamp() - self._resume_from.timestamp()
+        if not 0 <= elapsed <= SAFE_MODE_STATE_HOLD_SECONDS:
+            self._discard_memory()
+            return
+        if not self._temperature_cycle.complete_indoor:
+            return
+        self._resume_from = None
         saved = self._control_memory
         basis = self._control_basis(cfg, target, aggressiveness)
         raw = saved.get("pi_integral")
         clamp = float(cfg.get("pid_integral_clamp", PID_INTEGRAL_CLAMP))
         integral = safe_float(raw, -clamp, clamp) if type(raw) in (float, int) else None
-        if (
-            not basis
-            or basis != saved.get("control_basis")
-            or integral is None
-            or self._controller_state_expired(now)
-            or self._last_control_t.timestamp() > now.timestamp()
-        ):
+        if not basis or basis != saved.get("control_basis") or integral is None:
             self._discard_memory()
             self._brake_last_t = None
             self._brake_last_expensive_t = None
@@ -1756,7 +1759,7 @@ class PumpSteerSensor(RestoreEntity):
 
     def _discard_memory(self):
         self._control_memory = {}
-        self._resume_pending = False
+        self._resume_from = None
         self._resume_brake = 0.0
         self._external_heat.discard_pending_references()
 
@@ -1900,12 +1903,23 @@ class PumpSteerSensor(RestoreEntity):
             # A missing outdoor value or a guarded rejection is not a write.
             safe = self._attributes.get("mode") == MODE_SAFE
             last = self._ohmigo_last_push
+            provisional = safe or self._resume_from is not None
+            # Only correct a successful fallback write. Compare receiver units,
+            # not raw PI values, and keep the normal interval for equal commands.
+            recover = not provisional and self._ohmigo_provisional is not None
+            if recover:
+                setpoint = ohmigo_setpoint(
+                    fake_temp, uses_tenths(self.hass, self._config_entry, cfg)
+                )
+                if setpoint == self._ohmigo_provisional:
+                    self._ohmigo_provisional = None
+                    recover = False
             pushed = await async_push_ohmigo(
                 self.hass,
                 self._config_entry,
                 fake_temp,
                 last,
-                safety_transition=safe and not self._ohmigo_safe_sent,
+                safety_transition=(safe and not self._ohmigo_safe_sent) or recover,
                 temperature_check=check,
                 temperature_sources=(
                     self._temperature_cycle.guard_sources
@@ -1915,6 +1929,13 @@ class PumpSteerSensor(RestoreEntity):
             )
             if pushed is not None and pushed is not last:
                 self._ohmigo_safe_sent = safe
+                self._ohmigo_provisional = (
+                    ohmigo_setpoint(
+                        fake_temp, uses_tenths(self.hass, self._config_entry, cfg)
+                    )
+                    if provisional
+                    else None
+                )
             self._ohmigo_last_push = pushed
         if not check():
             await self._temperature_interrupted(cfg)
@@ -2592,7 +2613,7 @@ class PumpSteerSensor(RestoreEntity):
             )
             return
 
-        if self._resume_pending:
+        if self._resume_from:
             self._resume_control(cfg, target, aggressiveness, now)
         adaptive = cfg.get("adaptive_control_enabled") is True
         if strategy == STRATEGY_BASE and not adaptive:
@@ -4801,16 +4822,17 @@ class PumpSteerSensor(RestoreEntity):
             log_event("SAFE_MODE_EXIT", new_mode=mode)
             self._safe_mode_warned = False
         self._resume_brake = 0.0
-        self._control_memory = {
-            "control_basis": self._control_basis(
-                self._cfg(),
-                extra.get("target_temperature"),
-                extra.get("aggressiveness"),
-            ),
-            "pi_integral": self._pi.integral,
-            "preheat_ramp": self._preheat_ramp,
-            "heps_brake": max(0.0, self._heps_applied),
-        }
+        if not self._resume_from:
+            self._control_memory = {
+                "control_basis": self._control_basis(
+                    self._cfg(),
+                    extra.get("target_temperature"),
+                    extra.get("aggressiveness"),
+                ),
+                "pi_integral": self._pi.integral,
+                "preheat_ramp": self._preheat_ramp,
+                "heps_brake": max(0.0, self._heps_applied),
+            }
         self._last_control_t = now
         self._controller_held = False
         self._state = round(fake_temp, 1)

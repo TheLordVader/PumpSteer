@@ -164,3 +164,17 @@ def test_safe_mode_preserves_independent_output_intervals(setup_sensor):
     asyncio.run(sensor.async_update())
     assert len(sensor.hass.services.calls) == 3
     assert sensor._ohmigo_last_push == clock[0]
+
+
+def test_recovery_with_same_rounded_setpoint_keeps_schedule(setup_sensor):
+    sensor, states, clock = setup_sensor
+    states["sensor.indoor"].state = "unavailable"
+    asyncio.run(sensor.async_update())
+    before = list(sensor.hass.services.calls)
+    assert any(d == "number" for d, _, _ in before)
+    states["sensor.indoor"].state = "21"
+    clock[0] += timedelta(seconds=30)
+    asyncio.run(sensor._set_state(-3.4, MODE_PI, {}, clock[0]))
+    clock[0] += timedelta(seconds=30)
+    asyncio.run(sensor._set_state(-5, MODE_PI, {}, clock[0]))
+    assert sensor.hass.services.calls == before

@@ -15,6 +15,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.17] — Staggered room recovery
+
+- Keep a dated restart snapshot pending while only some rooms report. Continue live control with available rooms, without extending the original hold or crediting incomplete fireplace evidence.
+- Correct a changed Ohmigo setpoint once on recovery from a safety write or provisional restart output. Keep normal keepalives, receiver checks and the independent generic output interval.
+
 ## [3.4.1-beta.16] — Short restart continuity
 
 - Keep bounded PI memory and qualified ramp progress in existing HA restore data. Adapt the integral and derivative restart handling from JohanAlvedal/PumpSteer #322 and #323. Require a matching control context and fresh inputs. Older snapshots without this context start PI cold.

@@ -925,11 +925,24 @@ def test_restart_does_not_buy_a_second_preheat_budget(request, monkeypatch):
 
 
 def test_restart_brake_requires_new_price_and_comfort(request, monkeypatch):
+    _brake_recovery(request, monkeypatch, False)
+
+
+def test_restart_brake_after_partial_coverage(request, monkeypatch):
+    _brake_recovery(request, monkeypatch, True)
+
+
+def _brake_recovery(request, monkeypatch, staggered):
     from homeassistant.helpers import restore_state
     from test_adaptive_storage import boot
 
     monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
     sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+    if staggered:
+        sensor._config_entry.options["indoor_temp_entity_2"] = "sensor.second"
+        states["sensor.second"] = SimpleNamespace(
+            state="21", attributes={}, last_reported=clock[0]
+        )
     high = [5.0] * 8 + [1.0] * 16
     for _ in range(6):
         clock[0] += timedelta(minutes=1)
@@ -948,6 +961,18 @@ def test_restart_brake_requires_new_price_and_comfort(request, monkeypatch):
         boot(new, monkeypatch, saved)
         assert not new._heps_applied
         clock[0] += timedelta(minutes=1)
+        if staggered:
+            states["sensor.second"].state = "unavailable"
+            states["sensor.indoor"].state = "21"
+            _set_intervals(new, [1.0] * 24, clock[0])
+            asyncio.run(new.async_update())
+            assert (
+                new.extra_restore_state_data.as_dict()["heps_brake"]
+                == saved["heps_brake"]
+            )
+            clock[0] += timedelta(seconds=30)
+            states["sensor.second"].state = str(indoor)
+            states["sensor.second"].last_reported = clock[0]
         states["sensor.indoor"].state = str(indoor)
         for key in ("sensor.indoor", "sensor.outdoor"):
             states[key].last_reported = clock[0]
@@ -957,3 +982,128 @@ def test_restart_brake_requires_new_price_and_comfort(request, monkeypatch):
             assert new._heps_applied >= saved["heps_brake"]
         else:
             assert new._heps_applied == 0
+
+
+def _restart_rooms(request, monkeypatch):
+    from homeassistant.helpers import restore_state
+    from test_adaptive_storage import boot
+
+    monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+    entry = sensor._config_entry
+    entry.options.update(
+        target_temperature=18.0,
+        ohmigo_interval_minutes=5,
+        indoor_temp_entity_2="sensor.b",
+        indoor_temp_entity_3="sensor.c",
+        indoor_temp_weight_1=60,
+        indoor_temp_weight_2=30,
+        indoor_temp_weight_3=10,
+    )
+    states["number.ohmigo_test"].attributes = {
+        "unit_of_measurement": "°C",
+        "step": 0.1,
+        "min": -40,
+        "max": 40,
+    }
+    rooms = ("sensor.indoor", "sensor.b", "sensor.c")
+
+    def cycle(seconds, count):
+        clock[0] += timedelta(seconds=seconds)
+        for i, k in enumerate(rooms):
+            states[k] = SimpleNamespace(
+                state="18.4" if i < count else "unavailable",
+                attributes={},
+                last_reported=clock[0],
+            )
+        states["sensor.outdoor"].state = "2.4"
+        states["sensor.outdoor"].last_reported = clock[0]
+        _set_intervals(sensor, [1.5] * 32, clock[0])
+        asyncio.run(sensor.async_update())
+        return sensor.extra_state_attributes
+
+    def restart():
+        nonlocal sensor
+        saved = json.loads(json.dumps(sensor.extra_restore_state_data.as_dict()))
+        sensor = PumpSteerSensor(sensor.hass, entry)
+        boot(sensor, monkeypatch, saved)
+        sensor.hass.services.calls.clear()
+        return sensor
+
+    sensor._pi.restore_integral(-6)
+    assert cycle(0, 3)["pi_i_term"] == -6
+    return restart(), cycle, restart
+
+
+def test_staggered_restart_rejoins_saved_pi_and_receiver(request, monkeypatch):
+    for count, expected in [(3, [9.4]), (0, [2.4, 9.4]), (2, [3.4, 9.4])]:
+        sensor, cycle, _ = _restart_rooms(request, monkeypatch)
+        first = cycle(10, count)
+        second = cycle(30, 3)
+
+        def writes():
+            return [
+                data["value"]
+                for domain, _, data in sensor.hass.services.calls
+                if domain == "number"
+            ]
+
+        assert writes() == expected
+        assert not any(d == "test_output" for d, _, _ in sensor.hass.services.calls)
+        if count == 2:
+            assert first["mode"] == MODE_PI
+        assert second["pi_i_term"] == -6
+        assert second["fake_outdoor_temperature"] == 9.4
+        later = cycle(270, 3)
+        assert later["pi_i_term"] == -6
+        assert writes() == expected + ([9.4] if count == 3 else [])
+
+
+def test_partial_restart_then_reload_before_complete(request, monkeypatch):
+    _, cycle, restart = _restart_rooms(request, monkeypatch)
+    cycle(10, 1)
+    restart()
+    cycle(10, 2)
+    assert cycle(10, 3)["pi_i_term"] == -6
+
+
+def test_partial_restart_preserves_age_across_reload_and_expires(request, monkeypatch):
+    sensor, cycle, restart = _restart_rooms(request, monkeypatch)
+    original = sensor.extra_restore_state_data.as_dict()
+    for _ in range(5):
+        attrs = cycle(300, 2)
+        assert attrs["mode"] == MODE_PI and -1 < attrs["pi_i_term"] < 0
+    data = sensor.extra_restore_state_data.as_dict()
+    assert data["last_control_t"] == original["last_control_t"]
+    assert data["pi_integral"] == -6
+    sensor = restart()
+    cycle(60, 2)
+    assert cycle(300, 3)["pi_i_term"] > -1
+
+
+def test_partial_restart_rechecks_basis(request, monkeypatch):
+    sensor, cycle, restart = _restart_rooms(request, monkeypatch)
+    cycle(10, 2)
+    sensor = restart()
+    sensor._config_entry.options["target_temperature"] = 19
+    assert cycle(30, 3)["pi_i_term"] > 0
+    sensor._config_entry.options["target_temperature"] = 18
+    assert cycle(30, 3)["pi_i_term"] > -1
+
+
+def test_recovery_retries_failed_write_without_replaying_old_value(
+    request, monkeypatch
+):
+    sensor, cycle, _ = _restart_rooms(request, monkeypatch)
+    cycle(10, 0)
+    service = sensor.hass.services
+    original = service.async_call
+    service.async_call = AsyncMock(side_effect=RuntimeError("delivery failed"))
+    cycle(30, 3)
+    service.async_call = original
+    sensor._config_entry.options["target_temperature"] = 19
+    current = cycle(30, 3)
+    cycle(30, 3)
+    numbers = [d["value"] for domain, _, d in service.calls if domain == "number"]
+    assert numbers == [2.4, current["fake_outdoor_temperature"]]
+    assert numbers[-1] != 9.4

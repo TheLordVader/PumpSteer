@@ -1113,9 +1113,10 @@ def test_switch_replacement_during_fire(request, monkeypatch, afterheat):
 
 
 @pytest.mark.parametrize("tail", [False, True])
+@pytest.mark.parametrize("staggered", [True, False])
 @pytest.mark.parametrize("valid_memory", [True, False])
 def test_fire_restart_requalifies_live_heat_and_retains_reference(
-    request, monkeypatch, tail, valid_memory
+    request, monkeypatch, tail, valid_memory, staggered
 ):
     from homeassistant.helpers import restore_state
     from test_adaptive_storage import boot
@@ -1132,7 +1133,10 @@ def test_fire_restart_requalifies_live_heat_and_retains_reference(
     )
     _set_intervals(sensor, [1.5] * 40, clock[0])
 
-    def cycle(indoor, stove, *, report=True):
+    if staggered:
+        entry.options["indoor_temp_entity_2"] = "sensor.other"
+
+    def cycle(indoor, stove, *, report=True, partial=False):
         clock[0] += timedelta(minutes=5)
         for key, value in (("indoor", indoor), ("stove", stove), ("outdoor", 2)):
             if key == "stove" and not report:
@@ -1143,6 +1147,14 @@ def test_fire_restart_requalifies_live_heat_and_retains_reference(
                 last_reported=clock[0],
                 last_updated=clock[0],
                 last_changed=clock[0],
+            )
+        if staggered:
+            states["sensor.other"] = SimpleNamespace(
+                state="unavailable" if partial else str(indoor),
+                attributes={},
+                last_reported=clock[0],
+                last_changed=clock[0],
+                last_updated=clock[0],
             )
         asyncio.run(sensor.async_update())
         return sensor.extra_state_attributes
@@ -1187,7 +1199,7 @@ def test_fire_restart_requalifies_live_heat_and_retains_reference(
         assert not sensor._external_heat._replacement_recovery
     else:
         boot(sensor, monkeypatch, data)
-    waiting = cycle(21.4, stove, report=False)
+    waiting = cycle(21.4, stove, report=staggered, partial=staggered)
     assert (
         not waiting["external_heat_active"] and not waiting["external_heat_afterheat"]
     )

@@ -191,6 +191,15 @@ async def main():
         assert calls[n] == "number_applied"
         assert ready()
         result["scenarios"].append("safe_transition_once_with_guard")
+        n = len(calls)
+        hass.states.async_set("sensor.indoor", "22", {"unit_of_measurement": "°C"})
+        for _ in range(3):
+            await sensor.async_update()
+            await hass.async_block_till_done()
+        assert calls[n:].count("number_applied") == 1, calls[n:]
+        assert applied[0] != (1.6 if tenths else 1.5)
+        assert ready()
+        result["scenarios"].append("normal_recovery_once_with_guard")
         result["calls"] = calls
         result["physical_ack_verified"] = False
         print(json.dumps(result, indent=2))

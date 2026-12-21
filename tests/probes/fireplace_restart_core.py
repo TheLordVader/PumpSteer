@@ -161,7 +161,14 @@ async def main(config):
             return_value=restore_state.RestoredExtraData(loaded)
         )
         resumed.async_get_last_state = AsyncMock(return_value=None)
+        report("room_b", "unavailable")
         await resumed.async_added_to_hass()
+        await resumed.async_update()
+        assert resumed.extra_state_attributes["mode"] == "normal"
+        assert (
+            resumed.extra_restore_state_data.as_dict()["pi_integral"]
+            == memory["pi_integral"]
+        )
         for key in ("room_a", "room_b", "stove", "outdoor"):
             report(key, 2 if key == "outdoor" else 21.2)
         await resumed.async_update()
