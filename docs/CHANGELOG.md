@@ -15,6 +15,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.18] — Optional active output ceiling
+
+- Advanced options can limit simulated outdoor temperature independently of summer mode. The default remains 25 °C. Safety and summer passthrough retain real temperatures.
+- Show a binding ceiling and account for the available price shift and fireplace headroom. No storage migration. Older versions ignore the ceiling.
+
 ## [3.4.1-beta.17] — Staggered room recovery
 
 - Keep a dated restart snapshot pending while only some rooms report. Continue live control with available rooms, without extending the original hold or crediting incomplete fireplace evidence.

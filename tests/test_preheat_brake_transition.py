@@ -190,3 +190,46 @@ def test_the_next_price_phase_starts_with_a_fresh_brake_ramp(monkeypatch):
     assert _cycle(sensor, monkeypatch, 180)["mode"] == "braking"
     assert sensor._brake_ramp == pytest.approx(2 / 15)
     assert sensor._was_braking_last_cycle is True
+
+
+@pytest.mark.parametrize(
+    "phase,minute,forecast",
+    [
+        ("pre_braking", 45, None),
+        ("braking", 60, None),
+        ("precool", 0, [25.0] * 6),
+        ("preheating", 90, [0.0] * 6),
+    ],
+)
+def test_base_ceiling_limits_price_credit(monkeypatch, phase, minute, forecast):
+    sensor, states = _sensor()
+    sensor._config_entry.options["max_simulated_outdoor_temperature"] = 0.5
+    if phase == "preheating":
+        _next_price_block(states)
+    attrs = _cycle(sensor, monkeypatch, minute, forecast)
+    assert attrs["mode"] == phase
+    assert sensor.state == 0.5
+    assert attrs["signal_limited"]
+    assert attrs.get("price_offset_c", 0) == 0
+    assert attrs.get("preheat_boost_c", 0) == 0
+    assert attrs.get("brake_factor", 0) == 0
+
+
+def test_output_limit_is_not_a_new_integral_clamp(monkeypatch):
+    traces = []
+    for limit in (25, 15):
+        sensor, states = _sensor()
+        sensor._config_entry.options.update(
+            aggressiveness=0, max_simulated_outdoor_temperature=limit
+        )
+        states["sensor.outdoor"].state = "13"
+        states["sensor.indoor"].state = "22"
+        trace = []
+        for m in range(121):
+            if m == 60:
+                states["sensor.indoor"].state = "19"
+            a = _cycle(sensor, monkeypatch, m)
+            trace.append((a["pi_i_term"], sensor.state))
+        traces.append(trace)
+    assert traces[0][59][1] > 15 and traces[0][-1][1] < 15
+    assert traces[1] == [(i, min(y, 15)) for i, y in traces[0]]

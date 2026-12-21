@@ -376,6 +376,8 @@ test("weighted overview uses the controller result and marks excluded sensors", 
   states["sensor.hall"] = {state: "19", attributes: {}};
   assert.doesNotMatch(p._hero(ctrl, a, "normal", {indoor: cfg.indoor.slice(0, 1)}), /Weighted indoor|indoor-readings/);
   a.temperature_sources = {indoor_configured: 2, indoor_active: ["sensor.room", "sensor.hall"]};
+  assert.match(p._explain("normal", {...a,signal_limited:true,signal_limit_c:15,price_offset_c:0}), /No additional price adjustment/);
+  assert.match(p._hero(ctrl, {...a,signal_limited:true,signal_limit_c:15}, "normal", cfg), /Limit 15/);
   let html = p._hero(ctrl, a, "normal", cfg);
   assert.match(html, /Weighted indoor temperature/);
   assert.match(html, /20\.5<span>°C/);

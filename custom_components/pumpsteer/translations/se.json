@@ -236,6 +236,7 @@
           "heps_external_heat_control_enabled": "Valfritt · Anpassa ordinarie värme efter observerade värmetillskott",
           "solar_radiation_entity": "Solinstrålningsgivare (valfri)",
           "heatpump_power_entity": "Huvudvärmepumpens el-effekt (valfri)",
+          "max_simulated_outdoor_temperature": "Maximal simulerad utetemperatur",
           "adaptive_control_enabled": "Adaptiv prisstyrning (endast Base)"
         },
         "data_description": {
@@ -245,6 +246,7 @@
           "heps_external_heat_control_enabled": "När valet är på kan eldstadsvärme som når komfortgivarna minska ordinarie värme. Andra källor kan påverka planeringen. PumpSteer observerar enbart själva källorna.",
           "solar_radiation_entity": "Utan givare uppskattas solinstrålningen från plats, tid och prognostiserad molnighet. En snötäckt givare kan visa för lite. Vid inlärning används även prognosen för att upptäcka solvärme.",
           "heatpump_power_entity": "Valfri effektgivare för huvudvärmepumpen för att sortera bort aktiva värmepumpspass.",
+          "max_simulated_outdoor_temperature": "Gäller aktiv reglering (0–25 °C i halva grader, standard 25). Välj en individuell marginal under pumpens automatiska värmestopp. PumpSteers sommarlägesgräns styr när verklig utetemperatur skickas vidare. Sommar- och säkerhetsläge går förbi taket. Ett fast tak garanterar inte cirkulation.",
           "adaptive_control_enabled": "Gäller endast när styrstrategin Base används."
         }
       },
@@ -319,6 +321,7 @@
       "entity_unavailable": "Entiteten är otillgänglig just nu.",
       "duplicate_sensor": "Välj olika givare för ingångarna.",
       "clear_calibration": "Töm båda gränserna innan du byter givare eller skala.",
+      "invalid_signal_limit": "Välj 0–25 °C i steg om 0,5 °C.",
       "invalid_calibration": "Välj en givare med enhet och två gränser med samma tecken och ökande storlek, eller töm båda gränserna.",
       "check_control_sources": "Kontrollera konfigurerade temperatur- och prisgivare innan du aktiverar adaptiv styrning.",
       "positive_number": "Ange ett tal större än noll.",

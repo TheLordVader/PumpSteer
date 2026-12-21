@@ -38,6 +38,7 @@ from .const import (
     STRATEGY_BASE,
     STRATEGY_HEPS,
 )
+from .settings import MAX_FAKE_TEMP, SIGNAL_LIMIT, valid_signal_limit
 from .external_heat import normalize_external_heat_sources
 from .heatpump_advice import ROLES, scaled_balance, valid_limits
 from .savings import MAX_KWH_PER_C_HOUR, MIN_KWH_PER_C_HOUR
@@ -584,6 +585,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         """Configure optional HEPS, Thermal Intelligence, solar, and pump power."""
         old = self._current
         defaults = {
+            SIGNAL_LIMIT: MAX_FAKE_TEMP,
             CONTROL_STRATEGY_OPTION: DEFAULT_CONTROL_STRATEGY,
             HEPS_THERMAL_COUPLING_OPTION: False,
             HEPS_SOLAR_PLANNING_OPTION: False,
@@ -591,6 +593,9 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             "adaptive_control_enabled": False,
         }
         fields = {
+            SIGNAL_LIMIT: number(
+                min=0, max=MAX_FAKE_TEMP, step=0.5, unit_of_measurement="°C"
+            ),
             CONTROL_STRATEGY_OPTION: choice(
                 [STRATEGY_BASE, STRATEGY_HEPS], "control_strategy"
             ),
@@ -623,6 +628,11 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                     previous=old,
                 )
             )
+            if SIGNAL_LIMIT in cfg:
+                if not valid_signal_limit(cfg[SIGNAL_LIMIT]):
+                    errors[SIGNAL_LIMIT] = "invalid_signal_limit"
+                elif cfg[SIGNAL_LIMIT] == MAX_FAKE_TEMP:
+                    cfg.pop(SIGNAL_LIMIT)
             if cfg.get("adaptive_control_enabled") and not old.get(
                 "adaptive_control_enabled"
             ):

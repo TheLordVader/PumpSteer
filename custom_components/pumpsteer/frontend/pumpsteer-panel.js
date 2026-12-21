@@ -977,6 +977,12 @@ class PumpSteerPanel extends HTMLElement {
   _explain(mode, a) {
     const t = this._t;
     const sv = t === TEXT.sv;
+    if (a.signal_limited && !["summer_mode", "safe_mode", "error"].includes(mode)) {
+      const limit = this._temp(a.signal_limit_c);
+      const shift = num(a.price_offset_c);
+      const effect = shift === 0 ? (sv ? " Ingen extra prisstyrning når utgången." : " No additional price adjustment reaches the output.") : "";
+      return (sv ? `Temperaturtaket ${limit} begränsar regleringen.` : `The ${limit} ceiling limits control.`) + effect;
+    }
     if ((a.control_strategy === "heps" || a.heps_reason) && !["summer_mode", "precool", "holiday", "safe_mode", "error"].includes(mode) && num(a.aggressiveness) !== 0) {
       return this._hepsExplanation(mode, a);
     }
@@ -1846,7 +1852,7 @@ class PumpSteerPanel extends HTMLElement {
       </div>
       <dl class="hero-facts">
         <div><dt>${t.outdoor}</dt><dd>${this._temp(a.outdoor_temperature)}</dd></div>
-        <div><dt>${t.signal}</dt><dd>${this._temp(num(a.fake_outdoor_temperature) ?? (mode !== "unknown" ? ctrl.state : null))}${resolution}</dd></div>
+        <div><dt>${t.signal}</dt><dd>${this._temp(num(a.fake_outdoor_temperature) ?? (mode !== "unknown" ? ctrl.state : null))}${resolution}${a.signal_limited ? `<small class="resolution">${t === TEXT.sv ? "Tak" : "Limit"} ${this._temp(a.signal_limit_c)}</small>` : ""}</dd></div>
         <div><dt>${t.priceNow}</dt><dd>${this._fmt(a.current_price, 2)} <small>${esc(a.current_price_unit)}</small></dd></div>
       </dl>
     </section>`;
@@ -2326,7 +2332,7 @@ class PumpSteerPanel extends HTMLElement {
     if (!a || a.restored || ["unknown","unavailable"].includes(ctrl.state)) return {};
     // Never serialize free text, entity IDs, raw attributes, templates or service data.
     const keys = ["indoor_temperature","target_temperature","outdoor_temperature","fake_outdoor_temperature",
-      "heps_replacement_reason","preheat_boost_c","heating_demand_c","pi_p_term","pi_i_term","price_offset_c","heps_applied_strength","heps_replacement_offset_c",
+      "signal_limited","signal_limit_c","heps_replacement_reason","preheat_boost_c","heating_demand_c","pi_p_term","pi_i_term","price_offset_c","heps_applied_strength","heps_replacement_offset_c",
       "thermal_learning_sessions","thermal_validated_sessions","thermal_confidence_percent",
       "thermal_prediction_mae_c","thermal_validation_mean_drop_c","thermal_validation_drop_count",
       "thermal_relative_prediction_error","thermal_expected_drop_c_per_hour"];

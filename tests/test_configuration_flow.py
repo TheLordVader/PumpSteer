@@ -753,3 +753,23 @@ def test_optional_prerequisite_never_supplies_compressor(flow):
         step(flow, "basic_settings", {"observations": dup})["errors"]["base"]
         == "duplicate_sensor"
     )
+
+
+@pytest.mark.parametrize("value", [-1, 25.5, 10.1, True, float("nan"), "wrong"])
+def test_invalid_signal_limit(flow, value):
+    assert (
+        step(
+            flow, "advanced_optimization", {"max_simulated_outdoor_temperature": value}
+        )["errors"]["base"]
+        == "invalid_signal_limit"
+    )
+
+
+def test_optional_signal_limit(flow):
+    key = "max_simulated_outdoor_temperature"
+    for value in (0, 15, 17.5, 25, None):
+        saved = step(flow, "advanced_optimization", {key: value})["data"]
+        if value in (25, None):
+            assert key not in saved
+        else:
+            assert saved[key] == value

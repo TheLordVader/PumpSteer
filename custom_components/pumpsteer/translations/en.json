@@ -236,6 +236,7 @@
           "heps_external_heat_control_enabled": "Optional · Use observed heat to adjust primary heating",
           "solar_radiation_entity": "Solar irradiance sensor (optional)",
           "heatpump_power_entity": "Primary heat pump electrical power (optional)",
+          "max_simulated_outdoor_temperature": "Maximum simulated outdoor temperature",
           "adaptive_control_enabled": "Adaptive price control (Base only)"
         },
         "data_description": {
@@ -245,6 +246,7 @@
           "heps_external_heat_control_enabled": "When enabled, heat reaching the comfort sensors from a fireplace can reduce primary heating. Other sources can affect planning. PumpSteer only observes the sources.",
           "solar_radiation_entity": "Without a sensor, sunlight is estimated from location, time and forecast cloud cover. A snow-covered sensor may read low. Learning also checks forecast sunlight for possible solar heating.",
           "heatpump_power_entity": "Optional electrical power sensor for the main heat pump to reject active-compressor sessions.",
+          "max_simulated_outdoor_temperature": "Active control only (0–25 °C in half degrees, default 25). Allow an individual margin below the heat pump’s automatic heating stop. PumpSteer’s summer threshold selects real outdoor passthrough. Summer and safety modes bypass this limit. A fixed limit cannot guarantee circulation.",
           "adaptive_control_enabled": "Only applies when Base strategy is selected."
         }
       },
@@ -319,6 +321,7 @@
       "entity_unavailable": "The entity is currently unavailable.",
       "duplicate_sensor": "Select a different sensor for each input.",
       "clear_calibration": "Clear both limits before changing the sensor or scale.",
+      "invalid_signal_limit": "Choose 0–25 °C in steps of 0.5 °C.",
       "invalid_calibration": "Choose a sensor with a unit and two limits of the same sign and increasing magnitude, or clear both limits.",
       "check_control_sources": "Check the configured temperature and price sensors before enabling adaptation.",
       "positive_number": "Enter a number greater than zero.",

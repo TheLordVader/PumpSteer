@@ -3,7 +3,7 @@ from typing import Final, List
 
 _LOGGER = logging.getLogger(__name__)
 
-PUMPSTEER_VERSION: Final[str] = "3.4.1-beta.17"
+PUMPSTEER_VERSION: Final[str] = "3.4.1-beta.18"
 
 # Passive forecasts follow upstream. Allow two minutes of polling jitter.
 THERMAL_SHADOW_HORIZONS: Final = (60, 120, 180)
@@ -15,6 +15,20 @@ STARTUP_REPORT_GRACE_MINUTES: Final[int] = 5
 # === FAKE TEMPERATURE LIMITS ===
 MIN_FAKE_TEMP: Final[float] = -20.0
 MAX_FAKE_TEMP: Final[float] = 25.0
+SIGNAL_LIMIT: Final = "max_simulated_outdoor_temperature"
+
+
+def valid_signal_limit(value: object) -> bool:
+    """Both receiver resolutions can represent every allowed ceiling exactly."""
+    return (
+        type(value) in (float, int) and 0 <= value <= MAX_FAKE_TEMP and value % 0.5 == 0
+    )
+
+
+def signal_limit(cfg: dict) -> float:
+    value = cfg.get(SIGNAL_LIMIT)
+    return float(value) if valid_signal_limit(value) else MAX_FAKE_TEMP
+
 
 # === SUMMER / PRECOOL SETTINGS ===
 PRECOOL_LOOKAHEAD: Final[int] = 24

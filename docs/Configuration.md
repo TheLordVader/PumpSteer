@@ -128,6 +128,47 @@ unchanged.
 
 ---
 
+### Maximum simulated outdoor temperature
+
+Under **Advanced optimization**, optionally set `max_simulated_outdoor_temperature`
+from 0 to 25 °C in 0.5 °C steps. Clearing the field restores 25 °C, the historical
+upper bound. Both 0.1 and 0.5 °C receivers can represent these values. No additional
+sensor or receiver write is required.
+
+Three settings serve different purposes.
+
+* PumpSteer checks the **summer threshold** against real outdoor temperature.
+  Summer mode forwards that reading. A valid safety fallback also bypasses the ceiling.
+* The **ceiling** limits active simulated commands, including PI, price ramps,
+  precooling, holiday, adaptive control, HEPS and fireplace compensation.
+  It also applies on the first cycle after restart. A restored controller still
+  needs matching settings and valid inputs. Changing the ceiling can invalidate
+  pending control memory. Older versions ignore the option on downgrade.
+* The **heat pump** decides when to stop space heating. It may use a filtered
+  reading, a separate restart threshold and delays. Check the manual for effects
+  on circulation, frost protection and other buildings on the same circuit.
+
+Choose a margin below the pump stop based on measured receiver error, filtering
+and the coldest served space. For example, a 17 °C stop and a 15 °C ceiling leave
+2 K on the command side. This example cannot guarantee circulation. Check the
+temperature seen by the pump. A previous command may remain until the next
+scheduled write. Custom output templates must preserve the bound and units.
+A ceiling below the summer threshold can simulate colder weather even when no
+heat is needed. A low ceiling also reduces available price and surplus-heat
+reduction. A high ceiling can allow an unwanted winter stop. Check conditions
+again during warm afternoons and cold nights.
+
+The panel flags a binding ceiling (`signal_limited`, `signal_limit_c`).
+It can constrain the PI reference even if preheating takes the output below it.
+The plan, PI terms and internal ramps retain their original meaning. The limit
+does not add integral anti-windup. A sustained error may therefore delay recovery.
+For a limited signal, the price estimate compares the command with limited PI
+at the Ohmigo step when configured, otherwise at sensor precision or at the
+generic template input. Fireplace compensation uses only the remaining headroom.
+The estimate cannot establish physical delivery or energy savings.
+
+---
+
 ### ⚡ Saving Level
 
 **Entity:** `number.pumpsteer_saving_level`

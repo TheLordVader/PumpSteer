@@ -984,13 +984,15 @@ def _brake_recovery(request, monkeypatch, staggered):
             assert new._heps_applied == 0
 
 
-def _restart_rooms(request, monkeypatch):
+def _restart_rooms(request, monkeypatch, limit=None):
     from homeassistant.helpers import restore_state
     from test_adaptive_storage import boot
 
     monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
     sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
     entry = sensor._config_entry
+    if limit is not None:
+        entry.options["max_simulated_outdoor_temperature"] = limit
     entry.options.update(
         target_temperature=18.0,
         ohmigo_interval_minutes=5,
@@ -1107,3 +1109,57 @@ def test_recovery_retries_failed_write_without_replaying_old_value(
     numbers = [d["value"] for domain, _, d in service.calls if domain == "number"]
     assert numbers == [2.4, current["fake_outdoor_temperature"]]
     assert numbers[-1] != 9.4
+
+
+def test_ceiling_on_staggered_restart(request, monkeypatch):
+    for limit in (7.5, 15, 25):
+        sensor, cycle, _ = _restart_rooms(request, monkeypatch, limit)
+        cycle(10, 2)
+        attrs = cycle(30, 3)
+        assert attrs["pi_i_term"] == -6
+        assert attrs["fake_outdoor_temperature"] == min(9.4, limit)
+        assert attrs["signal_limited"] == (limit < 9.4)
+        assert [
+            d["value"] for k, _, d in sensor.hass.services.calls if k == "number"
+        ] == [3.4, min(9.4, limit)]
+
+
+def test_ceiling_binds_both_paths_and_releases(request, monkeypatch):
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+    sensor._config_entry.options["max_simulated_outdoor_temperature"] = 2.5
+    samples = []
+    monkeypatch.setattr(
+        sensor, "_send_savings_sample", lambda now, value, **kw: samples.append(value)
+    )
+
+    def tick():
+        clock[0] += timedelta(minutes=1)
+        for key in ("sensor.indoor", "sensor.outdoor"):
+            states[key].last_reported = clock[0]
+        _set_intervals(sensor, [5.0] * 8 + [1.0] * 16, clock[0])
+        asyncio.run(sensor.async_update())
+        return sensor.extra_state_attributes
+
+    for _ in range(10):
+        attrs = tick()
+    assert attrs["signal_limited"] and attrs["mode"] == MODE_BRAKING
+    assert {k: d["value"] for k, _, d in sensor.hass.services.calls} == {
+        "number": 2.5,
+        "test_output": 2.5,
+    }
+    assert samples[-1] == attrs["price_offset_c"] == 0.5
+    assert 0 < attrs["heps_applied_strength"] < sensor._heps_applied
+    states["sensor.indoor"].state = "22"
+    attrs = tick()
+    assert attrs["mode"] == MODE_PI
+    assert attrs["heps_applied_strength"] == samples[-1] == 0
+    states["sensor.indoor"].state = "19"
+    assert tick()["fake_outdoor_temperature"] < 2.5
+    states["sensor.outdoor"].state = "26"
+    assert tick()["mode"] == "summer_mode"
+    assert sensor.state == 26
+    states["sensor.indoor"].state = "unavailable"
+    states["sensor.outdoor"].state = "12"
+    assert tick()["mode"] == MODE_SAFE
+    assert sensor.state == 12
+    assert sensor.hass.services.calls[-1][2]["value"] == 12

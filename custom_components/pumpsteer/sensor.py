@@ -124,6 +124,7 @@ from .settings import (
     DEFAULT_TARGET_TEMP,
     HOLIDAY_TEMP,
     MAX_FAKE_TEMP,
+    signal_limit,
     MIN_FAKE_TEMP,
     PEAK_FILTER_MIN_DURATION_MINUTES,
     PID_INTEGRAL_CLAMP,
@@ -577,7 +578,10 @@ class PumpSteerSensor(RestoreEntity):
                 self._control_strategy = STRATEGY_HEPS
             self._zone_restore = last.attributes.get("extra_temperature_zones", {})
             restored = safe_float(last.state)
-            if restored is not None:
+            if restored is not None and (
+                last.attributes.get("mode") in (MODE_SUMMER, MODE_SAFE)
+                or restored <= signal_limit(self._cfg())
+            ):
                 self._state = restored
                 self._attributes = {
                     key: value
@@ -2020,6 +2024,17 @@ class PumpSteerSensor(RestoreEntity):
         return -result.offset
 
     @staticmethod
+    def _effective_factor(factor, signal, baseline, limit):
+        """Share of the requested overlay left after limiting both commands."""
+        if max(signal, baseline) <= limit:
+            return factor
+        if signal == baseline:
+            return 0.0
+        return (
+            factor * (min(signal, limit) - min(baseline, limit)) / (signal - baseline)
+        )
+
+    @staticmethod
     def _apply_heps_overlay(
         applied: float,
         pi_demand: float,
@@ -2922,11 +2937,17 @@ class PumpSteerSensor(RestoreEntity):
                     freeze_integral=True,
                 )
 
+                pi_fake = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - pi_demand))
+                brake_temp = self._brake_temp(outdoor, delta_c=brake_delta)
+                fake_temp = pi_fake + (brake_temp - pi_fake) * factor
+                effective = self._effective_factor(
+                    factor, fake_temp, pi_fake, signal_limit(cfg)
+                )
                 # Learn only from actual, stable heating-season price braking.
                 # Ramp-in, comfort-floor release and precooling are not training.
                 learning_active = (
                     brake_requested
-                    and factor >= 0.75
+                    and effective >= 0.75
                     and outdoor <= summer_threshold - 2.0
                     and indoor - outdoor >= 2.0
                 )
@@ -2934,7 +2955,7 @@ class PumpSteerSensor(RestoreEntity):
                     learning_reason = "active"
                 elif not brake_requested:
                     learning_reason = "comfort_floor"
-                elif factor < 0.75:
+                elif effective < 0.75:
                     learning_reason = "brake_ramp_not_stable"
                 elif outdoor > summer_threshold - 2.0:
                     learning_reason = "outdoor_too_warm"
@@ -2951,9 +2972,6 @@ class PumpSteerSensor(RestoreEntity):
                 # Mark that this cycle had active braking so we can fit the thermal
                 # model once the brake phase has fully ended.
                 self._was_braking_last_cycle = True
-                pi_fake = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - pi_demand))
-                brake_temp = self._brake_temp(outdoor, delta_c=brake_delta)
-                fake_temp = pi_fake + (brake_temp - pi_fake) * factor
                 mode = MODE_BRAKING
             else:
                 self._update_thermal_learning(
@@ -3087,6 +3105,7 @@ class PumpSteerSensor(RestoreEntity):
                             current_cat,
                             aggressiveness,
                         ),
+                        "_adaptive_pi": pi_fake,
                         "price_offset_c": round(fake_temp - pi_fake, 2),
                         "brake_factor": round(factor, 3),
                         "ramp_in_minutes": round(ramp_in, 1),
@@ -3673,7 +3692,18 @@ class PumpSteerSensor(RestoreEntity):
         fake_temp, preheat_boost_c = self._apply_heps_overlay(
             self._heps_applied, pi_demand, pi_fake, outdoor, brake_temp
         )
+        # Keep the planner and ramp intact. Attribute only the difference
+        # between two feasible outputs, before any fireplace contribution.
+        limit = signal_limit(cfg)
+        limited = max(fake_temp, pi_fake) > limit
+        effective = self._effective_factor(
+            self._heps_applied, fake_temp, pi_fake, limit
+        )
+        fake_temp, pi_fake = min(fake_temp, limit), min(pi_fake, limit)
         price_offset_c = fake_temp - pi_fake
+        if limited:
+            preheat_boost_c = max(0.0, -price_offset_c)
+            pi_demand = outdoor - pi_fake
         replacement = 0.0
         if ext_heat_control_enabled and self._temperature_cycle is not None:
             rooms = [temp for _, _, temp in self._temperature_cycle.rows]
@@ -3695,9 +3725,15 @@ class PumpSteerSensor(RestoreEntity):
                 float(cfg.get("pid_kp", PID_KP)),
                 pi_demand,
                 min(rooms) - comfort_floor if eligible else 0.0,
-                min(MAX_FAKE_TEMP, brake_temp) - fake_temp if eligible else 0.0,
+                min(limit, brake_temp) - fake_temp if eligible else 0.0,
             )
             fake_temp += replacement
+            if (
+                limit < brake_temp
+                and fake_temp >= limit
+                and (replacement or self._external_heat.replacement_reason == "limit")
+            ):
+                limited = True
             if replacement > 0:
                 heps_reason = "fireplace_replacement"
         else:
@@ -3749,7 +3785,7 @@ class PumpSteerSensor(RestoreEntity):
         # ThermalModel observation continues cleanly when stable braking applies.
         learning_active = (
             mode == MODE_BRAKING
-            and self._heps_applied >= 0.55
+            and effective >= 0.55
             and outdoor <= summer_threshold - 2.0
             and indoor - outdoor >= 2.0
         )
@@ -3850,6 +3886,8 @@ class PumpSteerSensor(RestoreEntity):
                 aggressiveness,
                 pi_demand + preheat_boost_c,
             ),
+            "_heps_pi": pi_fake,
+            "signal_limited": limited,
             "heps_replacement_offset_c": round(replacement, 3),
             "heps_replacement_reason": (
                 "price"
@@ -3859,20 +3897,20 @@ class PumpSteerSensor(RestoreEntity):
             if ext_heat_control_enabled and not holiday
             else None,
             "price_offset_c": round(price_offset_c, 2),
-            "brake_factor": round(max(0.0, self._heps_applied), 3),
+            "brake_factor": round(max(0.0, effective), 3),
             "comfort_floor_c": round(comfort_floor, 2),
             "ramp_in_minutes": round(ramp_in, 1),
             "ramp_out_minutes": round(ramp_out, 1),
             "preheat_enabled": preheat_enabled,
             "preheat_boost_c": round(preheat_boost_c, 2),
-            "preheat_factor": round(max(0.0, -self._heps_applied), 3),
+            "preheat_factor": round(max(0.0, -effective), 3),
             "preheat_headroom_c": round(preheat_headroom, 2),
             "preheat_ceiling_c": round(preheat_ceiling, 2),
             "preheat_headroom_factor": round(headroom_factor, 3),
             "heps_reason": heps_reason,
             "heps_desired_strength": round(decision.desired_strength, 3),
             "heps_comfort_factor": round(comfort_factor, 3),
-            "heps_applied_strength": round(self._heps_applied, 3),
+            "heps_applied_strength": round(effective, 3),
             "heps_recovery_price": (
                 round(rec.mean_price, 4) if rec is not None else None
             ),
@@ -4781,7 +4819,41 @@ class PumpSteerSensor(RestoreEntity):
         extra: Dict[str, Any],
         now: datetime,
     ) -> None:
+        cfg = self._cfg()
+        limit = signal_limit(cfg)
         pi = extra.pop("_adaptive_pi", None)
+        heps_pi = extra.pop("_heps_pi", None)
+        if mode not in (MODE_SUMMER, MODE_SAFE):
+            extra["signal_limit_c"] = limit
+            extra.setdefault("signal_limited", False)
+            if fake_temp > limit or (pi is not None and pi > limit):
+                extra["signal_limited"] = True
+                baseline = (
+                    pi
+                    if pi is not None
+                    else extra.get("outdoor_temperature", fake_temp)
+                )
+                for key in ("brake_factor", "preheat_factor"):
+                    if key in extra:
+                        extra[key] = round(
+                            self._effective_factor(
+                                extra[key], fake_temp, baseline, limit
+                            ),
+                            3,
+                        )
+                fake_temp = min(fake_temp, limit)
+                if pi is not None:
+                    pi = min(pi, limit)
+                    extra["price_offset_c"] = round(fake_temp - pi, 2)
+                    if "preheat_boost_c" in extra:
+                        extra["preheat_boost_c"] = round(max(0.0, pi - fake_temp), 2)
+                if mode != MODE_PRECOOL:
+                    extra["heating_demand_c"] = round(
+                        extra["outdoor_temperature"]
+                        - (pi if pi is not None else fake_temp)
+                        - extra.get("preheat_boost_c", 0.0),
+                        2,
+                    )
         sample = None
         if (
             self._adaptive_inputs is not None
@@ -4835,6 +4907,26 @@ class PumpSteerSensor(RestoreEntity):
             }
         self._last_control_t = now
         self._controller_held = False
+        if mode not in (MODE_SUMMER, MODE_SAFE):
+            fake_temp = min(fake_temp, limit)
+            # Do not credit a price shift smaller than receiver resolution.
+            reference = heps_pi if heps_pi is not None else pi
+            if (
+                extra.get("signal_limited")
+                and reference is not None
+                and extra.get("price_offset_c")
+            ):
+                paths = output_destinations(cfg)
+                if "ohmigo" in paths:
+                    tenths = uses_tenths(self.hass, self._config_entry, cfg)
+                    diff = ohmigo_setpoint(fake_temp, tenths) - ohmigo_setpoint(
+                        reference, tenths
+                    )
+                    extra["price_offset_c"] = round(diff, 2)
+                elif not paths:
+                    extra["price_offset_c"] = round(
+                        round(fake_temp, 1) - round(reference, 1), 2
+                    )
         self._state = round(fake_temp, 1)
         log_mode_change(
             old_mode=self._prev_mode,
@@ -4870,7 +4962,6 @@ class PumpSteerSensor(RestoreEntity):
             "price_plan_cached": self._heps_plan_cached,
         }
 
-        cfg = self._cfg()
         inputs = self._temperature_cycle or self._read_temperature_inputs(
             cfg, prefer_backup=False
         )

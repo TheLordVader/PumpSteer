@@ -1372,8 +1372,9 @@ def test_overlapping_fireplaces_share_one_budget_and_keep_recovery():
     assert cycle(17.8, 17.8, 17.8)[1] == 0
 
 
+@pytest.mark.parametrize("limit", [2.5, 3.0, 25.0])
 def test_heps_applies_shared_fireplace_replacement_only_during_neutral_pricing(
-    request, monkeypatch
+    request, monkeypatch, limit
 ):
     sensor, states, clock = _setup_heps(
         request, monkeypatch, preheat_on=False, adaptive_on=True
@@ -1381,6 +1382,7 @@ def test_heps_applies_shared_fireplace_replacement_only_during_neutral_pricing(
     sensor._config_entry.options.update(
         {
             "heps_external_heat_control_enabled": True,
+            "max_simulated_outdoor_temperature": limit,
             "external_heat_sources": [
                 {"id": name, "kind": "fireplace", "temp_entity": f"sensor.{name}"}
                 for name in ("kitchen", "lounge")
@@ -1415,6 +1417,16 @@ def test_heps_applies_shared_fireplace_replacement_only_during_neutral_pricing(
         "kitchen": "active",
         "lounge": "active",
     }
+    if limit < 25:
+        assert sensor.state == limit
+        assert shared["signal_limited"]
+        assert shared["price_offset_c"] == 0
+        if limit == 2.5:
+            assert shared["heps_replacement_offset_c"] == 0
+            assert not sensor._external_heat._replacement_recovery
+        else:
+            assert 0 < shared["heps_replacement_offset_c"] <= 0.25
+        return
     assert shared["heps_replacement_offset_c"] > 0
     assert shared["price_offset_c"] == 0
     braking = cycle(21.4, 25, 26, [5.0] * 8 + [1.0] * 32)

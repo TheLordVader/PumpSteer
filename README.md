@@ -14,6 +14,8 @@ It reduces energy costs during peak price hours while maintaining indoor comfort
 
 Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://johanalvedal.github.io/PumpSteer/)**
 
+[Choosing an active output ceiling and summer threshold](docs/Configuration.md#maximum-simulated-outdoor-temperature)
+
 ### Fork candidate review
 
 [3.4.1-beta.11 · Zone alarms and report times](docs/review/3.4.1-beta.11/README.md)
