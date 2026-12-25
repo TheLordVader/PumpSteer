@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 from homeassistant.core import callback
 
+from .control_ramps import elapsed_seconds
 from .utils import (
     TEMPERATURE_TIME,
     parse_temperature_time,
@@ -833,7 +834,7 @@ class ExtraZoneController:
             else:
                 schedule = self._call_later
             self._alarm_cancel = schedule(
-                self.hass, (deadline - now).total_seconds(), self._refresh
+                self.hass, elapsed_seconds(deadline, now), self._refresh
             )
         else:
             self._alarm_cancel = None
@@ -900,7 +901,7 @@ class ExtraZoneController:
                     zones,
                     self.hass.states,
                     outdoor=self.hass.states.get(outdoor_id) if outdoor_id else None,
-                    outdoor_max_age_minutes=max(0, (now - cutoff).total_seconds() / 60)
+                    outdoor_max_age_minutes=max(0, elapsed_seconds(now, cutoff) / 60)
                     if cutoff is not None
                     else 5,
                     climate_temperature_unit=getattr(

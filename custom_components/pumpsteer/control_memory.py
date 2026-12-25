@@ -131,7 +131,13 @@ class PreheatBudget:
         start = parse_saved_time(data, "heps_peak_start")
         end = parse_saved_time(data, "heps_peak_end")
         used = safe_float(data.get("heps_used_minutes"), 0)
-        if start and end and start < end and now < end and used:
+        if (
+            start
+            and end
+            and used
+            and start.timestamp() < end.timestamp()
+            and now.timestamp() < end.timestamp()
+        ):
             self.block_start = start
             self.block_end = end
             self.used_minutes = used

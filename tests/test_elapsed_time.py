@@ -201,3 +201,48 @@ def test_elapsed_preserves_subsecond_samples():
         elapsed_seconds(before + timedelta(seconds=30, microseconds=1), before)
         == 30.000001
     )
+
+
+@pytest.mark.parametrize("pivot", [SPRING, FALL])
+def test_zone_startup_outdoor_age_uses_elapsed_time(monkeypatch, pivot):
+    from unittest.mock import Mock
+    from homeassistant.util import dt as dt_util
+    from custom_components.pumpsteer.extra_zones import ExtraZoneController
+    from custom_components.pumpsteer.temperature_inputs import report_cutoff
+
+    start = (pivot - timedelta(minutes=2)).astimezone(ZONE)
+    now = (pivot + timedelta(minutes=1)).astimezone(ZONE)
+    monkeypatch.setattr(dt_util, "now", lambda: now)
+    sensor = Mock(_temperature_unloaded=False)
+    sensor._entry_options.return_value = {"zone_1_entity": "sensor.zone"}
+    sensor._temperature_cutoff.side_effect = lambda cfg, outdoor: report_cutoff(
+        cfg, now, start, outdoor=outdoor
+    )
+    ctrl = ExtraZoneController(sensor, track_state_change=Mock())
+    ctrl._extra_zones = Mock()
+    ctrl._extra_zones.observe.return_value = ({}, [])
+    ctrl._extra_zones.alarm_deadline.return_value = None
+    ctrl.observe()
+    assert ctrl._extra_zones.observe.call_args.kwargs["outdoor_max_age_minutes"] == 3
+
+
+def test_budget_expires_at_second_fold_boundary():
+    data = {
+        "heps_peak_start": "2026-10-25T02:55:00+02:00",
+        "heps_peak_end": "2026-10-25T02:05:00+01:00",
+        "heps_used_minutes": 70,
+    }
+    for t, expected in [(FALL, 70), (FALL + timedelta(minutes=5), 0)]:
+        budget = PreheatBudget()
+        budget.restore(data, t.astimezone(ZONE))
+        assert budget.used_minutes == expected
+
+
+def test_half_hour_dst_does_not_accept_incomplete_hourly_day():
+    from custom_components.pumpsteer.electricity_price import price_day_matches_slots
+
+    zone = ZoneInfo("Australia/Lord_Howe")
+    day = datetime(2026, 10, 4, 2, 35, tzinfo=zone)
+    assert price_day_matches_slots([1] * 94, day, 15)
+    for count in (23, 24):
+        assert not price_day_matches_slots([1] * count, day, 60)
