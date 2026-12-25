@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.5.0-beta.4] — Elapsed time across clock transitions
+
+- Correct Base and HEPS ramps, holds, preheat accounting and planning windows across both clock changes.
+- Measure sample age, startup grace and savings intervals in elapsed time.
+- Use installation hours for forecast windows and fallback thermal weights. See the [review](review/3.5.0-beta.4/README.md).
+
 ## [3.5.0-beta.3] — Budget restart continuity, memory resets, and CycleContext architecture
 
 ### Intentional control fixes
