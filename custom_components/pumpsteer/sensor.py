@@ -307,7 +307,6 @@ class PumpSteerSensor(RestoreEntity):
         self._last_control_t: Optional[datetime] = None
         self._control_memory = {}
         self._resume_from = None
-        self._resume_brake = 0.0
         self._controller_held = False
         self._restored_ramp_pending = False
         self._ramp_in_minutes: float = 15.0
@@ -642,6 +641,7 @@ class PumpSteerSensor(RestoreEntity):
                         "pi_integral",
                         "preheat_ramp",
                         "heps_brake",
+                        "heps_block",
                     )
                 }
                 self._resume_from = self._last_control_t
@@ -1648,7 +1648,6 @@ class PumpSteerSensor(RestoreEntity):
         *,
         reason_code: str | None = None,
     ) -> None:
-        self._resume_brake = 0.0
         self._thermal_model.cancel_validation_session()
         self._thermal_learning_active = False
         self._external_heat.interrupt_replacement(
@@ -1728,11 +1727,29 @@ class PumpSteerSensor(RestoreEntity):
             return None
         return hashlib.sha256(encoded.encode()).hexdigest()
 
+    def _block_key(self, start, end):
+        """Bind active minutes to continuous absolute slots, prices and units."""
+        slots = []
+        cursor = start
+        for iv in self._heps_intervals:
+            left, right = iv.start.timestamp(), iv.end.timestamp()
+            if right <= start:
+                continue
+            if left > cursor or (slots and left != cursor):
+                return None
+            slots.append((left, right, iv.price))
+            cursor = right
+            if cursor >= end:
+                data = json.dumps([self._current_price_unit, slots]).encode()
+                return [end, hashlib.sha256(data).hexdigest()]
+        return None
+
     def _resume_control(self, cfg, target, aggressiveness, now):
         """Consume once, after normal input validation and before any PI preview."""
         # Partial coverage can run live PI, but cannot establish a changed
         # composition. Never refresh the original hold from those live cycles.
-        elapsed = now.timestamp() - self._resume_from.timestamp()
+        since = self._resume_from.timestamp()
+        elapsed = now.timestamp() - since
         if not 0 <= elapsed <= SAFE_MODE_STATE_HOLD_SECONDS:
             self._discard_memory()
             return
@@ -1763,9 +1780,21 @@ class PumpSteerSensor(RestoreEntity):
             return
         self._pi.restore_integral(integral)
         self._prev_aggressiveness = aggressiveness
-        brake = saved.get("heps_brake")
-        if type(brake) in (float, int):
-            self._resume_brake = safe_float(brake, 0, 1) or 0.0
+        if self._control_strategy == STRATEGY_HEPS:
+            brake = saved.get("heps_brake")
+            if type(brake) in (float, int) and 0 < brake <= 1:
+                # Earlier versions only recorded ramp progress. It may follow
+                # a new qualifying plan but can never waive the start test.
+                block = saved.get("heps_block")
+                if isinstance(block, list) and len(block) == 2:
+                    end = block[0]
+                    if (
+                        type(end) in (float, int)
+                        and now.timestamp() < end
+                        and block == self._block_key(since, end)
+                    ):
+                        return brake, True
+                return brake, False
         if self._control_strategy == STRATEGY_BASE:
             preheat = saved.get("preheat_ramp")
             if type(preheat) in (float, int):
@@ -1774,7 +1803,6 @@ class PumpSteerSensor(RestoreEntity):
     def _discard_memory(self):
         self._control_memory = {}
         self._resume_from = None
-        self._resume_brake = 0.0
         self._external_heat.discard_pending_references()
 
     def _reset_controller_state(self, now: datetime) -> None:
@@ -2638,8 +2666,11 @@ class PumpSteerSensor(RestoreEntity):
             )
             return
 
-        if self._resume_from:
+        resumed = (
             self._resume_control(cfg, target, aggressiveness, now)
+            if self._resume_from
+            else None
+        )
         adaptive = cfg.get("adaptive_control_enabled") is True
         if strategy == STRATEGY_BASE and not adaptive:
             self._experience.start = None
@@ -2903,6 +2934,7 @@ class PumpSteerSensor(RestoreEntity):
                 current_cat=current_cat,
                 holiday=holiday,
                 weather_available=bool(forecast_temps),
+                resumed=resumed,
             )
             return
 
@@ -3347,6 +3379,7 @@ class PumpSteerSensor(RestoreEntity):
         current_cat: str,
         holiday: bool,
         weather_available: bool,
+        resumed=None,
     ) -> None:
         """Run HEPS-v4 economic braking, price-aware recovery, and gated preheating."""
         price_scale = price_scale_to_currency(self._current_price_unit)
@@ -3453,6 +3486,7 @@ class PumpSteerSensor(RestoreEntity):
                 or self._pi_preview(target, indoor, outdoor, now, cfg) <= 0
             )
         )
+        progress, continuing = resumed or (0.0, self._heps_actively_braking)
         decision = plan_heps_step(
             self._heps_intervals,
             now,
@@ -3466,7 +3500,7 @@ class PumpSteerSensor(RestoreEntity):
             weather_available=weather_available,
             preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
             preheat_used=preheat_used,
-            currently_braking=self._heps_actively_braking,
+            currently_braking=continuing,
             tau_hours_override=(tau_active if heps_thermal_active else None),
             solar_gain_c_per_100wm2=solar_gain_coeff,
             external_heat_active=supplied,
@@ -3499,7 +3533,7 @@ class PumpSteerSensor(RestoreEntity):
             preheat_enabled,
             weather_available,
             preheat_used_bucket,
-            self._heps_actively_braking,
+            continuing,
             coupling_enabled,
             solar_planning_enabled,
             ext_heat_control_enabled,
@@ -3534,7 +3568,7 @@ class PumpSteerSensor(RestoreEntity):
                 preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
                 preheat_used=preheat_used,
                 tau_hours_override=(tau_active if heps_thermal_active else None),
-                currently_braking=self._heps_actively_braking,
+                currently_braking=continuing,
                 solar_gain_c_per_100wm2=solar_gain_coeff,
                 external_heat_active=eff_ext_active,
                 supplied_now=supplied,
@@ -3559,12 +3593,11 @@ class PumpSteerSensor(RestoreEntity):
         )
 
         # Only a newly confirmed brake may inherit progress. No saved boost.
-        if decision.desired_strength > 0 and self._resume_brake:
+        if decision.desired_strength > 0 and progress:
             self._heps_applied = min(
                 decision.desired_strength * comfort_factor,
-                self._resume_brake,
+                progress,
             )
-        self._resume_brake = 0.0
         # Comfort guards still take precedence across a change of direction.
         prev_applied = self._heps_applied
         brake_blocked = indoor <= comfort_floor
@@ -3963,6 +3996,21 @@ class PumpSteerSensor(RestoreEntity):
                 else {}
             ),
         }
+        if self._heps_actively_braking:
+            # Scheduled minutes start at the actual slot boundary. Avoid
+            # rounding remaining minutes across the end of a price block.
+            start = now.timestamp()
+            slot = next(
+                (
+                    iv
+                    for iv in self._heps_intervals
+                    if iv.start.timestamp() <= start < iv.end.timestamp()
+                ),
+                None,
+            )
+            if slot:
+                end = slot.start.timestamp() + decision.scheduled_block_minutes * 60
+                extra["_block"] = self._block_key(start, end)
         await self._set_state(fake_temp, mode, extra, now)
 
     def _send_savings_sample(
@@ -4833,6 +4881,7 @@ class PumpSteerSensor(RestoreEntity):
         limit = signal_limit(cfg)
         pi = extra.pop("_adaptive_pi", None)
         heps_pi = extra.pop("_heps_pi", None)
+        block = extra.pop("_block", None)
         if mode not in (MODE_SUMMER, MODE_SAFE):
             extra["signal_limit_c"] = limit
             extra.setdefault("signal_limited", False)
@@ -4903,7 +4952,6 @@ class PumpSteerSensor(RestoreEntity):
             )
             log_event("SAFE_MODE_EXIT", new_mode=mode)
             self._safe_mode_warned = False
-        self._resume_brake = 0.0
         # Live control can run with fewer rooms. The persisted PI tuple
         # belongs to the last complete observation, including its timestamp.
         if (
@@ -4921,7 +4969,10 @@ class PumpSteerSensor(RestoreEntity):
                 "pi_integral": self._pi.integral,
                 "preheat_ramp": self._preheat_ramp,
                 "heps_brake": max(0.0, self._heps_applied),
+                **({"heps_block": block} if block else {}),
             }
+        elif not block:
+            self._control_memory.pop("heps_block", None)
         self._last_control_t = now
         self._controller_held = False
         if mode not in (MODE_SUMMER, MODE_SAFE):

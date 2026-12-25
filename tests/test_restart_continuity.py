@@ -99,3 +99,38 @@ def test_partial_before_stop_keeps_original_deadline(run, elapsed, restore):
     result = run(elapsed, [2.5] * 8 + [1.0] * 88)
     assert (result["pi_i_term"] == -6) == restore
     assert result["heps_applied_strength"] > 0
+
+
+@pytest.mark.parametrize(
+    "case", ["continue", "tail", "price", "unit", "end", "comfort", "new"]
+)
+def test_restart_only_continues_proven_active_block(run, case):
+    for m in (0, 5, 10, 14):
+        assert run(m, HIGH)["mode"] == "braking"
+    if case == "tail":
+        tail = run(15)
+        assert tail["heps_desired_strength"] == 0 and tail["heps_applied_strength"] > 0
+    run.restart()
+    prices = HIGH.copy()
+    if case == "price":
+        prices[1] = 1.31
+    if case == "new":
+        prices = [2.5] * 8 + [1.0] * 88
+    temp = 16.5 if case == "comfort" else 18.4
+    a = run(
+        31 if case == "end" else 16,
+        prices,
+        indoor=temp,
+        second=temp,
+        unit="EUR/kWh" if case == "unit" else "SEK/kWh",
+    )
+    if case == "continue":
+        assert a["heps_reason"] == "economic_brake"
+        assert a["heps_applied_strength"] == pytest.approx(0.264, abs=0.001)
+        assert run.sensor.state == 6.7
+    elif case == "new":
+        assert a["heps_desired_strength"] == 1
+    else:
+        assert a["heps_applied_strength"] == 0
+        if case in ("tail", "price", "unit"):
+            assert a["heps_reason"] == "short_spike"
