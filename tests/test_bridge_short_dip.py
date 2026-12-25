@@ -85,7 +85,7 @@ def _run_cycle(sensor, monkeypatch, now, categories, forecast_temps=None):
 
     captured = {}
 
-    async def fake_set_state(fake_temp, mode, extra, update_time):
+    async def fake_set_state(fake_temp, mode, extra, update_time, *, pi_reference=None):
         captured["fake_temp"] = fake_temp
         captured["mode"] = mode
         captured["extra"] = extra

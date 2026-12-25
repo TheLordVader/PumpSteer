@@ -1750,36 +1750,29 @@ class PumpSteerSensor(RestoreEntity):
         )
         return self._preheat_ramp
 
-    def _pi_preview(
-        self,
-        target: float,
-        indoor: float,
-        outdoor: float,
-        now: datetime,
-        cfg: Dict[str, Any],
-    ) -> float:
-        """Side-effect-free preview of frozen-integral PI heating demand."""
-        kp = float(cfg.get("pid_kp", PID_KP))
-        ki = float(cfg.get("pid_ki", PID_KI))
-        kd = float(cfg.get("pid_kd", PID_KD))
-        integral_clamp = float(cfg.get("pid_integral_clamp", PID_INTEGRAL_CLAMP))
-        output_clamp = float(cfg.get("pid_output_clamp", PID_OUTPUT_CLAMP))
-        result = self._pi.preview(
+    @staticmethod
+    def _pi_arguments(target, indoor, outdoor, now, cfg):
+        return dict(
             target_temp=target,
             indoor_temp=indoor,
             outdoor_temp=outdoor,
-            aggressiveness=1.0,
             update_time=now,
-            kp=kp,
-            ki=ki,
-            kd=kd,
+            aggressiveness=1.0,
             feedforward_bias=0.0,
-            integral_clamp=integral_clamp,
-            output_clamp=output_clamp,
+            kp=float(cfg.get("pid_kp", PID_KP)),
+            ki=float(cfg.get("pid_ki", PID_KI)),
+            kd=float(cfg.get("pid_kd", PID_KD)),
+            integral_clamp=float(cfg.get("pid_integral_clamp", PID_INTEGRAL_CLAMP)),
+            output_clamp=float(cfg.get("pid_output_clamp", PID_OUTPUT_CLAMP)),
             min_fake_temp=MIN_FAKE_TEMP,
             max_fake_temp=MAX_FAKE_TEMP,
         )
-        return -result.offset
+
+    def _pi_preview(self, target, indoor, outdoor, now, cfg):
+        """Read frozen-integral demand without advancing the controller."""
+        return -self._pi.preview(
+            **self._pi_arguments(target, indoor, outdoor, now, cfg)
+        ).offset
 
     @staticmethod
     def _effective_factor(factor, signal, baseline, limit):
@@ -1825,27 +1818,9 @@ class PumpSteerSensor(RestoreEntity):
         neg_unwind_gain: float = 1.0,
     ) -> float:
         """Compute heating demand from the PI controller."""
-        kp = float(cfg.get("pid_kp", PID_KP))
-        ki = float(cfg.get("pid_ki", PID_KI))
-        kd = float(cfg.get("pid_kd", PID_KD))
-        integral_clamp = float(cfg.get("pid_integral_clamp", PID_INTEGRAL_CLAMP))
-        output_clamp = float(cfg.get("pid_output_clamp", PID_OUTPUT_CLAMP))
-
         result = self._pi.compute(
-            target_temp=target,
-            indoor_temp=indoor,
-            outdoor_temp=outdoor,
-            aggressiveness=1.0,
-            update_time=now,
+            **self._pi_arguments(target, indoor, outdoor, now, cfg),
             braking_active=freeze_integral or self._pi_precool_paused,
-            kp=kp,
-            ki=ki,
-            kd=kd,
-            feedforward_bias=0.0,
-            integral_clamp=integral_clamp,
-            output_clamp=output_clamp,
-            min_fake_temp=MIN_FAKE_TEMP,
-            max_fake_temp=MAX_FAKE_TEMP,
             brake_behavior="freeze",
             decay_per_minute_on_brake=0.98,
             neg_unwind_gain=neg_unwind_gain,
@@ -2571,7 +2546,6 @@ class PumpSteerSensor(RestoreEntity):
                         current_cat,
                         aggressiveness,
                     ),
-                    "_base_pi": pi_fake if mode == MODE_BRAKING else None,
                     "price_offset_c": round(price_offset_c, 2),
                     "brake_factor": round(factor, 3),
                     "comfort_floor_c": round(comfort_floor, 2),
@@ -2579,6 +2553,7 @@ class PumpSteerSensor(RestoreEntity):
                     "ramp_out_minutes": round(ramp_out, 1),
                 },
                 now,
+                pi_reference=pi_fake if mode == MODE_BRAKING else None,
             )
             return
 
@@ -2662,7 +2637,6 @@ class PumpSteerSensor(RestoreEntity):
                             current_cat,
                             aggressiveness,
                         ),
-                        "_base_pi": pi_fake,
                         "price_offset_c": round(fake_temp - pi_fake, 2),
                         "brake_factor": round(factor, 3),
                         "ramp_in_minutes": round(ramp_in, 1),
@@ -2670,6 +2644,7 @@ class PumpSteerSensor(RestoreEntity):
                         "upcoming_expensive": True,
                     },
                     now,
+                    pi_reference=pi_fake,
                 )
                 return
 
@@ -2743,7 +2718,6 @@ class PumpSteerSensor(RestoreEntity):
                             aggressiveness,
                             boosted_demand,
                         ),
-                        "_base_pi": base_fake,
                         "price_offset_c": round(fake_temp - base_fake, 2),
                         "preheat_enabled": preheat_enabled,
                         "preheat_boost_c": round(boost, 2),
@@ -2757,6 +2731,7 @@ class PumpSteerSensor(RestoreEntity):
                         "upcoming_expensive": True,
                     },
                     now,
+                    pi_reference=base_fake,
                 )
                 return
 
@@ -2846,7 +2821,6 @@ class PumpSteerSensor(RestoreEntity):
                     aggressiveness,
                     pi_demand,
                 ),
-                "_base_pi": pi_fake,
                 "price_offset_c": round(fake_temp - pi_fake, 2),
                 "preheat_enabled": preheat_enabled,
                 "brake_factor": round(factor, 3),
@@ -2865,6 +2839,7 @@ class PumpSteerSensor(RestoreEntity):
                 "preheat_headroom_factor": round(headroom_factor, 3),
             },
             now,
+            pi_reference=pi_fake,
         )
 
     async def _run_heps_control(
@@ -2982,14 +2957,13 @@ class PumpSteerSensor(RestoreEntity):
         # With comfort met, leave room for a tail covering the full allowance
         # even if the PI still carries earlier heating demand. Otherwise let the
         # PI shed excess heat without competing with a new boost.
+        # No PI writes before the preheat-to-braking reset below.
+        preview_demand = self._pi_preview(target, indoor, outdoor, now, cfg)
         supplied = eff_ext_active or (
             preheat_enabled
             and eff_ext_gain > 0
             and indoor >= target
-            and (
-                eff_ext_gain >= preheat_headroom
-                or self._pi_preview(target, indoor, outdoor, now, cfg) <= 0
-            )
+            and (eff_ext_gain >= preheat_headroom or preview_demand <= 0)
         )
         progress, continuing = resumed or (0.0, self._heps_actively_braking)
         planning = dict(
@@ -3191,6 +3165,7 @@ class PumpSteerSensor(RestoreEntity):
         # preheating into braking below target (never wipe ordinary PI braking).
         if self._heps_had_preheat and self._heps_applied > 0.0 and indoor < target:
             self._pi.clear_negative_integral()
+            preview_demand = self._pi_preview(target, indoor, outdoor, now, cfg)
             self._heps_had_preheat = False
 
         # Determine unambiguously whether an economic offset will actually apply
@@ -3199,7 +3174,6 @@ class PumpSteerSensor(RestoreEntity):
             cfg.get("brake_delta_c", cfg.get("legacy_brake_delta_c", BRAKE_DELTA_C))
         )
         brake_temp = self._brake_temp(outdoor, delta_c=brake_delta)
-        preview_demand = self._pi_preview(target, indoor, outdoor, now, cfg)
         preview_pi_fake = max(
             MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - preview_demand)
         )
@@ -3416,7 +3390,6 @@ class PumpSteerSensor(RestoreEntity):
                 aggressiveness,
                 pi_demand + preheat_boost_c,
             ),
-            "_heps_pi": pi_fake,
             "signal_limited": limited,
             "heps_replacement_offset_c": round(replacement, 3),
             "heps_replacement_reason": (
@@ -3482,6 +3455,7 @@ class PumpSteerSensor(RestoreEntity):
                 else {}
             ),
         }
+        block = None
         if self._heps_actively_braking:
             # Scheduled minutes start at the actual slot boundary. Avoid
             # rounding remaining minutes across the end of a price block.
@@ -3496,8 +3470,10 @@ class PumpSteerSensor(RestoreEntity):
             )
             if slot:
                 end = slot.start.timestamp() + decision.scheduled_block_minutes * 60
-                extra["_block"] = self._block_key(start, end)
-        await self._set_state(fake_temp, mode, extra, now)
+                block = self._block_key(start, end)
+        await self._set_state(
+            fake_temp, mode, extra, now, pi_reference=pi_fake, block=block
+        )
 
     def _send_savings_sample(
         self,
@@ -4228,66 +4204,60 @@ class PumpSteerSensor(RestoreEntity):
 
         return None
 
-    async def _set_state(
-        self,
-        fake_temp: float,
-        mode: str,
-        extra: Dict[str, Any],
-        now: datetime,
-    ) -> None:
-        cfg = self._cfg()
+    def _limit_output(self, fake_temp, mode, extra, cfg, paths, reference):
+        """Apply the final ceiling and account for receiver precision once."""
+        if mode in (MODE_SUMMER, MODE_SAFE):
+            return fake_temp
         limit = signal_limit(cfg)
-        pi = extra.pop("_base_pi", None)
-        heps_pi = extra.pop("_heps_pi", None)
-        block = extra.pop("_block", None)
-        if mode not in (MODE_SUMMER, MODE_SAFE):
-            extra["signal_limit_c"] = limit
-            extra.setdefault("signal_limited", False)
-            if fake_temp > limit or (pi is not None and pi > limit):
-                extra["signal_limited"] = True
-                baseline = (
-                    pi
-                    if pi is not None
-                    else extra.get("outdoor_temperature", fake_temp)
-                )
-                for key in ("brake_factor", "preheat_factor"):
-                    if key in extra:
-                        extra[key] = round(
-                            self._effective_factor(
-                                extra[key], fake_temp, baseline, limit
-                            ),
-                            3,
-                        )
-                fake_temp = min(fake_temp, limit)
-                if pi is not None:
-                    pi = min(pi, limit)
-                    extra["price_offset_c"] = round(fake_temp - pi, 2)
-                    if "preheat_boost_c" in extra:
-                        extra["preheat_boost_c"] = round(max(0.0, pi - fake_temp), 2)
-                if mode != MODE_PRECOOL:
-                    extra["heating_demand_c"] = round(
-                        extra["outdoor_temperature"]
-                        - (pi if pi is not None else fake_temp)
-                        - extra.get("preheat_boost_c", 0.0),
-                        2,
+        # HEPS already limits both trajectories before heat replacement.
+        pi = reference if self._control_strategy == STRATEGY_BASE else None
+        extra["signal_limit_c"] = limit
+        extra.setdefault("signal_limited", False)
+        if fake_temp > limit or (pi is not None and pi > limit):
+            extra["signal_limited"] = True
+            baseline = (
+                pi if pi is not None else extra.get("outdoor_temperature", fake_temp)
+            )
+            for key in ("brake_factor", "preheat_factor"):
+                if key in extra:
+                    extra[key] = round(
+                        self._effective_factor(extra[key], fake_temp, baseline, limit),
+                        3,
                     )
-        # Close an active bridge when another control branch takes over before
-        # the normal-control bridge block is reached.
-        if self._bridge_short_dip_active and mode != MODE_BRAKE_HOLD:
-            log_event(
-                "BRIDGE_SHORT_DIP_END",
-                brake_factor=round(self._brake_ramp, 3),
-                new_mode=mode,
-            )
-            self._bridge_short_dip_active = False
+            fake_temp = min(fake_temp, limit)
+            if pi is not None:
+                pi = min(pi, limit)
+                extra["price_offset_c"] = round(fake_temp - pi, 2)
+                if "preheat_boost_c" in extra:
+                    extra["preheat_boost_c"] = round(max(0.0, pi - fake_temp), 2)
+            if mode != MODE_PRECOOL:
+                extra["heating_demand_c"] = round(
+                    extra["outdoor_temperature"]
+                    - (pi if pi is not None else fake_temp)
+                    - extra.get("preheat_boost_c", 0.0),
+                    2,
+                )
+            if pi is not None:
+                reference = pi
+        # Do not credit a price shift smaller than receiver resolution.
+        if (
+            extra.get("signal_limited")
+            and reference is not None
+            and extra.get("price_offset_c")
+        ):
+            if "ohmigo" in paths:
+                tenths = uses_tenths(self.hass, self._config_entry, cfg)
+                diff = ohmigo_setpoint(fake_temp, tenths) - ohmigo_setpoint(
+                    reference, tenths
+                )
+                extra["price_offset_c"] = round(diff, 2)
+            elif not paths:
+                extra["price_offset_c"] = round(
+                    round(fake_temp, 1) - round(reference, 1), 2
+                )
+        return fake_temp
 
-        if self._safe_mode_warned and mode != MODE_SAFE:
-            _LOGGER.info(
-                "PumpSteer exited SAFE MODE and returned to normal control (mode=%s)",
-                mode,
-            )
-            log_event("SAFE_MODE_EXIT", new_mode=mode)
-            self._safe_mode_warned = False
+    def _remember_control(self, now, cfg, extra, block):
         # Live control can run with fewer rooms. The persisted PI tuple
         # belongs to the last complete observation, including its timestamp.
         if (
@@ -4311,26 +4281,81 @@ class PumpSteerSensor(RestoreEntity):
             self._control_memory.pop("heps_block", None)
         self._last_control_t = now
         self._controller_held = False
-        if mode not in (MODE_SUMMER, MODE_SAFE):
-            fake_temp = min(fake_temp, limit)
-            # Do not credit a price shift smaller than receiver resolution.
-            reference = heps_pi if heps_pi is not None else pi
-            if (
-                extra.get("signal_limited")
-                and reference is not None
-                and extra.get("price_offset_c")
-            ):
-                paths = output_destinations(cfg)
-                if "ohmigo" in paths:
-                    tenths = uses_tenths(self.hass, self._config_entry, cfg)
-                    diff = ohmigo_setpoint(fake_temp, tenths) - ohmigo_setpoint(
-                        reference, tenths
-                    )
-                    extra["price_offset_c"] = round(diff, 2)
-                elif not paths:
-                    extra["price_offset_c"] = round(
-                        round(fake_temp, 1) - round(reference, 1), 2
-                    )
+
+    def _output_accounting(self, cfg, destinations, before):
+        """Distinguish a valid route receipt from physical energy savings."""
+        if self._options_update_pending or cfg != self._cfg():
+            return False, "cycle_interrupted"
+        if not destinations:
+            return (
+                (True, "sensor_only_estimate")
+                if self._attributes.get("status") == "ok"
+                else (False, "cycle_interrupted")
+            )
+        try:
+            after = output_receipts(
+                self._config_entry.entry_id, cfg, self._ohmigo_last_push
+            )
+            # Ignore a timestamp left by an earlier destination on the same path.
+            self._confirmed_output_destinations = {
+                path: target
+                for path, target in destinations.items()
+                if (after.get(path) is not None and after[path] != before.get(path))
+                or self._confirmed_output_destinations.get(path) == target
+            }
+            confirmed = (
+                self._confirmed_output_destinations == destinations
+                and output_receipts_valid(
+                    self.hass,
+                    self._config_entry,
+                    cfg,
+                    self._ohmigo_last_push,
+                    dt_util.now(),
+                )
+            )
+        except Exception:
+            confirmed = False
+        if self._attributes.get("status") != "ok":
+            return False, "cycle_interrupted"
+        if not confirmed:
+            return False, "unconfirmed_output"
+        if "ohmigo" in destinations and "gos" not in destinations:
+            return True, "confirmed_output_estimate"
+        return True, "dispatched_output_estimate"
+
+    async def _set_state(
+        self,
+        fake_temp: float,
+        mode: str,
+        extra: Dict[str, Any],
+        now: datetime,
+        *,
+        pi_reference: float | None = None,
+        block=None,
+    ) -> None:
+        cfg = self._cfg()
+        destinations = output_destinations(cfg)
+        fake_temp = self._limit_output(
+            fake_temp, mode, extra, cfg, destinations, pi_reference
+        )
+        # Close an active bridge when another control branch takes over before
+        # the normal-control bridge block is reached.
+        if self._bridge_short_dip_active and mode != MODE_BRAKE_HOLD:
+            log_event(
+                "BRIDGE_SHORT_DIP_END",
+                brake_factor=round(self._brake_ramp, 3),
+                new_mode=mode,
+            )
+            self._bridge_short_dip_active = False
+
+        if self._safe_mode_warned and mode != MODE_SAFE:
+            _LOGGER.info(
+                "PumpSteer exited SAFE MODE and returned to normal control (mode=%s)",
+                mode,
+            )
+            log_event("SAFE_MODE_EXIT", new_mode=mode)
+            self._safe_mode_warned = False
+        self._remember_control(now, cfg, extra, block)
         self._state = round(fake_temp, 1)
         log_mode_change(
             old_mode=self._prev_mode,
@@ -4372,7 +4397,6 @@ class PumpSteerSensor(RestoreEntity):
         before = output_receipts(
             self._config_entry.entry_id, cfg, self._ohmigo_last_push
         )
-        destinations = output_destinations(cfg)
         await self._push_validated_temperature(
             fake_temp,
             cfg,
@@ -4382,58 +4406,9 @@ class PumpSteerSensor(RestoreEntity):
             },
         )
 
-        output_confirmed = False
-        try:
-            after = output_receipts(
-                self._config_entry.entry_id, cfg, self._ohmigo_last_push
-            )
-            written = {
-                path
-                for path, stamp in after.items()
-                if stamp is not None and stamp != before.get(path)
-            }
-            if not self._options_update_pending and cfg == self._cfg():
-                # A timestamp retained for Base scheduling belongs to its old
-                # receiver until an actual dispatch advances it on this route.
-                self._confirmed_output_destinations = {
-                    path: target
-                    for path, target in destinations.items()
-                    if path in written
-                    or self._confirmed_output_destinations.get(path) == target
-                }
-            output_confirmed = (
-                self._confirmed_output_destinations == destinations
-                and output_receipts_valid(
-                    self.hass,
-                    self._config_entry,
-                    cfg,
-                    self._ohmigo_last_push,
-                    dt_util.now(),
-                )
-            )
-        except Exception:
-            output_confirmed = False
-
-        if (
-            self._attributes.get("status") != "ok"
-            or self._options_update_pending
-            or cfg != self._cfg()
-        ):
-            action_confirmed = False
-            accounting_basis = "cycle_interrupted"
-        elif not destinations:
-            action_confirmed = True
-            accounting_basis = "sensor_only_estimate"
-        elif output_confirmed:
-            action_confirmed = True
-            accounting_basis = (
-                "confirmed_output_estimate"
-                if "ohmigo" in destinations and "gos" not in destinations
-                else "dispatched_output_estimate"
-            )
-        else:
-            action_confirmed = False
-            accounting_basis = "unconfirmed_output"
+        action_confirmed, accounting_basis = self._output_accounting(
+            cfg, destinations, before
+        )
         self._send_savings_sample(
             now,
             extra.get("price_offset_c", 0.0),
