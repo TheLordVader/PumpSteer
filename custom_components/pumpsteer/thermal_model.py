@@ -1454,21 +1454,6 @@ class ThermalModel:
             duration_minutes,
         )
 
-    def predict_drop_robust(
-        self,
-        indoor: float,
-        outdoor: float,
-        duration_minutes: float,
-    ) -> float:
-        """Estimate indoor temperature drop using k_robust when available."""
-        k_use = self.k_robust if self.k_robust is not None else self._k
-        return self._predict_drop_with_k(
-            k_use,
-            indoor,
-            outdoor,
-            duration_minutes,
-        )
-
     def predict_drop_profile(
         self,
         indoor: float,
@@ -1751,15 +1736,3 @@ class ThermalModel:
         self._shadow_generation = state["cohort"]
         self._shadow_issued = state.get("issued") is True
         self._shadow = None
-
-    def brake_is_safe(
-        self,
-        indoor: float,
-        outdoor: float,
-        brake_duration_minutes: float,
-        comfort_floor: float,
-    ) -> bool:
-        """Estimate whether indoor temperature remains above the comfort floor."""
-        drop = self.predict_drop(indoor, outdoor, brake_duration_minutes)
-        predicted = indoor - drop
-        return predicted >= comfort_floor

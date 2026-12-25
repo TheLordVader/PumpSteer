@@ -177,13 +177,6 @@ _RESTORE_BRAKE_LAST_T = "brake_last_t"
 _RESTORE_BRAKE_LAST_EXPENSIVE_T = "brake_last_expensive_t"
 _RESTORE_WAS_BRAKING = "was_braking_last_cycle"
 _RESTORE_LAST_CONTROL_T = "last_control_t"
-_RESTORE_ONLY_THERMAL_KEYS = frozenset(
-    {
-        "external_heat_profiles_json",
-        "thermal_clean_sessions_json",
-        "thermal_oos_errors_json",
-    }
-)
 
 
 class PumpSteerSensor(RestoreEntity):
@@ -309,10 +302,6 @@ class PumpSteerSensor(RestoreEntity):
         self._resume_from = None
         self._controller_held = False
         self._restored_ramp_pending = False
-        self._ramp_in_minutes: float = 15.0
-        self._ramp_out_minutes: float = 15.0
-
-        self._last_price_categories: List[str] = []
         self._p30: float = 0.0
         self._p80: float = 0.0
         self._current_price: Optional[float] = None
@@ -442,31 +431,36 @@ class PumpSteerSensor(RestoreEntity):
             "thermal_validation_drop_count": model.validation_drop_count,
             "thermal_validation_mean_drop_c": model.validation_mean_drop,
             "thermal_prediction_mae_c": model.prediction_mae,
-            "thermal_clean_sessions_json": json.dumps(model.export_clean_sessions()),
-            "thermal_oos_errors_json": json.dumps(model.export_oos_errors()),
             "thermal_external_heat_rejections": model.external_heat_rejections,
             "thermal_last_session_status": model.last_session_status,
             "thermal_last_prediction_error_c": model.last_prediction_error,
             "thermal_last_session_duration_minutes": model.last_session_duration_minutes,
             "thermal_last_session_actual_drop_c": model.last_session_actual_drop,
             "thermal_last_session_predicted_drop_c": model.last_session_predicted_drop,
-            "external_heat_profiles_json": json.dumps(
-                self._external_heat.export_profiles()
-            ),
         }
 
     @property
     def extra_restore_state_data(self):
-        """Persist brake ramp state across restarts."""
+        """Snapshot controller memory and independent restore payloads."""
         from homeassistant.helpers.restore_state import ExtraStoredData
 
         # Immutable, size-limited JSON prepared after a completed output cycle.
         # HA may request its Base snapshot even while adaptation is disabled.
         experience = self._recovery_snapshot
         preheat_experience = self._experience_snapshot
+        # A partial cycle advances the live clock, never the saved observation.
         last_control = self._resume_from or self._last_control_t
-        memory = self._control_memory.copy()
+        memory = self._control_memory
         thermal = self._thermal_restore_attributes()
+        thermal["thermal_clean_sessions_json"] = json.dumps(
+            self._thermal_model.export_clean_sessions()
+        )
+        thermal["thermal_oos_errors_json"] = json.dumps(
+            self._thermal_model.export_oos_errors()
+        )
+        thermal["external_heat_profiles_json"] = json.dumps(
+            self._external_heat.export_profiles()
+        )
         thermal["braking_samples"] = self._thermal_model.export_braking_samples()
         thermal["room_observations_v1"] = self._external_heat.export_observations()
         try:
@@ -489,58 +483,36 @@ class PumpSteerSensor(RestoreEntity):
                 "heps_used_minutes": self._heps_preheat_used_minutes,
             }
 
+        snapshot = {
+            **memory,
+            _RESTORE_LAST_CONTROL_T: memory.get(_RESTORE_LAST_CONTROL_T)
+            or (last_control.isoformat() if last_control else None),
+            _RESTORE_WAS_BRAKING: self._was_braking_last_cycle,
+            _RESTORE_BRAKE_RAMP: self._brake_ramp,
+            _RESTORE_BRAKE_LAST_T: self._brake_last_t.isoformat()
+            if self._brake_last_t
+            else None,
+            _RESTORE_BRAKE_LAST_EXPENSIVE_T: self._brake_last_expensive_t.isoformat()
+            if self._brake_last_expensive_t
+            else None,
+            "thermal_shadow": shadow,
+            "thermal_model": thermal,
+            **budget,
+        }
+        if experience is not None:
+            snapshot["adaptive_recovery_json"] = experience
+        if preheat_experience is not None:
+            snapshot["adaptive_experience_json"] = preheat_experience
+        if receiver:
+            snapshot["declared_receiver"] = receiver
+        if zones:
+            snapshot["extra_temperature_zones"] = zones
+
         class _BrakeData(ExtraStoredData):
-            def __init__(
-                self,
-                brake_ramp,
-                brake_last_t,
-                brake_last_expensive_t,
-                was_braking,
-            ):
-                self.brake_ramp = brake_ramp
-                self.brake_last_t = brake_last_t
-                self.brake_last_expensive_t = brake_last_expensive_t
-                self.was_braking = was_braking
-
             def as_dict(self):
-                return {
-                    **(
-                        {"adaptive_recovery_json": experience}
-                        if experience is not None
-                        else {}
-                    ),
-                    **(
-                        {"adaptive_experience_json": preheat_experience}
-                        if preheat_experience is not None
-                        else {}
-                    ),
-                    **({"extra_temperature_zones": zones} if zones else {}),
-                    _RESTORE_LAST_CONTROL_T: last_control.isoformat()
-                    if last_control
-                    else None,
-                    **({"declared_receiver": receiver} if receiver else {}),
-                    **budget,
-                    **memory,
-                    "thermal_shadow": shadow,
-                    "thermal_model": thermal,
-                    _RESTORE_WAS_BRAKING: self.was_braking,
-                    _RESTORE_BRAKE_RAMP: self.brake_ramp,
-                    _RESTORE_BRAKE_LAST_T: (
-                        self.brake_last_t.isoformat() if self.brake_last_t else None
-                    ),
-                    _RESTORE_BRAKE_LAST_EXPENSIVE_T: (
-                        self.brake_last_expensive_t.isoformat()
-                        if self.brake_last_expensive_t
-                        else None
-                    ),
-                }
+                return snapshot.copy()
 
-        return _BrakeData(
-            self._brake_ramp,
-            self._brake_last_t,
-            self._brake_last_expensive_t,
-            self._was_braking_last_cycle,
-        )
+        return _BrakeData()
 
     async def async_added_to_hass(self) -> None:
         now = dt_util.now()
@@ -665,7 +637,7 @@ class PumpSteerSensor(RestoreEntity):
                     {
                         key: thermal[key]
                         for key in self._thermal_restore_attributes()
-                        if key in thermal and key not in _RESTORE_ONLY_THERMAL_KEYS
+                        if key in thermal
                     }
                 )
             try:
@@ -1069,6 +1041,24 @@ class PumpSteerSensor(RestoreEntity):
             else STRATEGY_BASE
         )
 
+    def _finish_brake(self):
+        """Close a completed learning phase once. Resets never train."""
+        if self._was_braking_last_cycle:
+            if self._thermal_model.should_refit():
+                self._thermal_model.fit()
+            self._was_braking_last_cycle = False
+
+    def _clear_brake(self):
+        self._brake_ramp = 0.0
+        self._brake_last_t = None
+        self._brake_last_expensive_t = None
+        self._was_braking_last_cycle = False
+
+    def _clear_base_ramps(self):
+        self._clear_brake()
+        self._preheat_ramp = 0.0
+        self._preheat_last_t = None
+
     def _clear_heps_state(self, *, clear_budget: bool = False) -> None:
         self._heps_applied = 0.0
         self._heps_actively_braking = False
@@ -1095,12 +1085,7 @@ class PumpSteerSensor(RestoreEntity):
         self._heps_plan_cache_val = None
         self._heps_plan_computed_at = None
         self._heps_plan_cached = False
-        self._brake_ramp = 0.0
-        self._preheat_ramp = 0.0
-        self._preheat_last_t = None
-        self._brake_last_t = None
-        self._brake_last_expensive_t = None
-        self._was_braking_last_cycle = False
+        self._clear_base_ramps()
         self._bridge_short_dip_active = False
         self._restored_ramp_pending = False
         self._pi.restart_clock(now)
@@ -1273,18 +1258,6 @@ class PumpSteerSensor(RestoreEntity):
         ramp = house_inertia * RAMP_SCALE
         return max(RAMP_MIN_MINUTES, min(RAMP_MAX_MINUTES, ramp))
 
-    def _next_period_category(
-        self,
-        categories: List[str],
-        current_slot: int,
-        interval_minutes: int,
-    ) -> Optional[str]:
-        del interval_minutes
-        next_slot = current_slot + 1
-        if next_slot < len(categories):
-            return categories[next_slot]
-        return None
-
     def _minutes_until_expensive(
         self,
         categories: List[str],
@@ -1408,7 +1381,12 @@ class PumpSteerSensor(RestoreEntity):
         heating_demand_c: float = 0.0,
     ) -> Dict[str, Any]:
         """Return standard attributes included in all modes."""
-        expected_drop = self._thermal_model.expected_drop_rate(indoor, outdoor)
+        model = self._thermal_model
+
+        def rounded(value, digits=3):
+            return round(value, digits) if value is not None else None
+
+        expected_drop = model.expected_drop_rate(indoor, outdoor)
         return {
             "control_strategy": self._control_strategy,
             "heating_demand_c": round(heating_demand_c, 2),
@@ -1416,11 +1394,7 @@ class PumpSteerSensor(RestoreEntity):
             "target_temperature": target,
             "outdoor_temperature": outdoor,
             "price_category": price_category,
-            "current_price": (
-                round(self._current_price, 4)
-                if self._current_price is not None
-                else None
-            ),
+            "current_price": rounded(self._current_price, 4),
             "current_price_unit": self._current_price_unit,
             "aggressiveness": aggressiveness,
             "p30": round(self._p30, 3),
@@ -1440,104 +1414,54 @@ class PumpSteerSensor(RestoreEntity):
                 if self._last_pi_result is not None
                 else None
             ),
-            "thermal_k": round(self._thermal_model.k, 4),
-            "thermal_k_restore": self._thermal_model.k,
+            "thermal_k": round(model.k, 4),
+            "thermal_k_restore": model.k,
             "thermal_validation_basis": VALIDATION_BASIS,
-            "thermal_k_valid": self._thermal_model.is_valid,
-            "thermal_k_samples": self._thermal_model.sample_count,
-            "thermal_pending_samples": self._thermal_model.pending_samples,
-            "thermal_confidence": round(self._thermal_model.confidence, 3),
-            "thermal_confidence_percent": round(
-                self._thermal_model.confidence * 100, 1
-            ),
-            "thermal_fit_rmse_c_per_hour": (
-                round(self._thermal_model.fit_rmse, 3)
-                if self._thermal_model.fit_rmse is not None
-                else None
-            ),
+            "thermal_k_valid": model.is_valid,
+            "thermal_k_samples": model.sample_count,
+            "thermal_pending_samples": model.pending_samples,
+            "thermal_confidence": round(model.confidence, 3),
+            "thermal_confidence_percent": round(model.confidence * 100, 1),
+            "thermal_fit_rmse_c_per_hour": rounded(model.fit_rmse),
             "thermal_learning_active": self._thermal_learning_active,
             "thermal_learning_reason": self._thermal_learning_reason,
-            "thermal_learning_sessions": self._thermal_model.learning_sessions,
-            "thermal_validated_sessions": self._thermal_model.validated_sessions,
-            "thermal_prediction_mae_c": (
-                round(self._thermal_model.prediction_mae, 3)
-                if self._thermal_model.prediction_mae is not None
-                else None
-            ),
-            "thermal_validation_drop_count": self._thermal_model.validation_drop_count,
-            "thermal_validation_mean_drop_c": (
-                round(self._thermal_model.validation_mean_drop, 3)
-                if self._thermal_model.validation_mean_drop is not None
-                else None
-            ),
-            "thermal_relative_prediction_error": (
-                round(self._thermal_model.relative_prediction_error, 2)
-                if self._thermal_model.relative_prediction_error is not None
-                else None
+            "thermal_learning_sessions": model.learning_sessions,
+            "thermal_validated_sessions": model.validated_sessions,
+            "thermal_prediction_mae_c": rounded(model.prediction_mae),
+            "thermal_validation_drop_count": model.validation_drop_count,
+            "thermal_validation_mean_drop_c": rounded(model.validation_mean_drop),
+            "thermal_relative_prediction_error": rounded(
+                model.relative_prediction_error, 2
             ),
             "thermal_expected_drop_c_per_hour": (
                 round(expected_drop, 3) if expected_drop is not None else None
             ),
-            "thermal_last_prediction_error_c": (
-                round(self._thermal_model.last_prediction_error, 3)
-                if self._thermal_model.last_prediction_error is not None
-                else None
+            "thermal_last_prediction_error_c": rounded(model.last_prediction_error),
+            "thermal_last_session_duration_minutes": rounded(
+                model.last_session_duration_minutes, 1
             ),
-            "thermal_last_session_duration_minutes": (
-                round(self._thermal_model.last_session_duration_minutes, 1)
-                if self._thermal_model.last_session_duration_minutes is not None
-                else None
+            "thermal_last_session_actual_drop_c": rounded(
+                model.last_session_actual_drop
             ),
-            "thermal_last_session_actual_drop_c": (
-                round(self._thermal_model.last_session_actual_drop, 3)
-                if self._thermal_model.last_session_actual_drop is not None
-                else None
+            "thermal_last_session_predicted_drop_c": rounded(
+                model.last_session_predicted_drop
             ),
-            "thermal_last_session_predicted_drop_c": (
-                round(self._thermal_model.last_session_predicted_drop, 3)
-                if self._thermal_model.last_session_predicted_drop is not None
-                else None
-            ),
-            "thermal_k_robust": (
-                round(self._thermal_model.k_robust, 4)
-                if self._thermal_model.k_robust is not None
-                else None
-            ),
-            "thermal_tau_learned_hours": (
-                round(self._thermal_model.tau_learned_hours, 2)
-                if self._thermal_model.tau_learned_hours is not None
-                else None
-            ),
-            "thermal_tau_ci_low_hours": (
-                round(self._thermal_model.tau_ci_low_hours, 2)
-                if self._thermal_model.tau_ci_low_hours is not None
-                else None
-            ),
-            "thermal_tau_ci_high_hours": (
-                round(self._thermal_model.tau_ci_high_hours, 2)
-                if self._thermal_model.tau_ci_high_hours is not None
-                else None
-            ),
-            "thermal_tau_iqr_low_hours": (
-                round(self._thermal_model.tau_iqr_low_hours, 2)
-                if self._thermal_model.tau_iqr_low_hours is not None
-                else None
-            ),
-            "thermal_tau_iqr_high_hours": (
-                round(self._thermal_model.tau_iqr_high_hours, 2)
-                if self._thermal_model.tau_iqr_high_hours is not None
-                else None
-            ),
-            "thermal_tau_uncertainty_pct": self._thermal_model.tau_uncertainty_pct,
-            "thermal_tau_basis": self._thermal_model.tau_basis,
-            "thermal_tau_at_bound": self._thermal_model.tau_at_bound,
-            "thermal_oos_validated_sessions": self._thermal_model.clean_oos_validated_sessions,
-            "thermal_oos_mae_c": self._thermal_model.clean_oos_mae_c,
-            "thermal_oos_prior_mae_c": self._thermal_model.clean_oos_prior_mae_c,
-            "thermal_tau_valid": self._thermal_model.tau_valid,
-            "thermal_clean_sessions": self._thermal_model.clean_session_count,
-            "thermal_external_heat_rejections": self._thermal_model.external_heat_rejections,
-            "thermal_last_session_status": self._thermal_model.last_session_status,
+            "thermal_k_robust": rounded(model.k_robust, 4),
+            "thermal_tau_learned_hours": rounded(model.tau_learned_hours, 2),
+            "thermal_tau_ci_low_hours": rounded(model.tau_ci_low_hours, 2),
+            "thermal_tau_ci_high_hours": rounded(model.tau_ci_high_hours, 2),
+            "thermal_tau_iqr_low_hours": rounded(model.tau_iqr_low_hours, 2),
+            "thermal_tau_iqr_high_hours": rounded(model.tau_iqr_high_hours, 2),
+            "thermal_tau_uncertainty_pct": model.tau_uncertainty_pct,
+            "thermal_tau_basis": model.tau_basis,
+            "thermal_tau_at_bound": model.tau_at_bound,
+            "thermal_oos_validated_sessions": model.clean_oos_validated_sessions,
+            "thermal_oos_mae_c": model.clean_oos_mae_c,
+            "thermal_oos_prior_mae_c": model.clean_oos_prior_mae_c,
+            "thermal_tau_valid": model.tau_valid,
+            "thermal_clean_sessions": model.clean_session_count,
+            "thermal_external_heat_rejections": model.external_heat_rejections,
+            "thermal_last_session_status": model.last_session_status,
         }
 
     def _report_shadow(self, reason, now=None):
@@ -1773,10 +1697,7 @@ class PumpSteerSensor(RestoreEntity):
         integral = safe_float(raw, -clamp, clamp) if type(raw) in (float, int) else None
         if not basis or basis != saved.get("control_basis") or integral is None:
             self._discard_memory()
-            self._brake_last_t = None
-            self._brake_last_expensive_t = None
-            self._brake_ramp = 0.0
-            self._was_braking_last_cycle = False
+            self._clear_brake()
             return
         self._pi.restore_integral(integral)
         self._prev_aggressiveness = aggressiveness
@@ -1811,12 +1732,7 @@ class PumpSteerSensor(RestoreEntity):
         self._restored_ramp_pending = False
         self._pi.reset(now)
         self._pi_precool_paused = False
-        self._brake_ramp = 0.0
-        self._preheat_ramp = 0.0
-        self._preheat_last_t = None
-        self._brake_last_t = None
-        self._brake_last_expensive_t = None
-        self._was_braking_last_cycle = False
+        self._clear_base_ramps()
         self._controller_held = False
         self._clear_heps_state(clear_budget=True)
 
@@ -2567,10 +2483,7 @@ class PumpSteerSensor(RestoreEntity):
                 stamp is None or stamp.timestamp() > current_time for stamp in clocks
             )
             if invalid_clock or self._brake_ramp <= 0:
-                self._brake_ramp = 0.0
-                self._brake_last_t = None
-                self._brake_last_expensive_t = None
-                self._was_braking_last_cycle = False
+                self._clear_brake()
                 self._pi.reset(now)
         # Advance the clock on every control cycle, including branches that
         # pause the preheat ramp. Never count a backwards clock interval twice.
@@ -2799,12 +2712,7 @@ class PumpSteerSensor(RestoreEntity):
             self._pi.reset(now)
             self._pi_precool_paused = False
             self._last_pi_result = None
-            self._brake_ramp = 0.0
-            self._preheat_ramp = 0.0
-            self._preheat_last_t = None
-            self._brake_last_t = None
-            self._brake_last_expensive_t = None
-            self._was_braking_last_cycle = False
+            self._clear_base_ramps()
             self._clear_heps_state(clear_budget=True)
 
             fake_temp = outdoor
@@ -2892,12 +2800,7 @@ class PumpSteerSensor(RestoreEntity):
                 self._pi.reset(now)
                 self._pi_precool_paused = False
                 self._last_pi_result = None
-                self._brake_ramp = 0.0
-                self._preheat_ramp = 0.0
-                self._preheat_last_t = None
-                self._brake_last_t = None
-                self._brake_last_expensive_t = None
-                self._was_braking_last_cycle = False
+                self._clear_base_ramps()
             self._clear_heps_state(clear_budget=True)
 
             self._prev_aggressiveness = 0
@@ -3025,10 +2928,7 @@ class PumpSteerSensor(RestoreEntity):
                 )
                 # Brake phase has ended before this branch. Fit the thermal model only
                 # once, using the samples collected during the completed brake phase.
-                if self._was_braking_last_cycle:
-                    if self._thermal_model.should_refit():
-                        self._thermal_model.fit()
-                    self._was_braking_last_cycle = False
+                self._finish_brake()
 
                 pi_demand = self._pi_output(target, indoor, outdoor, now, cfg)
                 fake_temp = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - pi_demand))
@@ -3189,13 +3089,8 @@ class PumpSteerSensor(RestoreEntity):
             ):
                 # Preheat replaces the brake output, so the old phase is over.
                 # Do not let its hidden ramp revive as a later short-dip hold.
-                self._brake_ramp = 0.0
-                self._brake_last_t = None
-                self._brake_last_expensive_t = None
-                if self._was_braking_last_cycle:
-                    if self._thermal_model.should_refit():
-                        self._thermal_model.fit()
-                    self._was_braking_last_cycle = False
+                self._finish_brake()
+                self._clear_brake()
 
                 preheat_factor = self._update_preheat_ramp(
                     True,
@@ -3311,10 +3206,8 @@ class PumpSteerSensor(RestoreEntity):
         pi_fake = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - pi_demand))
 
         # Fit the thermal model once after a completed brake phase has fully ramped out.
-        if self._was_braking_last_cycle and factor <= 0.0:
-            if self._thermal_model.should_refit():
-                self._thermal_model.fit()
-            self._was_braking_last_cycle = False
+        if factor <= 0.0:
+            self._finish_brake()
 
         if factor > 0.0:
             brake_temp = self._brake_temp(outdoor)
@@ -3876,10 +3769,8 @@ class PumpSteerSensor(RestoreEntity):
         )
         if mode == MODE_BRAKING:
             self._was_braking_last_cycle = True
-        elif self._was_braking_last_cycle and self._heps_applied <= 0.0:
-            if self._thermal_model.should_refit():
-                self._thermal_model.fit()
-            self._was_braking_last_cycle = False
+        elif self._heps_applied <= 0.0:
+            self._finish_brake()
 
         rec = decision.recovery_window
         if self._heps_applied >= 0.0:
@@ -4399,44 +4290,10 @@ class PumpSteerSensor(RestoreEntity):
         tomorrow_prices: List[float],
         now: datetime,
         interval_minutes: int,
-        *,
-        latitude: Optional[float] = None,
-        longitude: Optional[float] = None,
-        forecast_points: Optional[List[Any]] = None,
-        include_solar: bool = False,
     ) -> List[PriceInterval]:
-        """Build qualified UTC PriceInterval objects for today + tomorrow."""
+        """Build UTC slots. Only the post-weather step enriches them."""
         intervals: List[PriceInterval] = []
         step = timedelta(minutes=max(1, interval_minutes))
-        fp_by_hour: Dict[datetime, Any] = {}
-        if include_solar and forecast_points:
-            for fp in forecast_points:
-                ts = getattr(fp, "timestamp", None)
-                if isinstance(ts, datetime):
-                    hr = ts.astimezone(timezone.utc).replace(
-                        minute=0, second=0, microsecond=0
-                    )
-                    fp_by_hour[hr] = fp
-
-        def _make_iv(s_utc: datetime, e_utc: datetime, price: float) -> PriceInterval:
-            hr = s_utc.replace(minute=0, second=0, microsecond=0)
-            fp = fp_by_hour.get(hr)
-            out_t = getattr(fp, "outdoor_temp", None) if fp is not None else None
-            cloud = getattr(fp, "cloud_coverage", None) if fp is not None else None
-            sol = None
-            if include_solar and latitude is not None and longitude is not None:
-                mid = s_utc + (e_utc - s_utc) / 2
-                ghi = estimate_solar_wm2(mid, latitude, longitude, cloud)
-                sol = effective_window_solar_wm2(
-                    ghi,
-                    mid,
-                    latitude,
-                    longitude,
-                    cloud_coverage=(cloud if cloud is not None else 80.0),
-                )
-            return PriceInterval(
-                start=s_utc, end=e_utc, price=price, outdoor_temp=out_t, solar_wm2=sol
-            )
 
         def _append_day(
             raw_items: List[Any], parsed_prices: List[float], day_ref: datetime
@@ -4460,7 +4317,7 @@ class PumpSteerSensor(RestoreEntity):
                             and e_dt.utcoffset() is not None
                         ):
                             intervals.append(
-                                _make_iv(
+                                PriceInterval(
                                     s_dt.astimezone(timezone.utc),
                                     e_dt.astimezone(timezone.utc),
                                     price,
@@ -4470,7 +4327,7 @@ class PumpSteerSensor(RestoreEntity):
                     except (KeyError, TypeError, ValueError):
                         pass
                 s_dt = day_start_utc + step * idx
-                intervals.append(_make_iv(s_dt, s_dt + step, price))
+                intervals.append(PriceInterval(s_dt, s_dt + step, price))
 
         _append_day(raw_today, today_prices, now)
         _append_day(raw_tomorrow, tomorrow_prices, now + timedelta(days=1))
@@ -4660,7 +4517,6 @@ class PumpSteerSensor(RestoreEntity):
                 tomorrow_prices or [],
                 now,
                 interval_minutes,
-                include_solar=bool(cfg.get(HEPS_SOLAR_PLANNING_OPTION, False)),
             )
 
         # Cache price thresholds once per calendar day per entity.
