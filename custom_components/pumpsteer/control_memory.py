@@ -66,12 +66,12 @@ class PreheatBudget:
         if (
             self.block_start is None
             or self.block_end is None
-            or self.block_start >= self.block_end
+            or self.block_start.timestamp() >= self.block_end.timestamp()
         ):
             if self.used_minutes or self.block_start or self.block_end:
                 self.clear()
             return
-        if now is not None and now >= self.block_end:
+        if now is not None and now.timestamp() >= self.block_end.timestamp():
             self.clear()
 
     def advance(self, now: datetime) -> None:
@@ -79,7 +79,7 @@ class PreheatBudget:
         self.prune(now)
         if self.last_tick is not None and self.block_start is not None:
             dt_min = min(
-                max(0.0, (now - self.last_tick).total_seconds() / 60.0),
+                max(0.0, (now.timestamp() - self.last_tick.timestamp()) / 60.0),
                 15.0,
             )
             self.used_minutes += dt_min

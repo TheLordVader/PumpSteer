@@ -22,10 +22,12 @@ def brake_ramp_step(
     *,
     max_dt_seconds=BRAKE_RAMP_MAX_DT_SECONDS,
 ):
+    # Equal ZoneInfo objects make datetime subtraction use wall time,
+    # even across a fold. Ramp limits apply to elapsed seconds.
     if last is None:
         dt_seconds = max_dt_seconds
     else:
-        dt_seconds = min(max((now - last).total_seconds(), 1.0), max_dt_seconds)
+        dt_seconds = min(max(now.timestamp() - last.timestamp(), 1.0), max_dt_seconds)
 
     if requested:
         last_expensive = now
@@ -34,7 +36,7 @@ def brake_ramp_step(
     else:
         hold_active = (
             last_expensive is not None
-            and (now - last_expensive).total_seconds() < hold_minutes * 60.0
+            and now.timestamp() - last_expensive.timestamp() < hold_minutes * 60.0
         )
         if not hold_active:
             rate = 1.0 / (ramp_out * 60.0)
@@ -84,7 +86,7 @@ def slew_rate_step(
         dt_seconds = min(max(0.0, float(initial_dt_seconds)), float(max_dt_seconds))
         next_last = now
     else:
-        elapsed = (now - last).total_seconds()
+        elapsed = now.timestamp() - last.timestamp()
         if elapsed <= 0.0:
             return max(-1.0, min(1.0, float(current))), last
         dt_seconds = min(elapsed, float(max_dt_seconds))

@@ -231,7 +231,7 @@ def compute_heps_strength(
             if ctx.cfg.get("modbus_service")
             else 0,
         )
-        remaining = (deadline - ctx.now).total_seconds() / 60 - lead
+        remaining = (deadline.timestamp() - ctx.now.timestamp()) / 60 - lead
         ramp_limit = min(1.0, max(0.0, remaining / ctx.ramp_out))
     if decision.desired_strength > 0:
         ramp_limit = 0.0
