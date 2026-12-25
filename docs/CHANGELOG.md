@@ -15,6 +15,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.4.1-beta.19] — Restart continuity and simpler planning
+
+- Preserve the last complete PI snapshot while rooms are missing or a backup is temporarily selected. Keep the original 30 minute deadline.
+- Continue an eligible HEPS brake only with matching price evidence and fresh checks. Apply the same fallback outdoor temperature throughout reference weighting during external heat.
+- Share planning inputs, ramp resets and forecast price reads. Keep the passive power response report live and omit it from new Recorder attributes. Skip identical savings publications.
+- Offer simple Base and HEPS for new setups. Retain saved adaptive options, profiles and rollback support. Clarify that savings are estimates.
+
 ## [3.4.1-beta.18] — Optional active output ceiling
 
 - Advanced options can limit simulated outdoor temperature independently of summer mode. The default remains 25 °C. Safety and summer passthrough retain real temperatures.

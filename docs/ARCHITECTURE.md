@@ -18,6 +18,15 @@ nav_order: 5
 
 ## Overview
 
+### Design rules for the fork
+
+Minimize heating cost subject to comfort and safe operation. Support different buildings and pump types with ordinary temperature and price data. Test existing mechanisms before adding one. Justify each feature by an observable improvement in cost, comfort, reliability, usability or maintainability. Measure runtime work and shared state as well as code size.
+
+Keep a common PI baseline. Keep Base close to the upstream reference and concentrate advanced economic planning in HEPS. Retain independent models when they observe different physical effects. Separate passive evidence, planned interventions, limited outputs, receiver acknowledgements and meter readings. A cost estimate cannot establish net savings.
+
+Give each state transition a clear owner. Preserve source identity, original timestamps, fallback paths, diagnostics and user choices. Compare ordered inputs, decisions, applied signals and rounded calls against the last verified version. Explain every deviation and test rollback before retiring a compatibility path.
+
+
 PumpSteer optimizes heat pump behavior by manipulating the perceived outdoor temperature
 — a "fake outdoor temperature" sent to the heat pump controller. The heat pump's own
 heating curve does the rest.
