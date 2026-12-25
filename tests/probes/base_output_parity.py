@@ -567,6 +567,34 @@ async def replay(
     return all_rows
 
 
+def trace_deltas(base, candidate):
+    """Key every permitted difference by zero-based cycle and physical time."""
+    if len(base) != 394 or len(candidate) != 394:
+        raise ValueError("expected 394 cycles on each side")
+    for index, (left, right) in enumerate(zip(base, candidate, strict=True)):
+        if left.keys() != right.keys() or any(
+            left[k] != right[k] for k in ("scenario", "minute", "time")
+        ):
+            raise ValueError(f"trace schema or identity mismatch at {index}")
+        fields = {k: [left[k], right[k]] for k in left if left[k] != right[k]}
+        if fields:
+            yield [index, left["scenario"], left["minute"], left["time"], fields]
+
+
+def matches_reference(base, candidate):
+    """Compare the default replay to independently reviewed v2.3.0 deltas."""
+    fixture = Path(__file__).with_name("base_output_deltas.jsonl")
+    expected = [json.loads(line) for line in fixture.read_text().splitlines()]
+    actual = list(trace_deltas(base, candidate))
+    if actual != expected:
+        for i in range(max(len(actual), len(expected))):
+            if actual[i : i + 1] != expected[i : i + 1]:
+                print("Expected", expected[i : i + 1], "observed", actual[i : i + 1])
+                break
+        return False
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", type=Path)
@@ -671,23 +699,23 @@ def main():
             "Differing rounded receiver commands by scenario",
             dict(receiver_differences),
         )
-        # F6 pauses the PI clock during update errors; pin the exact cycle-393
-        # fault-recovery diff without relaxing rounded receiver checks.
-        expected_fault_diffs = {
-            ("fault", "state"): 1,
-            ("fault", "pi_i"): 1,
-            ("fault", "calls"): 1,
-        }
-        return (
-            receiver_differences != expected_output_differences
-            or any(
-                scenario not in expected_output_differences
-                and differences[(scenario, key)]
-                != expected_fault_diffs.get((scenario, key))
-                for scenario, key in differences
+        # Default CI pins all deltas, including F6 at index 393, minute 10.
+        # Custom input profiles change absolute values. Keep the receiver and
+        # scenario checks for those exploratory runs, outside the fixed oracle.
+        if profile == DEFAULT:
+            return (
+                not matches_reference(base, candidate)
+                or receiver_differences != expected_output_differences
             )
-            or any(differences[k] != v for k, v in expected_fault_diffs.items())
-        )
+        print("Custom profile: exploratory comparison, no default value checks")
+        unexpected = [
+            (index, scenario, minute, stamp, set(fields))
+            for index, scenario, minute, stamp, fields in trace_deltas(base, candidate)
+            if scenario not in expected_output_differences
+        ]
+        return receiver_differences != expected_output_differences or unexpected != [
+            (393, "fault", 10, "2026-02-10T08:10:00+00:00", {"state", "pi_i", "calls"})
+        ]
 
 
 if __name__ == "__main__":
