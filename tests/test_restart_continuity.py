@@ -378,3 +378,33 @@ def test_restart_retains_only_completed_braking_samples(request, monkeypatch):
     new.record_temp(clock[0] + timedelta(hours=2), 20)
     assert not new.collect_braking_sample(20, 2)
     assert new.export_braking_samples() == model.export_braking_samples()
+
+
+@pytest.mark.parametrize("dropout", ["partial_indoor", "backup_outdoor"])
+def test_deferred_restart_preserves_heps_block_until_sensors_recover(run, dropout):
+    for m in (0, 5, 10, 14):
+        assert run(m, HIGH)["mode"] == "braking"
+    assert "heps_block" in run.save()
+    run.restart()
+
+    if dropout == "partial_indoor":
+        first = run(16, HIGH, second="unavailable")
+        assert first["heps_reason"] == "short_spike"
+        assert "heps_block" in run.sensor._control_memory
+        recovered = run(17, HIGH, second=18.4)
+    else:
+        first = run(16, HIGH, primary="unavailable")
+        assert first["heps_reason"] == "short_spike"
+        assert "heps_block" in run.sensor._control_memory
+        # Primary outdoor requires two consecutive valid cycles to reclaim control.
+        assert run(17, HIGH, primary=2)["heps_reason"] == "short_spike"
+        assert "heps_block" in run.sensor._control_memory
+        recovered = run(18, HIGH, primary=2)
+
+    assert recovered["mode"] == "braking"
+    assert recovered["heps_reason"] == "economic_brake"
+    expected_strength = 0.265 if dropout == "partial_indoor" else 0.266
+    assert recovered["heps_applied_strength"] == pytest.approx(
+        expected_strength, abs=0.001
+    )
+    assert run.sensor.state == 6.7

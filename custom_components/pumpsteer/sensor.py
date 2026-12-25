@@ -4273,7 +4273,7 @@ class PumpSteerSensor(RestoreEntity):
                 "heps_brake": max(0.0, self._heps_applied),
                 **({"heps_block": block} if block else {}),
             }
-        elif not block:
+        elif not self._resume_from and not block:
             self._control_memory.pop("heps_block", None)
         self._last_control_t = now
         self._controller_held = False
