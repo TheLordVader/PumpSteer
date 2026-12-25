@@ -15,6 +15,18 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.5.0-beta.2] — Control reliability fixes and modular architecture
+
+### Intentional control fixes
+- **F1:** Preserve a pending `heps_block` during deferred restarts while waiting for full indoor coverage or backup-to-primary outdoor recovery (`_remember_control` / `ControlMemory.record_cycle`). Previously, one partial or backup cycle after restart erased the proof permanently and reverted the peak to `short_spike`.
+- **F2:** Extract `PreheatBudget` as an independent economic block-budget tracker decoupled from PI 30-minute holds, runtime resets, internal update errors, temporary `summer_mode`, `aggressiveness=0`, and live strategy roundtrips (`HEPS → Base → HEPS`). Expired or orphaned budgets are still pruned cleanly.
+- **F3:** Keep one consistent temperature weighting basis across the full price horizon in `_compute_reference_price()` even when `has_ext=False` and weather or solar forecasts cover only part of the horizon.
+
+### Behavior-preserving architecture simplification
+- Extract `control_memory.py` (`ControlMemory`, `PreheatBudget`), `strategy.py` (Base and HEPS step evaluation helpers), `telemetry.py` (passive state timing, heat-pump telemetry, external-heat sampling, solar irradiance, weather interval enrichment), `ExtraZoneController` in `extra_zones.py`, and price parsing/validation/interval/block-key logic into `electricity_price.py`.
+- Reduce `sensor.py` to a thin HA entity coordinator (4 599 → 2 848 lines; `_do_update` 743 → ~170 lines; `_run_heps_control` 628 → ~85 lines) while keeping restore keys, learning data, safety guards, and test compatibility intact.
+- See the [upgrade, verification, and rollback guide](review/3.5.0-beta.2/README.md).
+
 ## [3.5.0-beta.1] — Two strategies and a smaller control loop
 
 - Retire Adaptive Base, its separate learning and tuning controls. Existing Base installations with that experiment enabled will now use plain Base. HEPS retains its budget and thermal learning.
