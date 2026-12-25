@@ -15,6 +15,21 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.5.0-beta.3] — Budget restart continuity, memory resets, and CycleContext architecture
+
+### Intentional control fixes
+- **F4 (HEPS preheat budget across Base restarts):** `ControlMemory.restore_from_extra()` now restores a valid future `PreheatBudget` regardless of active strategy (`base` or `heps`), preventing `HEPS → Base → restart → HEPS` from buying a second preheat window for the same peak. `record_cycle()` and `hold_or_reset()` prune expired budgets in RAM while running Base, `summer_mode`, `aggressiveness=0`, or `safe_mode`.
+- **F5 (stale pending resume across resets):** `ControlMemory.on_strategy_change()`, `summer_mode`, and entering `aggressiveness=0` (`_prev_aggressiveness != 0`) now discard pending `resume_from`/`snapshot` state while preserving any valid future `PreheatBudget`. Steady-state `aggressiveness=0` restarts with complete indoor coverage still preserve PI continuity.
+- **F6 (update-error hold/expiry alignment):** Internal `async_update()` exceptions now invoke `ControlMemory.hold_or_reset()` using the same 30-minute `SAFE_MODE_STATE_HOLD_SECONDS` boundary as `safe_mode` (pausing the PI clock for short errors and resetting PI/ramps past 30 minutes while keeping `PreheatBudget`). In the parity `"fault"` scenario (cycle 393, `forecast_error` at m=5 → recovery at m=10), `pi_i` shifts from `-0.207` to `-0.104` (`state` `3.5 → 3.4`) because the 5-minute error gap is no longer integrated; `test_precool_pi_clock.py` keeps the error within the 30-minute hold window (`t=29 / 30 / 31`).
+- **`heps_had_preheat` restart continuity:** Persisted in control-memory snapshots only when `True` so a short restart immediately after preheating still clears a negative PI integral if braking begins below target.
+
+### Behavior-preserving architecture simplification
+- Unify all six control branches behind `evaluate_control_step(host, ctx, ...)` using frozen `CycleContext` / `_HepsContext` dataclasses in `strategy.py`, eliminating the 39-parameter `evaluate_heps_step`, 34-parameter `evaluate_base_step`, 21–24-parameter `_base_*` helpers, and `_run_heps_control` trampoline. Every function in `strategy.py` now has `<= 7` parameters and `<= 94` lines (`evaluate_heps_step`: 468 lines / 39 args → 80 lines / 3 args).
+- Move brake/preheat ramp stepping onto `ControlMemory`, replace 17 compatibility `@property` blocks with a compact `_delegate` helper (dropping 2 unused aliases), remove 12 redundant/dead internal wrappers, extract `_restore_learning_state`, simplify `ExtraZoneController.__init__` from 12 parameters to 3, and deduplicate W/kW power parsing, UTC-hour alignment, and solar estimation in `telemetry.py`.
+- `sensor.py` drops from 2 848 → 2 351 lines (`_do_update`: 329 → 166 lines; writer pairs: 150 → 147), integration-wide total Python drops 16 965 → 16 575 lines (−390 vs `beta.2`, −865 vs `beta.18`, +561 vs `beta.1`), and functions with `> 10` parameters drop 18 → 10 (below `beta.1`'s 11).
+- Zero differences across all 2 364 parity cycles between Commit 1 → Commit 2 → Commit 3.
+- See the [upgrade, verification, and rollback guide](review/3.5.0-beta.3/README.md).
+
 ## [3.5.0-beta.2] — Control reliability fixes and modular architecture
 
 ### Intentional control fixes
