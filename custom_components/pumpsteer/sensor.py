@@ -3381,9 +3381,7 @@ class PumpSteerSensor(RestoreEntity):
             )
         )
         progress, continuing = resumed or (0.0, self._heps_actively_braking)
-        decision = plan_heps_step(
-            self._heps_intervals,
-            now,
+        planning = dict(
             target_temp=target,
             outdoor_now=outdoor,
             summer_threshold=summer_threshold,
@@ -3397,11 +3395,13 @@ class PumpSteerSensor(RestoreEntity):
             currently_braking=continuing,
             tau_hours_override=(tau_active if heps_thermal_active else None),
             solar_gain_c_per_100wm2=solar_gain_coeff,
-            external_heat_active=supplied,
             external_heat_gain_c=eff_ext_gain,
             external_heat_remaining_hours=eff_ext_rem,
             heat_curves=curves,
             preheat_headroom_c=preheat_headroom,
+        )
+        decision = plan_heps_step(
+            self._heps_intervals, now, external_heat_active=supplied, **planning
         )
         self._price_reference = decision.reference_price
 
@@ -3451,25 +3451,9 @@ class PumpSteerSensor(RestoreEntity):
             built_plan = build_heps_price_plan(
                 self._heps_intervals,
                 now,
-                target_temp=target,
-                outdoor_now=outdoor,
-                summer_threshold=summer_threshold,
-                house_inertia=house_inertia,
-                aggressiveness=aggressiveness,
-                price_scale=price_scale,
-                preheat_enabled=preheat_enabled,
-                weather_available=weather_available,
-                preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
-                preheat_used=preheat_used,
-                tau_hours_override=(tau_active if heps_thermal_active else None),
-                currently_braking=continuing,
-                solar_gain_c_per_100wm2=solar_gain_coeff,
                 external_heat_active=eff_ext_active,
                 supplied_now=supplied,
-                external_heat_gain_c=eff_ext_gain,
-                external_heat_remaining_hours=eff_ext_rem,
-                heat_curves=curves,
-                preheat_headroom_c=preheat_headroom,
+                **planning,
             )
             self._price_plan = built_plan
             self._heps_plan_cache_key = plan_cache_key
