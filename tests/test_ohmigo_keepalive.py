@@ -199,7 +199,7 @@ def test_tenths_lost_during_unguarded_dispatch_requires_fresh_write(setup_push):
         return asyncio.run(ohmigo.async_push_ohmigo(hass, entry, 2.13, old))
 
     def ready():
-        return ohmigo.adaptive_output_ready(hass, entry, entry.options, stamp, clock[0])
+        return ohmigo.output_receipts_valid(hass, entry, entry.options, stamp, clock[0])
 
     original = hass.services.async_call
 
@@ -272,7 +272,7 @@ def test_auto_resolution_round_trip_and_metadata_loss(setup_push, old):
     stamp = None
 
     def ready():
-        return ohmigo.adaptive_output_ready(hass, entry, entry.options, stamp, clock[0])
+        return ohmigo.output_receipts_valid(hass, entry, entry.options, stamp, clock[0])
 
     def push():
         return asyncio.run(ohmigo.async_push_ohmigo(hass, entry, -3.27, stamp))

@@ -236,7 +236,7 @@ def output_receipts(entry_id, cfg, ohmigo_stamp):
     return receipts
 
 
-def adaptive_output_ready(hass, entry, cfg, ohmigo_stamp, now, grace_seconds=0):
+def output_receipts_valid(hass, entry, cfg, ohmigo_stamp, now, grace_seconds=0):
     """Check configured transport receipts and guards. Physical delivery is unknown."""
     paths = []
     if cfg.get("ohmigo_entity"):

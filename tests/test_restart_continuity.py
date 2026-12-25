@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from homeassistant.helpers import restore_state
-from test_adaptive_storage import boot
+from restore_helpers import boot
 from test_safe_mode_output import setup_sensor  # noqa: F401
 
 from custom_components.pumpsteer.sensor import PumpSteerSensor
@@ -277,3 +277,86 @@ def test_base_price_search_stops_at_lookahead(run):
             assert (
                 run.sensor._minutes_until_expensive(cats, 0, minutes, now) == expected
             )
+
+
+@pytest.mark.parametrize("strategy", ["base", "heps"])
+def test_removed_overlay_cannot_intercept_or_restore(run, monkeypatch, strategy):
+    option = "adaptive_control_enabled"
+    opts = run.sensor._config_entry.options
+    opts.update(control_strategy=strategy)
+
+    def sequence():
+        run.sensor = PumpSteerSensor(run.sensor.hass, run.sensor._config_entry)
+        run.sensor._pi.restore_integral(-1.5)
+        rows = []
+        for minute in (0, 5, 10, 14, 16, 29, 32, 60):
+            a = run(minute, HIGH)
+            rows.append(
+                (a["mode"], a["pi_i_term"], a["price_offset_c"], run.sensor.state)
+            )
+        return rows
+
+    first = sequence()
+    opts[option] = True
+    assert sequence() == first
+    saved = run.save()
+    saved.update(adaptive_recovery_json="{}", adaptive_experience_json="{}")
+    run.sensor = PumpSteerSensor(run.sensor.hass, run.sensor._config_entry)
+    boot(run.sensor, monkeypatch, saved)
+    output = run(61, HIGH)
+    assert option in opts
+    assert not any(
+        key.startswith(("experience_", "adaptive_"))
+        for key in output.keys() | run.save().keys()
+    )
+    assert not hasattr(run.sensor, "_experience")
+    assert not hasattr(run.sensor, "_recovery")
+
+
+def test_unreadable_ha_restore_does_not_block_first_base_output(
+    request, monkeypatch
+):
+    from unittest.mock import AsyncMock, Mock
+
+    sensor, states, _ = request.getfixturevalue("setup_sensor")
+    states["sensor.price"]=SimpleNamespace(state="1",attributes={"today":[1.0]*96})
+    sensor.hass.is_running = True
+    sensor._config_entry.add_update_listener = lambda f: lambda: None
+    monkeypatch.setattr(sensor, "async_write_ha_state", Mock(), raising=False)
+    for method in ("async_get_last_state", "async_get_last_extra_data"):
+        monkeypatch.setattr(
+            sensor, method, AsyncMock(side_effect=OSError("read failed")), raising=False
+        )
+    asyncio.run(sensor.async_added_to_hass())
+    assert sensor.extra_state_attributes["status"] == "ok"
+    assert any(domain == "number" for domain, _, _ in sensor.hass.services.calls)
+
+
+def test_restart_retains_only_completed_braking_samples(request, monkeypatch):
+    from datetime import timedelta
+    from custom_components.pumpsteer.sensor import PumpSteerSensor
+
+    sensor, _, clock = request.getfixturevalue("setup_sensor")
+    model = sensor._thermal_model
+    model.start_validation_session(clock[0], 21, 2)
+    for m in range(1, 16):
+        model.update_validation_session(
+            clock[0] + timedelta(minutes=m), 21 - m * 0.01, 2
+        )
+        model.record_temp(clock[0] + timedelta(minutes=m), 21 - m * 0.01)
+        model.collect_braking_sample(21 - m * 0.01, 2)
+    assert model.end_validation_session(clock[0] + timedelta(minutes=15), 20.85)
+    qualified = model.pending_samples
+    assert qualified > 0
+    model.start_validation_session(clock[0] + timedelta(minutes=16), 20.84, 2)
+    assert model.collect_braking_sample(20.84, 2)
+    monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
+    saved = sensor.extra_restore_state_data.as_dict()
+    fresh = PumpSteerSensor(sensor.hass, sensor._config_entry)
+    boot(fresh, monkeypatch, saved)
+    new = fresh._thermal_model
+    assert new.pending_samples == qualified == model.pending_samples - 1
+    assert not new.validation_session_active
+    new.record_temp(clock[0] + timedelta(hours=2), 20)
+    assert not new.collect_braking_sample(20, 2)
+    assert new.export_braking_samples() == model.export_braking_samples()

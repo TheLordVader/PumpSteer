@@ -150,10 +150,10 @@ async def main():
         result["scenarios"].append("next_successful_write_requalifies")
         assert applied[0] == (-3.3 if tenths else -3.5)
         result["setpoint"] = applied[0]
-        from custom_components.pumpsteer.ohmigo import adaptive_output_ready
+        from custom_components.pumpsteer.ohmigo import output_receipts_valid
 
         def ready():
-            return adaptive_output_ready(
+            return output_receipts_valid(
                 hass,
                 entry,
                 entry.options,

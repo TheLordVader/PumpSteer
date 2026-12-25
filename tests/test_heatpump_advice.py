@@ -172,7 +172,7 @@ def test_native_ha_reports_qualify_without_claiming_physical_measurement_time():
         (50, 20, 0, False),
     ],
 )
-def test_heat_interval_qualification_agrees_in_passive_and_active_paths(
+def test_heat_interval_qualification_for_passive_advice(
     request, mode_clock, last_change, water_clock, expected
 ):
     sensor, ha_states, _ = request.getfixturevalue("setup_sensor")
@@ -198,7 +198,9 @@ def test_heat_interval_qualification_agrees_in_passive_and_active_paths(
     ha_states.update({entity: states[role] for role, entity in roles.items()})
     sensor._advice_config = cfg
     sensor._advice_since = T - timedelta(hours=1)
-    inputs = sensor._adaptive_pump_inputs({"heatpump_observations": cfg}, T)
+    from custom_components.pumpsteer.heatpump_advice import read_observations
+
+    _, inputs = read_observations(T, sensor._advice_since, cfg, states)
     assert inputs == ((4, True, 1) if expected else (None, False, 0))
     for base, decision in ((BRAKE, "ease_price_brake"), (BOOST, "omit_extra_preheat")):
         assert evaluate(base, **states)["decision"] == (
@@ -283,9 +285,14 @@ def test_held_valve_survives_compressor_start_or_modulation(request, running, un
     sensor._advice_since = T - timedelta(hours=2)
 
     def water():
-        return sensor._adaptive_pump_inputs(
-            {"heatpump_observations": roles}, T
-        ).water_delta
+        from custom_components.pumpsteer.heatpump_advice import read_observations
+
+        return read_observations(
+            T,
+            sensor._advice_since,
+            roles,
+            {k: states[v] for k, v in roles.items() if v in states},
+        )[1].water_delta
 
     assert water() == 4
     # New speed or observed restart. Old pipe samples belonged to the previous

@@ -69,7 +69,6 @@ class TemperatureInputs:
     indoor_contributors: tuple[str, ...] = ()
     indoor_report_time: float | None = None
     indoor_configured_weights: tuple[tuple[str, float], ...] = ()
-    indoor_latest_report_time: float | None = None
     indoor_composition: tuple = ()
     issues: tuple = ()
 
@@ -252,9 +251,8 @@ def read_inputs(
     components = tuple((entity, weight) for entity, weight, _ in rows)
     indoor_contributors = []
     evidence = []
-    adaptive = cfg.get("adaptive_control_enabled") is True
-    control_tracks_composition = (
-        adaptive or not multiple or cfg.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION)
+    control_tracks_composition = not multiple or cfg.get(
+        HEPS_EXTERNAL_HEAT_CONTROL_OPTION
     )
     indoor_composition = components
     for entity, _, _ in rows:
@@ -271,17 +269,14 @@ def read_inputs(
                 indoor_composition,
                 (entity, composition) if multiple else composition,
             )
-            if control_tracks_composition and (weights or adaptive):
+            if control_tracks_composition and weights:
                 indoor_contributors.extend(sources)
-        if adaptive or resume_observations:
+        if resume_observations:
             evidence.append(_indoor_report_time(hass, entity, sources, indoor_cutoff))
     if control_tracks_composition:
         components = indoor_composition
     identity = (components, selected, outdoor_attrs.get("selected_source"))
     indoor_report_time = min(evidence) if evidence and None not in evidence else None
-    indoor_latest_report_time = (
-        max(evidence) if evidence and None not in evidence else None
-    )
     return TemperatureInputs(
         indoor,
         outdoor,
@@ -294,7 +289,6 @@ def read_inputs(
         tuple(indoor_contributors),
         indoor_report_time,
         tuple(configured_weights),
-        indoor_latest_report_time,
         indoor_composition,
         tuple(issues.items()),
     )

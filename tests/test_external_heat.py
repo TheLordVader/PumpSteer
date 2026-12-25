@@ -1119,7 +1119,7 @@ def test_fire_restart_requalifies_live_heat_and_retains_reference(
     request, monkeypatch, tail, valid_memory, staggered
 ):
     from homeassistant.helpers import restore_state
-    from test_adaptive_storage import boot
+    from restore_helpers import boot
 
     sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
     entry = sensor._config_entry
@@ -1376,9 +1376,7 @@ def test_overlapping_fireplaces_share_one_budget_and_keep_recovery():
 def test_heps_applies_shared_fireplace_replacement_only_during_neutral_pricing(
     request, monkeypatch, limit
 ):
-    sensor, states, clock = _setup_heps(
-        request, monkeypatch, preheat_on=False, adaptive_on=True
-    )
+    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
     sensor._config_entry.options.update(
         {
             "heps_external_heat_control_enabled": True,

@@ -397,7 +397,7 @@ def guarded_output(guard_setup, monkeypatch):
         )
 
     def ready(stamp, grace=0):
-        return ohmigo.adaptive_output_ready(
+        return ohmigo.output_receipts_valid(
             hass, entry, entry.options, stamp, clock[0], grace
         )
 

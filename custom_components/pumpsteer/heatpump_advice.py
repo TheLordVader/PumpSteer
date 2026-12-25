@@ -1,4 +1,4 @@
-"""Optional observations for passive advice and bounded adaptive control."""
+"""Optional observations for passive heat pump advice."""
 
 from datetime import datetime
 from typing import NamedTuple

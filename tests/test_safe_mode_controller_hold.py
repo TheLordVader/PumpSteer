@@ -211,7 +211,7 @@ def test_invalid_saved_clocks_start_a_new_brake(monkeypatch, key, bad_time):
     assert sensor._brake_ramp == pytest.approx(1 / sample["ramp_in_minutes"])
 
 
-def test_long_downtime_uses_same_base_ramp_with_adaptation(monkeypatch):
+def test_long_downtime_uses_base_ramp_with_retired_option(monkeypatch):
     sensor, _ = _restarted(monkeypatch, _stored(0.8, 120))
     sensor._config_entry.options["adaptive_control_enabled"] = True
     sample = _cycle(sensor, monkeypatch, 71)

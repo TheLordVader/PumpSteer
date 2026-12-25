@@ -503,13 +503,12 @@ def test_controller_recovers_after_alarm_delivery_finishes_late(control, monkeyp
     asyncio.run(scenario())
 
 
-def test_four_zone_options_edit_preserves_adaptive_context_and_base_outputs(control):
+def test_four_zone_options_edit_preserves_pi_memory_and_base_outputs(control):
     sensor, states, clock = control
     options = sensor._config_entry.options
     asyncio.run(sensor.async_options_update_listener(sensor.hass, sensor._config_entry))
     base_config = sensor._cfg()
-    history = sensor._recovery
-    experience = sensor._experience
+    memory = sensor._control_memory.copy()
     calls = list(sensor.hass.services.calls)
     for slot in range(1, 5):
         entity = f"sensor.room_{slot}"
@@ -537,7 +536,7 @@ def test_four_zone_options_edit_preserves_adaptive_context_and_base_outputs(cont
     ]
     assert [zone["threshold"] for zone in zones.values()] == [5, 5, 11, 18]
     assert sensor._cfg() == base_config
-    assert sensor._recovery is history and sensor._experience is experience
+    assert sensor._control_memory == memory
     assert sensor.hass.services.calls == calls
     for key in list(options):
         if key.startswith("zone_"):

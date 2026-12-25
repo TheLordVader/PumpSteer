@@ -286,7 +286,6 @@ def test_sparse_secondary_uses_base_validation_through_receiver(
     options = sensor._config_entry.options
     options.update(
         indoor_temp_entity_2="sensor.room",
-        adaptive_control_enabled=True,
         aggressiveness=3,
         ohmigo_interval_minutes=1,
         modbus_interval_minutes=1,
@@ -311,18 +310,18 @@ def test_sparse_secondary_uses_base_validation_through_receiver(
 
     for _ in range(10):
         attrs = tick(0)
-    assert attrs["adaptive_reason"] == "cheaper"
+    assert attrs["status"] == "ok"
     count = len(sensor.hass.services.calls)
     attrs = tick(6)
-    assert attrs["adaptive_reason"] == "cheaper"
+    assert attrs["status"] == "ok"
     assert len(sensor.hass.services.calls) == count + 2
     assert attrs["temperature_sources"]["indoor_coverage"] == "complete"
-    assert tick(0)["adaptive_reason"] == "cheaper"
+    assert tick(0)["status"] == "ok"
 
     states["sensor.room"].state = "unavailable"
     attrs = tick(0)
     assert attrs["temperature_sources"]["indoor_coverage"] == "reduced"
-    assert attrs["adaptive_reason"] == "fallback"
+    assert attrs["status"] == "ok"
 
 
 def test_weighted_base_requalifies_unchanged_mean_after_forecast(control, monkeypatch):

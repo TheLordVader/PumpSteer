@@ -761,7 +761,7 @@ def test_receiver_listener_order_keeps_fresh_receipt(rig, monkeypatch, sensor_fi
                 await callback(hass, entry)
         assert runtime["watched_receiver"] == "number.next"
         assert [c[0] for c in receiver.calls] == ["number", "switch"]
-        assert ohmigo.adaptive_output_ready(
+        assert ohmigo.output_receipts_valid(
             hass, entry, entry.options, sensor._ohmigo_last_push, clock[0]
         )
 

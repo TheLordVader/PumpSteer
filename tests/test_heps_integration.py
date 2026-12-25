@@ -21,7 +21,7 @@ from custom_components.pumpsteer.sensor import (
 )
 
 
-def _setup_heps(request, monkeypatch, *, preheat_on: bool, adaptive_on: bool = False):
+def _setup_heps(request, monkeypatch, *, preheat_on: bool):
     base, states, clock = request.getfixturevalue("setup_sensor")
     clock[0] = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
     states["sensor.indoor"].state = "21.0"
@@ -39,7 +39,6 @@ def _setup_heps(request, monkeypatch, *, preheat_on: bool, adaptive_on: bool = F
             "summer_threshold": 15.0,
             "house_inertia": 2.0,
             "preheat_boost_enabled": preheat_on,
-            "adaptive_control_enabled": adaptive_on,
             "ohmigo_interval_minutes": 1,
             "modbus_interval_minutes": 1,
         }
@@ -78,7 +77,7 @@ def test_heps_preheat_off_never_preheats_and_brakes_with_direct_comfort_release(
     attrs = sensor.extra_state_attributes
     assert attrs["control_strategy"] == "heps"
     assert attrs["heps_preheat_active"] is False
-    assert attrs["heps_adaptive_active"] is False
+    assert attrs["heps_thermal_active"] is False
     assert attrs["mode"] == MODE_PI
 
     # Expensive peak -> brakes proportionally; PI integral frozen
@@ -176,24 +175,6 @@ def test_heps_preheat_ceiling_and_safe_mode_clear_immediately(request, monkeypat
     assert sensor.extra_state_attributes["mode"] == MODE_SAFE
     assert sensor._heps_applied == 0.0
     assert sensor._heps_last_t is None
-
-
-def test_heps_preserves_adaptive_snapshots_without_running_adaptive(
-    request, monkeypatch
-):
-    sensor, states, clock = _setup_heps(
-        request, monkeypatch, preheat_on=False, adaptive_on=True
-    )
-    saved_rec = json.dumps({"version": 2, "context": "ctx", "history": [[100.0, 0.4]]})
-    saved_exp = json.dumps({"version": 1, "context": "ctx2", "hours": []})
-    sensor._recovery_snapshot = saved_rec
-    sensor._experience_snapshot = saved_exp
-    _set_intervals(sensor, [5.0] * 8 + [1.0] * 16, clock[0])
-
-    asyncio.run(sensor.async_update())
-    assert sensor.extra_state_attributes["heps_adaptive_active"] is False
-    assert sensor._recovery_snapshot == saved_rec
-    assert sensor._experience_snapshot == saved_exp
 
 
 def test_savings_estimator_respects_shift_efficiency():
@@ -934,7 +915,7 @@ def test_restart_brake_after_partial_coverage(request, monkeypatch):
 
 def _brake_recovery(request, monkeypatch, staggered):
     from homeassistant.helpers import restore_state
-    from test_adaptive_storage import boot
+    from restore_helpers import boot
 
     monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
     sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
@@ -986,7 +967,7 @@ def _brake_recovery(request, monkeypatch, staggered):
 
 def _restart_rooms(request, monkeypatch, limit=None):
     from homeassistant.helpers import restore_state
-    from test_adaptive_storage import boot
+    from restore_helpers import boot
 
     monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
     sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
