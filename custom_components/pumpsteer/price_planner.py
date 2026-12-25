@@ -396,10 +396,11 @@ def _compute_reference_price(
                 else 1.0
             )
         else:
+            # Use one temperature basis even after the local heat curve ends.
             eff_out = _effective_outdoor(
                 iv.outdoor_temp if use_weather else None,
                 iv.solar_wm2 if eff_solar else None,
-                fallback_outdoor if (eff_solar or ext_g > 0.0) else None,
+                fallback_outdoor,
                 solar_gain_c_per_100wm2,
                 external_heat_gain_c=ext_g,
             )

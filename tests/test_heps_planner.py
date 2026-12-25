@@ -575,3 +575,31 @@ def test_plan_uses_original_tail_time_constant():
             external_heat_remaining_hours=2,
         )
         assert plan[i]["reference_price"] == round(ref, 4)
+
+
+def test_reference_does_not_switch_units_when_heat_decays():
+    prices = [2.0] + [3.2] * 9 + [1.5] * 86
+
+    def decide(weather, gain):
+        return plan_heps_step(
+            _intervals(prices, outdoor=weather),
+            T0,
+            target_temp=18,
+            outdoor_now=2,
+            summer_threshold=15,
+            house_inertia=2,
+            aggressiveness=3,
+            preheat_enabled=False,
+            solar_gain_c_per_100wm2=0,
+            external_heat_gain_c=gain,
+            external_heat_remaining_hours=1,
+            heat_curves=((gain, 1),) if gain else (),
+        )
+
+    for gain in (0.0001, 0.1, 1):
+        explicit = decide(2, gain)
+        for weather in (None, [None, 2] * 48):
+            d = decide(weather, gain)
+            assert abs(d.reference_price - explicit.reference_price) < 1e-8
+            assert abs(d.desired_strength - 0.155097) < 1e-5
+    assert abs(decide(None, 0).reference_price - 1.664583) < 1e-6
