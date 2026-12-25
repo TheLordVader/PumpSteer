@@ -21,6 +21,7 @@ _CONTROL_MEMORY_KEYS = (
     "preheat_ramp",
     "heps_brake",
     "heps_block",
+    "heps_had_preheat",
 )
 
 
@@ -230,6 +231,7 @@ class ControlMemory:
         # Short outage: freeze controller memory without integrating paused time.
         pi.restart_clock(now)
         self.controller_held = True
+        self.preheat_budget.prune(now)
         return "held"
 
     def validate_restored_base_ramp(self, now: datetime, pi: Any) -> None:
@@ -260,8 +262,14 @@ class ControlMemory:
             self.preheat_last_t = now
         return preheat_dt_seconds
 
-    def on_strategy_change(self, now: datetime, pi: Any) -> None:
+    def on_strategy_change(
+        self,
+        now: datetime,
+        pi: Any,
+        on_discard: Optional[Callable[[], None]] = None,
+    ) -> None:
         """Clear transient overlay state when switching between Base and HEPS."""
+        self.discard_pending(on_discard)
         self.clear_heps_runtime(clear_had_preheat=True, now=now)
         self.clear_base_ramps()
         self.restored_ramp_pending = False
@@ -312,6 +320,7 @@ class ControlMemory:
             return None
         pi.restore_integral(integral)
         if strategy == "heps":
+            self.heps_had_preheat = saved.get("heps_had_preheat") is True
             brake = saved.get("heps_brake")
             if type(brake) in (float, int) and 0 < brake <= 1:
                 # Earlier versions only recorded ramp progress. It may follow
@@ -343,6 +352,7 @@ class ControlMemory:
         block: Any,
     ) -> None:
         """Persist the latest complete control basis without clobbering a pending resume."""
+        self.preheat_budget.prune(now)
         if self.resume_from is None and complete_indoor:
             self.snapshot = {
                 RESTORE_LAST_CONTROL_T: now.isoformat(),
@@ -351,6 +361,7 @@ class ControlMemory:
                 "preheat_ramp": self.preheat_ramp,
                 "heps_brake": max(0.0, self.heps_applied),
                 **({"heps_block": block} if block else {}),
+                **({"heps_had_preheat": True} if self.heps_had_preheat else {}),
             }
         elif self.resume_from is None and not block:
             self.snapshot.pop("heps_block", None)
@@ -403,8 +414,9 @@ class ControlMemory:
         ):
             self.snapshot = {key: data.get(key) for key in _CONTROL_MEMORY_KEYS}
             self.resume_from = self.last_control_t
-        if strategy == "heps":
-            self.preheat_budget.restore(data, now)
+        # Restore any valid future peak budget regardless of active strategy so
+        # HEPS -> Base -> restart -> HEPS cannot buy a second preheat window.
+        self.preheat_budget.restore(data, now)
         self.controller_held = True
         self.restored_ramp_pending = strategy == "base" and (
             self.brake_ramp > 0 or self.was_braking_last_cycle

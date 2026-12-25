@@ -167,7 +167,8 @@ def test_update_error_does_not_lose_a_pending_precool_pause(monkeypatch):
     _cycle(sensor, monkeypatch, 0)
     integral = sensor._pi._integral
     _cycle(sensor, monkeypatch, 0.5, [25.0] * 6)
-    monkeypatch.setattr(sensor_module.dt_util, "now", lambda: _time(30))
+    # Keep total downtime within the 30-min controller hold window (F6).
+    monkeypatch.setattr(sensor_module.dt_util, "now", lambda: _time(29))
 
     async def broken_forecast():
         raise RuntimeError("synthetic forecast failure")
@@ -176,11 +177,11 @@ def test_update_error_does_not_lose_a_pending_precool_pause(monkeypatch):
     asyncio.run(sensor.async_update())
     assert sensor.extra_state_attributes["status"] == "error"
 
-    _cycle(sensor, monkeypatch, 31)
+    _cycle(sensor, monkeypatch, 30)
 
     assert sensor._brake_ramp == 0.0
     assert sensor._pi._integral == integral
-    _cycle(sensor, monkeypatch, 32)
+    _cycle(sensor, monkeypatch, 31)
     assert sensor._pi._integral == pytest.approx(integral + sensor_module.PID_KI * 0.5)
 
 

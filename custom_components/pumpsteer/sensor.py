@@ -934,7 +934,9 @@ class PumpSteerSensor(RestoreEntity):
             return
         self._external_heat.interrupt_replacement()
         self._control_strategy = strategy
-        self._memory.on_strategy_change(now, self._pi)
+        self._memory.on_strategy_change(
+            now, self._pi, on_discard=self._external_heat.discard_pending_references
+        )
         self._heps_plan_cache = None
         self._heps_plan_computed_at = None
         self._heps_plan_cached = False
@@ -1785,12 +1787,18 @@ class PumpSteerSensor(RestoreEntity):
                         return
                     await self._do_update()
                 except Exception as err:
+                    error_now = dt_util.now()
                     self._clear_input_temperatures()
                     self._thermal_model.cancel_validation_session()
                     self._thermal_learning_active = False
                     self._thermal_learning_reason = "update_error"
                     self._memory.clear_heps_runtime(
-                        clear_had_preheat=True, now=dt_util.now()
+                        clear_had_preheat=True, now=error_now
+                    )
+                    self._memory.hold_or_reset(
+                        error_now,
+                        self._pi,
+                        on_discard=self._external_heat.discard_pending_references,
                     )
                     _LOGGER.exception("PumpSteer update failed: %s", err)
                     self._last_pi_result = None
@@ -1798,7 +1806,7 @@ class PumpSteerSensor(RestoreEntity):
                     self._attributes = {
                         "status": "error",
                         "last_error": str(err),
-                        "last_updated": dt_util.now().isoformat(),
+                        "last_updated": error_now.isoformat(),
                     }
                     self._report_shadow("update_error")
                 # Passive annotation after Base has completed its output path.
@@ -1999,11 +2007,13 @@ class PumpSteerSensor(RestoreEntity):
                 indoor=indoor,
                 outdoor=outdoor,
             )
-            self._pi.reset(now)
+            self._memory.reset(
+                now,
+                self._pi,
+                on_discard=self._external_heat.discard_pending_references,
+            )
             self._pi_precool_paused = False
             self._last_pi_result = None
-            self._clear_base_ramps()
-            self._clear_heps_state(clear_budget=True, now=now)
 
             fake_temp = outdoor
             await self._set_state(
@@ -2087,11 +2097,15 @@ class PumpSteerSensor(RestoreEntity):
                     "Aggressiveness changed to 0 (was %s): resetting PI integral once",
                     self._prev_aggressiveness,
                 )
-                self._pi.reset(now)
+                self._memory.reset(
+                    now,
+                    self._pi,
+                    on_discard=self._external_heat.discard_pending_references,
+                )
                 self._pi_precool_paused = False
                 self._last_pi_result = None
-                self._clear_base_ramps()
-            self._clear_heps_state(clear_budget=True, now=now)
+            else:
+                self._memory.clear_heps_runtime(clear_had_preheat=True, now=now)
 
             self._prev_aggressiveness = 0
 
