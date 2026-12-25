@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.5.0-beta.5] — Extra zone event safety
+
+- Run temperature and timer callbacks on the Home Assistant event loop. Verify alarm delivery, recovery and unloading in real Core.
+- Correct passive startup age across clock changes and compare restored budget deadlines by instant.
+- Check the integration directory for duplicate manifests before installation and rollback. See the [review](review/3.5.0-beta.5/README.md).
+
 ## [3.5.0-beta.4] — Elapsed time across clock transitions
 
 - Correct Base and HEPS ramps, holds, preheat accounting and planning windows across both clock changes.

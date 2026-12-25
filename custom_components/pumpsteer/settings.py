@@ -3,7 +3,7 @@ from typing import Final, List
 
 _LOGGER = logging.getLogger(__name__)
 
-PUMPSTEER_VERSION: Final[str] = "3.5.0-beta.4"
+PUMPSTEER_VERSION: Final[str] = "3.5.0-beta.5"
 
 # Passive forecasts follow upstream. Allow two minutes of polling jitter.
 THERMAL_SHADOW_HORIZONS: Final = (60, 120, 180)
