@@ -313,13 +313,13 @@ def test_removed_overlay_cannot_intercept_or_restore(run, monkeypatch, strategy)
     assert not hasattr(run.sensor, "_recovery")
 
 
-def test_unreadable_ha_restore_does_not_block_first_base_output(
-    request, monkeypatch
-):
+def test_unreadable_ha_restore_does_not_block_first_base_output(request, monkeypatch):
     from unittest.mock import AsyncMock, Mock
 
     sensor, states, _ = request.getfixturevalue("setup_sensor")
-    states["sensor.price"]=SimpleNamespace(state="1",attributes={"today":[1.0]*96})
+    states["sensor.price"] = SimpleNamespace(
+        state="1", attributes={"today": [1.0] * 96}
+    )
     sensor.hass.is_running = True
     sensor._config_entry.add_update_listener = lambda f: lambda: None
     monkeypatch.setattr(sensor, "async_write_ha_state", Mock(), raising=False)

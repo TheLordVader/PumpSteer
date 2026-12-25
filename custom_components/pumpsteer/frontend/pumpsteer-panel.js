@@ -42,7 +42,7 @@ const TEXT = {
     overview: "Översikt", historyTab: "Historik", navigation: "Panelvyer", installation: "Installation", entry: "Anläggning",
     comfort: "Temperatur inne", activeTarget: "Aktuellt mål", above: "över målet", below: "under målet", atTarget: "Vid målet",
     decision: "Reglerläge", unavailable: "Uppgift saknas", unknownMode: "Driftläge okänt",
-    noPumpSignals: "Inga extra pumpsignaler visas. PumpSteer kan styra värmen med temperaturgivarna ändå.", adaptiveOn: "Adaptiv styrning på", adaptiveOff: "Adaptiv styrning av",
+    noPumpSignals: "Inga extra pumpsignaler visas. PumpSteer kan styra värmen med temperaturgivarna ändå.",
     noDecision: "Väntar på ett aktuellt styrbeslut.", daily: "Värmestyrning", moreControls: "Fler reglage",
     signal: "Signal till pumpen", outdoor: "Utomhus", sensors: "Temperaturkällor", sourceIntro: "Värdena kommer från Home Assistant. Urvalet gäller det senaste styrbeslutet.", model: "Inlärning",
     zone: "Zon", monitored: "Endast övervakning",
@@ -50,15 +50,13 @@ const TEXT = {
     weightedIndoor: "Viktad inomhustemperatur",
     heroHeat: {idle: "Inaktiv", fire: "Eldning detekterad", observe: "Endast observation", pending: "Ingen värmeersättning just nu",
       applied: "PumpSteer begär mindre värme", rounding: "Styrtemperatur före avrundning"},
-    usedIndoor: "innegivare används", noSources: "Uppgifter om valda källor saknas.", weight: "Vikt", weightHelp: "Rumstemperaturen är ett viktat medelvärde av de innegivare som används. Om en givare faller bort fördelas vikten mellan de övriga.", piDrift: "Typisk temperaturändring under observerade PI-timmar",
+    usedIndoor: "innegivare används", noSources: "Uppgifter om valda källor saknas.", weight: "Vikt", weightHelp: "Rumstemperaturen är ett viktat medelvärde av de innegivare som används. Om en givare faller bort fördelas vikten mellan de övriga.",
     pumpInputs: "Signaler från värmepumpen", thermalModel: "Husets avsvalning", confidence: "Modellens interna kvalitetsmått",
-    sessions: "Verifierade perioder", piHours: "Observerade timmar med vanlig PI-styrning", recoveries: "Avslutade återhämtningar",
-    recoveryShortfall: "Typiskt underskott under mål, andel av komfortmarginalen",
-    adaptive: "Adaptiv styrning", baseOnly: "Base-styrning", waitingEvidence: "Väntar på inlärningsunderlag",
-    thermalHelp: "Passiv diagnostik: lär sig hur snabbt huset svalnar när PumpSteer bromsar värmen.",
+    sessions: "Verifierade perioder",
+    waitingEvidence: "Väntar på inlärningsunderlag",
+    thermalHelp: "Modellen lär sig hur snabbt huset svalnar under prisbromsning.",
     maeLabel: "Prediktionsfel (MAE)",
     hepsLabel: "Ekonomisk styrning (HEPS & Thermal Intelligence)",
-    hepsPassiveAdaptive: "Adaptiv reglering är passiv i HEPS (historik bevaras).",
     thermalTau: "Inlärd tidskonstant",
     thermalStageLabel: "Termisk modell",
     thermalStages: {
@@ -103,7 +101,7 @@ const TEXT = {
     planBrakeHold: "återhämtningsbroms",
     appliedStrength: "Applicerad styrka",
     priceOffset: "Prispåslag",
-    tech: "Tekniska uppgifter", baseSignal: "Ordinarie Base-signal", signalChange: "Adaptiv ändring",
+    tech: "Tekniska uppgifter",
     recentDecision: "Senaste styrbeslut", noRanges: "Elpriset saknas för perioden.", commandError: "Home Assistant kunde inte utföra ändringen.",
     safeReasons: { temperatures_changed: "Temperaturunderlaget ändrades under beräkningen.", starting: "Väntar på att Home Assistant startar.", missing_temperatures: "Temperaturunderlag saknas.", missing_prices: "Elprisunderlag saknas." },
     telemetryLabels: { power: "Värmepumpens eleffekt", compressor: "Kompressor", run_prerequisite: "Driftvillkor för effektinlärning", valve: "Växelventil", supply: "Framledning", calculated_supply: "Beräknad framledning", return: "Retur", balance: "Pumpbalans", auxiliary: "Tillsats", space_heating: "Rumsvärme" },
@@ -238,7 +236,7 @@ const TEXT = {
     overview: "Overview", historyTab: "History", navigation: "Panel views", installation: "Installation", entry: "Installation",
     comfort: "Indoor temperature", activeTarget: "Active target", above: "above target", below: "below target", atTarget: "At target",
     decision: "Control mode", unavailable: "Unavailable", unknownMode: "Mode unknown",
-    noPumpSignals: "No extra heat pump signals are shown. PumpSteer can still control heating using the temperature sensors.", adaptiveOn: "Adaptive control on", adaptiveOff: "Adaptive control off",
+    noPumpSignals: "No extra heat pump signals are shown. PumpSteer can still control heating using the temperature sensors.",
     noDecision: "Waiting for a current control decision.", daily: "Heating controls", moreControls: "More controls",
     signal: "Signal to heat pump", outdoor: "Outdoor", sensors: "Temperature sources", sourceIntro: "Values come from Home Assistant. Source selection reflects the last control decision.", model: "Learning",
     zone: "Zone", monitored: "Monitoring only",
@@ -246,15 +244,13 @@ const TEXT = {
     weightedIndoor: "Weighted indoor temperature",
     heroHeat: {idle: "Inactive", fire: "Fire detected", observe: "Observation only", pending: "No heat replacement right now",
       applied: "Reduced heating request", rounding: "Control temperature before rounding"},
-    usedIndoor: "indoor sensors in use", noSources: "No source selection details available.", weight: "Weight", weightHelp: "Indoor temperature is the weighted average of the sensors in use. If one drops out, the remaining sensors share its weight.", piDrift: "Typical room temperature change during observed PI hours",
+    usedIndoor: "indoor sensors in use", noSources: "No source selection details available.", weight: "Weight", weightHelp: "Indoor temperature is the weighted average of the sensors in use. If one drops out, the remaining sensors share its weight.",
     pumpInputs: "Heat pump signals", thermalModel: "House cooling", confidence: "Model quality score",
-    sessions: "Validated periods", piHours: "Observed hours under ordinary PI control", recoveries: "Completed recoveries",
-    recoveryShortfall: "Typical shortfall below target, as a share of the comfort margin",
-    adaptive: "Adaptive control", baseOnly: "Base control", waitingEvidence: "Waiting for learning data",
-    thermalHelp: "Passive diagnostics: learns how quickly the house cools while PumpSteer brakes heating.",
+    sessions: "Validated periods",
+    waitingEvidence: "Waiting for learning data",
+    thermalHelp: "The model learns how quickly the house cools during price braking.",
     maeLabel: "Prediction error (MAE)",
     hepsLabel: "Economic control (HEPS & Thermal Intelligence)",
-    hepsPassiveAdaptive: "Adaptive control is passive in HEPS (history preserved).",
     thermalTau: "Learned time constant",
     thermalStageLabel: "Thermal model stage",
     thermalStages: {
@@ -299,7 +295,7 @@ const TEXT = {
     planBrakeHold: "recovery hold",
     appliedStrength: "Applied strength",
     priceOffset: "Price offset",
-    tech: "Technical details", baseSignal: "Ordinary Base signal", signalChange: "Adaptive change",
+    tech: "Technical details",
     recentDecision: "Last control decision", noRanges: "No prices for this period.", commandError: "Home Assistant could not apply the change.",
     safeReasons: { temperatures_changed: "The temperature inputs changed during the calculation.", starting: "Waiting for Home Assistant to start.", missing_temperatures: "Temperature data is missing.", missing_prices: "Electricity price data is missing." },
     telemetryLabels: { power: "Heat pump electrical power", compressor: "Compressor", run_prerequisite: "Power learning prerequisite", valve: "Diverter valve", supply: "Supply", calculated_supply: "Calculated supply", return: "Return", balance: "Pump balance", auxiliary: "Auxiliary heat", space_heating: "Space heating" },
@@ -845,51 +841,6 @@ class PumpSteerPanel extends HTMLElement {
     return parts.length ? '<p class="small muted">' + parts.join(" · ") + '</p>' : "";
   }
 
-  _adaptiveExplanation(a) {
-    const sv = this._t === TEXT.sv;
-    if (a.adaptive_reason === "fallback") {
-      const reasons = {
-        cycle_changed: ["Förutsättningarna för styrbeslutet ändrades.", "The inputs for this control cycle changed."],
-        output_unconfirmed: ["Utgången har ännu inte bekräftats.", "The output path has not yet been confirmed."],
-        temperatures_changed: ["Temperaturunderlaget har ändrats.", "The selected temperature inputs changed."],
-        error: ["Den adaptiva beräkningen kunde inte slutföras.", "The adaptive calculation could not finish."],
-      };
-      const reason = reasons[a.adaptive_fallback_reason]?.[sv ? 0 : 1];
-      return reason ? (sv ? " Base används. " : " Base is in use. ") + reason :
-        (sv ? " Base används eftersom aktuellt beslutsunderlag saknas." : " Base is in use because current decision data is unavailable.");
-    }
-    if (a.adaptive_reason === "base") {
-      const explanations = {
-        signal_limit: ["Signalens gräns lämnar inget utrymme för en ändring.", "The signal limit leaves no room for an adjustment."],
-        no_price_offset: ["Det finns inget pristillägg att mildra.", "There is no price adjustment to ease."],
-        below_target: ["Rummet ligger under målet och får hela förvärmningstillägget.", "The room is below target and keeps the full preheat boost."],
-        at_target: ["Temperaturen ligger vid eller över målet under bromsningen.", "The room is at or above target during braking."],
-        no_trigger: ["Villkoren för att ändra prispåverkan är inte uppfyllda.", "Conditions for adjusting the price response are not met."],
-      };
-      return (sv ? " Ordinarie Base-signal används." : " The ordinary Base signal is in use.")
-        + " " + (explanations[a.adaptive_base_reason]?.[sv ? 0 : 1] || "");
-    }
-    const reasons = sv ? {
-      cheaper: "en billigare halvtimme väntas före bromsen",
-      aux: "tillsatsvärmen är aktiv under rumsvärme",
-      pi_rise: "temperaturen steg tidigare med vanlig PI",
-      brake: "rummet ligger under mål under bromsning",
-      recovery: "rummet ligger under mål när bromsen släpper",
-      deficit: "pumpen rapporterar värmeunderskott och rummet ligger under mål"
-    } : {
-      cheaper: "a cheaper half hour is available before braking",
-      aux: "auxiliary heat is active during space heating",
-      pi_rise: "the room previously warmed under ordinary PI",
-      brake: "the room is below target during braking",
-      recovery: "the room is below target as the brake releases",
-      deficit: "the pump reports a heat deficit and the room is below target"
-    };
-    const why = reasons[a.adaptive_reason];
-    if (!why || !a.adaptive_delta_c) return "";
-    const delta = this._fmt(Math.abs(a.adaptive_delta_c), 2);
-    return sv ? ` Signalen ligger ${delta} °C närmare PI eftersom ${why}.`
-              : ` The signal is ${delta} °C closer to PI because ${why}.`;
-  }
 
   _statusText(a) {
     if (Object.hasOwn(this._t.safeReasons, a.safe_mode_reason)) return this._t.safeReasons[a.safe_mode_reason];
@@ -1848,7 +1799,7 @@ class PumpSteerPanel extends HTMLElement {
       ${!warning && mode !== "unknown" ? this._heroHeat(a, cfg) : ""}
       <div class="decision">
         <div class="decision-line"><h3>${t.decision}</h3><span class="mode" style="--mode-color:${hue}"><i></i>${modeLabel}</span>${stamp}</div>
-        <p>${this._explain(mode, a)}${this._adaptiveExplanation(a)}</p>
+        <p>${this._explain(mode, a)}</p>
       </div>
       <dl class="hero-facts">
         <div><dt>${t.outdoor}</dt><dd>${this._temp(a.outdoor_temperature)}</dd></div>
@@ -1935,13 +1886,11 @@ class PumpSteerPanel extends HTMLElement {
 
   _learning(a, cfg) {
     const t = this._t;
-    const learned = a.adaptive_learning;
     const confidence = num(a.thermal_confidence_percent);
     const mae = num(a.thermal_prediction_mae_c);
     const isHeps = (a.control_strategy ? a.control_strategy === "heps" : cfg?.control_strategy === "heps") || !!a.heps_reason;
     const preheatEnabled = a.heps_preheat_enabled ?? a.preheat_enabled ?? (this._state("preheat")?.state === "on");
     const preheatActive = a.heps_preheat_active === true || a.mode === "preheating";
-    const enabled = cfg?.adaptive_enabled === true || !!a.adaptive_reason;
     const preheatText = !preheatEnabled
       ? t.hepsPreheatOff
       : (preheatActive ? t.hepsPreheatActive : t.hepsPreheatStandby);
@@ -1970,23 +1919,13 @@ class PumpSteerPanel extends HTMLElement {
     const replacementTxt = extOn && num(a.heps_replacement_offset_c) !== null
       ? this._stat(t.replacementLabel, this._replacementTemperature(num(a.heps_replacement_offset_c))) : "";
     const hepsBlock = isHeps
-      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${enabled ? t.hepsPassiveAdaptive + " " : ""}${couplingTxt}</p>${this._stat(t.thermalStageLabel, esc(stageTxt))}${this._stat(t.hepsInfluenceLabel, esc(influencesTxt))}${replacementTxt}${extActiveTxt}`
+      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${couplingTxt}</p>${this._stat(t.thermalStageLabel, esc(stageTxt))}${this._stat(t.hepsInfluenceLabel, esc(influencesTxt))}${replacementTxt}${extActiveTxt}`
       : "";
-    const adaptation = !isHeps && enabled ? `<h3>${t.adaptive}</h3>${learned ?
-      this._stat(t.piHours, this._fmt(learned.pi_hours, 0))
-      + (num(learned.pi_change_c_per_hour) === null ? "" : this._stat(t.piDrift, `${this._fmt(learned.pi_change_c_per_hour, 2)} °C/h`))
-      + this._stat(t.recoveries, this._fmt(learned.recoveries, 0))
-      + (num(learned.recovery_shortfall_pct) === null ? "" : this._stat(t.recoveryShortfall, `${this._fmt(learned.recovery_shortfall_pct, 0)} %`)) :
-      `<p class="muted">${t.waitingEvidence}</p>`}` : "";
-    const evidence = isHeps
-      ? (confidence !== null ? `${t.hepsLabel} · ${t.confidence} ${this._fmt(confidence, 0)} %` : t.hepsLabel)
-      : learned ? `${this._fmt(learned.pi_hours, 0)} ${t === TEXT.sv ? "PI-timmar" : "PI hours"} · ${this._fmt(learned.recoveries, 0)} ${t.recoveries.toLowerCase()}` :
-      (confidence !== null ? `${t.confidence} ${this._fmt(confidence, 0)} %` : t.waitingEvidence);
-    const preview = isHeps
-      ? evidence
-      : enabled ? `${t.adaptiveOn} · ${learned ? evidence : t.waitingEvidence}` : cfg ? t.adaptiveOff : evidence;
+    const strategy = isHeps ? t.hepsLabel : "Base";
+    const quality = confidence === null ? t.waitingEvidence : `${t.confidence} ${this._fmt(confidence, 0)} %`;
+    const preview = `${strategy} · ${quality}`;
     return this._details("learning", t.model, preview,
-      `${hepsBlock}${adaptation}<h3>${t.thermalModel}</h3><p class="small muted">${t.thermalHelp}</p>
+      `${hepsBlock}<h3>${t.thermalModel}</h3><p class="small muted">${t.thermalHelp}</p>
        ${this._stat(t.confidence, confidence !== null ? `${this._fmt(confidence, 0)} %` : "–")}
        ${isHeps && tauVal !== null ? this._stat(t.thermalTau, `${this._fmt(tauVal, 1)} h${a.thermal_tau_valid ? " ✓" : ""}`) : ""}
        ${mae !== null ? this._stat(t.maeLabel, `${this._fmt(mae, 2)} °C`) : ""}
@@ -2011,8 +1950,6 @@ class PumpSteerPanel extends HTMLElement {
     const body = this._stat(t.recentDecision, esc(updated)) + this._stat(t.status, esc(this._statusText(a) || "–"))
       + (outdoor !== null && signal !== null ? this._stat(t.temperatureDiff, delta(signal - outdoor)) : "")
       + hepsStats
-      + (num(a.adaptive_base_signal_c) !== null ? this._stat(t.baseSignal, this._temp(a.adaptive_base_signal_c)) : "")
-      + (num(a.adaptive_delta_c) !== null ? this._stat(t.signalChange, delta(a.adaptive_delta_c)) : "")
       + this._pumpReport(a.heatpump_advice);
     return this._details("technical", t.tech, "", body, "pulse");
   }

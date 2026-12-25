@@ -119,8 +119,6 @@ def test_sections_and_all_translations(flow):
     ]
     basic = step(flow, "basic_settings")
     sections = getattr(basic["data_schema"], "schema", basic["data_schema"])
-    # Include the compatibility checkbox in the translation coverage check.
-    flow.entry.options["adaptive_control_enabled"] = True
     adv = step(flow, "advanced_optimization")
     adv_fields = {
         str(k) for k in getattr(adv["data_schema"], "schema", adv["data_schema"])
@@ -274,7 +272,6 @@ def test_empty_zone_and_implicit_defaults_remain_absent(flow):
         "heps_thermal_coupling_enabled": False,
         "heps_solar_planning_enabled": False,
         "heps_external_heat_control_enabled": False,
-        "adaptive_control_enabled": False,
     }
     assert (
         step(flow, "advanced_optimization", adv_defaults)["data"] == flow.entry.options
@@ -306,16 +303,6 @@ def test_outage_noop_and_enabling_adaptation(flow):
         )["data"]
         == flow.entry.options
     )
-    assert (
-        step(flow, "advanced_optimization", {"adaptive_control_enabled": True})[
-            "errors"
-        ]["base"]
-        == "check_control_sources"
-    )
-    flow.hass.states["sensor.room"].state = "20"
-    assert step(flow, "advanced_optimization", {"adaptive_control_enabled": True})[
-        "data"
-    ]["adaptive_control_enabled"]
 
 
 def test_duplicate_and_invalid_weight(flow):
@@ -485,7 +472,7 @@ def test_unlimited_external_heat_sources_crud_shared_sensor_and_strategy_switch(
 
 
 @pytest.mark.parametrize("outage", ["unknown", "unavailable"])
-def test_backup_covers_changed_primary_and_adaptive_activation(flow, outage):
+def test_backup_covers_changed_primary(flow, outage):
     from datetime import timedelta
     from homeassistant.util import dt as dt_util
 
@@ -516,16 +503,6 @@ def test_backup_covers_changed_primary_and_adaptive_activation(flow, outage):
     flow.entry.options = step(flow, "basic_settings", values)["data"]
     assert flow.entry.options["real_outdoor_entity"] == "sensor.new"
     assert flow.entry.options["outdoor_temp_entity_2"] == "sensor.backup"
-    enable = {"adaptive_control_enabled": True}
-    backup.state = "unknown"
-    assert (
-        step(flow, "advanced_optimization", enable)["errors"]["base"]
-        == "check_control_sources"
-    )
-    backup.state = "-2"
-    assert step(flow, "advanced_optimization", enable)["data"][
-        "adaptive_control_enabled"
-    ]
 
 
 @pytest.mark.parametrize(
@@ -777,10 +754,10 @@ def test_optional_signal_limit(flow):
             assert saved[key] == value
 
 
-def test_new_setup_hides_retiring_base_learning_and_preserves_old_choice(flow):
+def test_retired_option_is_opaque_and_never_offered(flow):
     key = "adaptive_control_enabled"
     assert key not in schema_keys(step(flow, "advanced_optimization"))
     flow.entry.options.update({key: True, "control_strategy": "heps"})
-    assert key in schema_keys(step(flow, "advanced_optimization"))
+    assert key not in schema_keys(step(flow, "advanced_optimization"))
     result = step(flow, "advanced_optimization", {"control_strategy": "heps"})
     assert result["data"][key] is True

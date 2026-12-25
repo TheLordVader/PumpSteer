@@ -179,24 +179,17 @@ test("slot names take precedence even when unavailable and zones stay outside th
   }
 });
 
-test("thermal confidence, adaptive memory, Base and fallback explanations reflect the available evidence", () => {
+test("thermal confidence remains visible and retired attributes are ignored", () => {
   const {p} = panel();
   const a = {thermal_confidence_percent: 50, thermal_validated_sessions: 2,
     adaptive_learning: {recoveries: 3, pi_hours: 13, pi_change_c_per_hour: -0.2, recovery_shortfall_pct: 40}};
   const html = p._learning(a, {adaptive_enabled: true});
-  for (const text of ["13 PI hours", "3 completed recoveries", "Model quality score", "50 %", "-0.20 °C/h", "40 %"]) {
+  for (const text of ["Model quality score", "50 %"]) {
     assert.ok(html.includes(text), text);
   }
+  assert.doesNotMatch(html, /PI hours|recoveries|Adaptive control/);
   assert.match(p._learning({}, {adaptive_enabled: true}), /Waiting for learning data/);
   assert.doesNotMatch(p._learning({}, {}), /0 %|0 PI hours/);
-  for (const [code, text] of [["output_unconfirmed", "output path"], ["temperatures_changed", "temperature inputs"],
-    ["cycle_changed", "cycle changed"], ["error", "could not finish"]]) {
-    assert.ok(p._adaptiveExplanation({adaptive_reason: "fallback", adaptive_fallback_reason: code}).includes(text));
-  }
-  for (const code of ["signal_limit", "no_price_offset", "below_target", "at_target", "no_trigger"]) {
-    assert.ok(p._adaptiveExplanation({adaptive_reason: "base", adaptive_base_reason: code}).trim().length
-      > p._adaptiveExplanation({adaptive_reason: "base"}).trim().length);
-  }
 });
 
 test("Johan's helper actions, contextual help and holiday confirmations stay on native HA services", async () => {
@@ -429,7 +422,7 @@ test("HEPS explanation, planned_action chart, and learning disclosure render cle
     assert.ok(planHtml.includes(recTxt));
     assert.doesNotMatch(planHtml, /Horizon reference · Horizon reference|Horisontreferens · Horisontreferens/);
     const learnHtml = p._learning(attrs, {control_strategy: "heps", adaptive_enabled: true});
-    assert.ok(learnHtml.includes(passiveTxt));
+    assert.ok(!learnHtml.includes(passiveTxt));
     assert.ok(learnHtml.includes(activeTxt));
     assert.match(learnHtml, /0[.,]15 °C/);
   }
@@ -905,13 +898,13 @@ test("hero heat stays compact for healthy uncertain spread but expands on unheal
   }
 });
 
-test("HEPS describes legacy Base only for opted-in users and labels modelled cost", () => {
+test("HEPS ignores legacy Base and labels modelled cost", () => {
   for (const language of ["en", "sv"]) {
     const {p} = panel(language);
     const attrs = { control_strategy: "heps", heps_preheat_enabled: false };
     const legacy = language === "sv" ? /Adaptiv reglering är passiv/ : /Adaptive control is passive/;
     assert.doesNotMatch(p._learning(attrs, {}), legacy);
-    assert.match(p._learning(attrs, { adaptive_enabled: true }), legacy);
+    assert.doesNotMatch(p._learning(attrs, { adaptive_enabled: true }), legacy);
     p._view = "history";
     p._render();
     assert.match(p.shadowRoot.innerHTML, language === "sv" ? /elmätare/ : /electricity meter/);

@@ -590,7 +590,6 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             HEPS_THERMAL_COUPLING_OPTION: False,
             HEPS_SOLAR_PLANNING_OPTION: False,
             HEPS_EXTERNAL_HEAT_CONTROL_OPTION: False,
-            "adaptive_control_enabled": False,
         }
         fields = {
             SIGNAL_LIMIT: number(
@@ -604,7 +603,6 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             HEPS_EXTERNAL_HEAT_CONTROL_OPTION: BOOLEAN,
             SOLAR_RADIATION_ENTITY: SENSOR,
             HEATPUMP_POWER_ENTITY: SENSOR,
-            "adaptive_control_enabled": BOOLEAN,
         }
         errors = {}
         if user_input is not None and getattr(self, "_opened_advanced", old) != old:
@@ -613,10 +611,6 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         if user_input is not None:
             cfg = dict(old)
             for key in fields:
-                # Legacy Base learning is never implicitly toggled by a
-                # strategy change or an older client omitting its switch.
-                if key == "adaptive_control_enabled" and key not in user_input:
-                    continue
                 value = user_input.get(key)
                 if value is None or value == "":
                     cfg.pop(key, None)
@@ -637,31 +631,11 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                     errors[SIGNAL_LIMIT] = "invalid_signal_limit"
                 elif cfg[SIGNAL_LIMIT] == MAX_FAKE_TEMP:
                     cfg.pop(SIGNAL_LIMIT)
-            if cfg.get("adaptive_control_enabled") and not old.get(
-                "adaptive_control_enabled"
-            ):
-                if entity_errors(
-                    self.hass,
-                    cfg,
-                    allow_backup=True,
-                    required=(
-                        INDOOR_KEYS[0],
-                        OUTDOOR_KEYS[0],
-                        "electricity_price_entity",
-                    ),
-                ):
-                    errors["adaptive_control_enabled"] = "check_control_sources"
             if not errors:
                 return self._save_cfg(old, cfg)
         self._opened_advanced = deepcopy(old)
         items = {}
         for key, field in fields.items():
-            if (
-                key == "adaptive_control_enabled"
-                and key not in old
-                and key not in (user_input or {})
-            ):
-                continue
             value = (
                 user_input.get(key)
                 if user_input is not None
