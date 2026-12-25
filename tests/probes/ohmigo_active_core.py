@@ -106,7 +106,7 @@ async def main():
     # Only recovery sleep durations are accelerated; real HA service scheduling.
     relay_guard._STABILIZE_SECONDS = 0
     relay_guard._VERIFY_SECONDS = 0
-    assert version("homeassistant") in ("2026.10.1", "2026.12.2")
+    assert version("homeassistant") in ("2026.10.1", "2026.12.2", "2026.12.3")
     result = {"core_version": version("homeassistant"), "scenarios": []}
     try:
         await hass.async_start()

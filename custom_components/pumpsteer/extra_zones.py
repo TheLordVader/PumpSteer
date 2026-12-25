@@ -6,6 +6,8 @@ Ported from PumpSteer 81632a494063aa5b8e9fc05a6bf2cff69fcab99d (AGPL-3.0).
 import logging
 from datetime import datetime, timedelta, timezone
 
+from homeassistant.core import callback
+
 from .utils import (
     TEMPERATURE_TIME,
     parse_temperature_time,
@@ -836,6 +838,7 @@ class ExtraZoneController:
         else:
             self._alarm_cancel = None
 
+    @callback
     def _refresh(self, _event_or_time) -> None:
         """Observe zone changes and alarm deadlines without running control."""
         self.observe()

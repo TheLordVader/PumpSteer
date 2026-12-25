@@ -58,3 +58,10 @@ jobs:
       - name: Panel tests
         if: matrix.python-version == '3.14'
         run: node --test tests/test_panel.mjs
+
+      - name: Verify zone events and alarms in Home Assistant Core
+        if: matrix.python-version == '3.14'
+        run: |
+          python -m venv "$RUNNER_TEMP/zone-core"
+          "$RUNNER_TEMP/zone-core/bin/python" -m pip install homeassistant==2026.12.3
+          "$RUNNER_TEMP/zone-core/bin/python" tests/probes/extra_zones_core.py
