@@ -771,3 +771,256 @@ class ExtraZones:
         for slot in set(self._zones) - active:
             del self._zones[slot]
         return result, alerts
+
+
+class ExtraZoneController:
+    """HA lifecycle, scheduling, and notification orchestration for passive extra zones."""
+
+    def __init__(
+        self,
+        hass,
+        *,
+        get_options,
+        get_outdoor_context,
+        on_state_changed,
+        is_unloaded,
+        is_update_in_progress,
+        remove_stale_attr,
+        notify_signal,
+        logger,
+        track_state_change=None,
+        call_later=None,
+    ):
+        self.hass = hass
+        self._get_options = get_options
+        self._get_outdoor_context = get_outdoor_context
+        self._on_state_changed = on_state_changed
+        self._is_unloaded = is_unloaded
+        self._is_update_in_progress = is_update_in_progress
+        self._remove_stale_attr = remove_stale_attr
+        self._notify_signal = notify_signal
+        self._logger = logger
+        self._track_state_change = track_state_change
+        self._call_later = call_later
+        self.diagnostics = {}
+        self.restore = {}
+        self.started_at = None
+        self._entities = frozenset()
+        self._unsubscribe = None
+        self._alarm_cancel = None
+        self._extra_zones = None
+        self._notify_tasks = {}
+
+    def restore_from(self, raw_restore) -> None:
+        self.restore = zone_restore_data(raw_restore)
+
+    def export_restore(self) -> dict:
+        return zone_restore_data(self.diagnostics or self.restore)
+
+    def _watch_entities(self, entities) -> None:
+        if entities == self._entities:
+            return
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+        self._entities = entities
+        if entities:
+            if self._track_state_change is None:
+                from homeassistant.helpers.event import async_track_state_change_event
+
+                track = async_track_state_change_event
+            else:
+                track = self._track_state_change
+            self._unsubscribe = track(self.hass, entities, self._refresh)
+        else:
+            self._unsubscribe = None
+
+    def _schedule_alarm(self, deadline, now) -> None:
+        if self._alarm_cancel is not None:
+            self._alarm_cancel()
+        if deadline is not None:
+            if self._call_later is None:
+                from homeassistant.helpers.event import async_call_later
+
+                schedule = async_call_later
+            else:
+                schedule = self._call_later
+            self._alarm_cancel = schedule(
+                self.hass, (deadline - now).total_seconds(), self._refresh
+            )
+        else:
+            self._alarm_cancel = None
+
+    def _refresh(self, _event_or_time) -> None:
+        """Observe zone changes and alarm deadlines without running control."""
+        self.observe()
+        if not self._is_update_in_progress():
+            self._on_state_changed()
+
+    def observe(self) -> None:
+        """Update passive zone evidence after ordinary control has finished."""
+        if self._is_unloaded():
+            return
+        import homeassistant.util.dt as dt_util
+
+        now = dt_util.now()
+        cfg = self._get_options()
+        entities = frozenset(
+            entity for i in range(1, 5) if (entity := cfg.get(f"zone_{i}_entity"))
+        )
+        self._watch_entities(entities)
+        deadline = None
+        if entities:
+            try:
+                if self._extra_zones is None:
+                    self._extra_zones = ExtraZones(
+                        self.restore,
+                        started_at=self.started_at,
+                    )
+                    self.restore = {}
+                    self._remove_stale_attr()
+                zones = [
+                    {
+                        field: cfg.get(f"zone_{i}_{field}")
+                        for field in (
+                            "name",
+                            "entity",
+                            "threshold",
+                            "enabled",
+                            "climate",
+                            "profile",
+                            "comfort_threshold",
+                            "minimum_temperature",
+                            "notify_service",
+                            "alarm_delay_minutes",
+                        )
+                    }
+                    for i in range(1, 5)
+                ]
+                outdoor_id, cutoff = self._get_outdoor_context(cfg)
+                self.diagnostics, alerts = self._extra_zones.observe(
+                    now,
+                    zones,
+                    self.hass.states,
+                    outdoor=self.hass.states.get(outdoor_id) if outdoor_id else None,
+                    outdoor_max_age_minutes=max(0, (now - cutoff).total_seconds() / 60)
+                    if cutoff is not None
+                    else 5,
+                    climate_temperature_unit=getattr(
+                        getattr(getattr(self.hass, "config", None), "units", None),
+                        "temperature_unit",
+                        None,
+                    ),
+                )
+                deadline = self._extra_zones.alarm_deadline()
+                for alert in alerts:
+                    event = alert["event"]
+                    if event in ("forecast", "heat_shortage") and not cfg.get(
+                        "zone_trend_notifications"
+                    ):
+                        continue
+                    if event == "sensor_fault" and not cfg.get(
+                        "zone_fault_notifications"
+                    ):
+                        continue
+                    slot = alert["slot"]
+                    service = zones[slot - 1].get("notify_service") or cfg.get(
+                        "zone_notify_service", ""
+                    )
+                    if isinstance(service, str) and service.startswith(
+                        ("notify.", "entity:notify.")
+                    ):
+                        self._queue_notification(self._extra_zones, alert, service)
+            except Exception:
+                self.diagnostics = {}
+                self._logger.exception("Passive extra zone monitoring failed")
+        else:
+            for _, task in list(self._notify_tasks.values()):
+                task.cancel()
+            self.diagnostics = {}
+            self.restore = {}
+            self._remove_stale_attr()
+            self._extra_zones = None
+        self._schedule_alarm(deadline, now)
+
+    def _queue_notification(self, monitor, alert, service) -> None:
+        """Deliver outside the control task; acknowledge only a current event."""
+        import asyncio
+
+        key = (alert["slot"], alert["event"])
+        pending = self._notify_tasks.get(key)
+        if pending is not None:
+            if pending[0]["generation"] is alert["generation"]:
+                return
+            pending[1].cancel()
+        create_task = getattr(self.hass, "async_create_task", asyncio.create_task)
+        task = create_task(self._send_notification(monitor, alert, service))
+        self._notify_tasks[key] = (alert, task)
+
+        def done(finished):
+            if self._notify_tasks.get(key, (None, None))[1] is finished:
+                self._notify_tasks.pop(key, None)
+
+        task.add_done_callback(done)
+
+    async def _send_notification(self, monitor, alert, service) -> None:
+        import asyncio
+
+        import homeassistant.util.dt as dt_util
+        from homeassistant.helpers.dispatcher import async_dispatcher_send
+
+        from .notify import notification_action
+        from .source_names import source_labels
+
+        try:
+            if self._is_unloaded() or not monitor.notification_current(alert):
+                return
+            slot = alert["slot"]
+            payload = monitor.notification_payload(
+                alert, dt_util.now(), self.hass.states
+            )
+            if payload is None:
+                return
+            cfg = self._get_options()
+            source = f"zone_{slot}_entity"
+            if cfg.get(source) != payload["entity"]:
+                return
+            payload["name"] = source_labels(self.hass, cfg)[source]
+            language = getattr(getattr(self.hass, "config", None), "language", "sv")
+            message = zone_notification_message(payload, language)
+            async with asyncio.timeout(30):
+                await self.hass.services.async_call(
+                    *notification_action(service, {"message": message}),
+                    blocking=True,
+                )
+            if self._extra_zones is not monitor:
+                return
+            acknowledged = monitor.mark_delivered(alert)
+            if acknowledged is None:
+                return
+            diagnostic = self.diagnostics[str(slot)]
+            for related in payload.get("related_events", ()):
+                if monitor.notification_current({**alert, "event": related}):
+                    monitor.mark_sent(slot, related)
+                    acknowledged["notifications_sent"][related] = True
+            diagnostic.update(acknowledged)
+            diagnostic["notification_sent"] = acknowledged["notifications_sent"].get(
+                "temperature", False
+            )
+            async_dispatcher_send(self.hass, self._notify_signal)
+            self._on_state_changed()
+        except Exception:
+            self._logger.warning(
+                "Zone notification failed for slot %s", alert["slot"], exc_info=True
+            )
+
+    async def async_unload(self) -> None:
+        import asyncio
+        import homeassistant.util.dt as dt_util
+
+        self._watch_entities(frozenset())
+        self._schedule_alarm(None, dt_util.now())
+        pending = list(self._notify_tasks.values())
+        for _, task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*(task for _, task in pending), return_exceptions=True)

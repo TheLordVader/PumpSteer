@@ -22,7 +22,7 @@ from homeassistant.helpers.typing import StateType
 
 from . import response_monitor
 from .heatpump_advice import ROLES, advice
-from .extra_zones import ExtraZones, zone_notification_message, zone_restore_data
+from .extra_zones import ExtraZoneController
 from .external_heat import (
     AuxApplianceReading,
     ExternalHeatState,
@@ -85,7 +85,6 @@ from .electricity_price import (
     resolve_price_snapshot,
 )
 from .holiday import async_update_holiday
-from .notify import notification_action
 from .ohmigo import (
     _MODBUS_DEFAULT_INTERVAL_MINUTES,
     output_receipts_valid,
@@ -106,7 +105,6 @@ from .savings import (
     price_scale_to_currency,
     savings_signal,
 )
-from .source_names import source_labels
 from .settings import (
     PUMPSTEER_VERSION,
     OHMIGO_DEFAULT_INTERVAL_MINUTES,
@@ -196,12 +194,39 @@ class PumpSteerSensor(RestoreEntity):
         self.hass = hass
         self._config_entry = config_entry
         self._options_snapshot = self._entry_options()
-        self._zone_diagnostics = {}
-        self._zone_restore = {}
-        self._zone_started_at = None
-        self._zone_entities = frozenset()
-        self._zone_unsubscribe = None
-        self._zone_alarm_cancel = None
+        self._input_temperature_signal = (
+            f"{DOMAIN}_{config_entry.entry_id}_input_temperatures"
+        )
+        self._zone_controller = ExtraZoneController(
+            hass,
+            get_options=self._entry_options,
+            get_outdoor_context=lambda cfg: (
+                (
+                    outdoor_id := getattr(
+                        getattr(self, "_temperature_cycle", None),
+                        "outdoor_entity",
+                        None,
+                    )
+                ),
+                self._temperature_cutoff(cfg, outdoor=True) if outdoor_id else None,
+            ),
+            on_state_changed=lambda: (
+                self.async_write_ha_state()
+                if getattr(self, "platform", None) is not None
+                else None
+            ),
+            is_unloaded=lambda: self._temperature_unloaded,
+            is_update_in_progress=lambda: self._update_in_progress,
+            remove_stale_attr=lambda: self._attributes.pop(
+                "extra_temperature_zones", None
+            ),
+            notify_signal=self._input_temperature_signal,
+            logger=_LOGGER,
+            track_state_change=lambda *args, **kwargs: async_track_state_change_event(
+                *args, **kwargs
+            ),
+            call_later=lambda *args, **kwargs: async_call_later(*args, **kwargs),
+        )
         self._state: Optional[float] = None
         self._attributes: Dict[str, Any] = {}
         self._confirmed_output_destinations = {}
@@ -210,9 +235,6 @@ class PumpSteerSensor(RestoreEntity):
         # Only live, qualified inputs; never populated from restored attributes.
         self._input_temperatures: Dict[str, Optional[float]] = {}
         self._input_temperature_attributes: Dict[str, Optional[Dict[str, Any]]] = {}
-        self._input_temperature_signal = (
-            f"{DOMAIN}_{config_entry.entry_id}_input_temperatures"
-        )
         self._ohmigo_last_push = None
         self._ohmigo_safe_sent = False
         self._ohmigo_provisional = None
@@ -334,6 +356,34 @@ class PumpSteerSensor(RestoreEntity):
         return True
 
     # Compatibility accessors delegating to ControlMemory for existing tests.
+    @property
+    def _zone_diagnostics(self) -> Dict[str, Any]:
+        return self._zone_controller.diagnostics
+
+    @_zone_diagnostics.setter
+    def _zone_diagnostics(self, value: Dict[str, Any]) -> None:
+        self._zone_controller.diagnostics = value
+
+    @property
+    def _zone_restore(self) -> Dict[str, Any]:
+        return self._zone_controller.restore
+
+    @_zone_restore.setter
+    def _zone_restore(self, value: Dict[str, Any]) -> None:
+        self._zone_controller.restore = value
+
+    @property
+    def _zone_started_at(self) -> Optional[datetime]:
+        return self._zone_controller.started_at
+
+    @_zone_started_at.setter
+    def _zone_started_at(self, value: Optional[datetime]) -> None:
+        self._zone_controller.started_at = value
+
+    @property
+    def _zone_notify_tasks(self) -> Dict[Any, Any]:
+        return self._zone_controller._notify_tasks
+
     @property
     def _control_memory(self) -> Dict[str, Any]:
         return self._memory.snapshot
@@ -545,7 +595,7 @@ class PumpSteerSensor(RestoreEntity):
         except Exception:
             _LOGGER.exception("Could not save thermal shadow diagnostics")
             shadow = None
-        zones = zone_restore_data(self._zone_diagnostics or self._zone_restore)
+        zones = self._zone_controller.export_restore()
 
         receiver = declared_receiver(self.hass, self._config_entry)
         snapshot = {
@@ -650,7 +700,7 @@ class PumpSteerSensor(RestoreEntity):
                 _LOGGER.exception("Could not restore thermal shadow diagnostics")
             if "extra_temperature_zones" in data:
                 self._zone_restore = data["extra_temperature_zones"]
-        self._zone_restore = zone_restore_data(self._zone_restore)
+        self._zone_controller.restore_from(self._zone_restore)
         _LOGGER.debug(
             "PumpSteer restored brake state: ramp=%.3f last_t=%s last_exp=%s",
             self._brake_ramp,
@@ -777,15 +827,9 @@ class PumpSteerSensor(RestoreEntity):
         self._temperature_unloaded = True
         self._weather_cache.clear()
         response_monitor.detach(self)
-        self._watch_zone_entities(frozenset())
-        self._schedule_zone_alarm(None, dt_util.now())
+        await self._zone_controller.async_unload()
         self._temperature_cycle = None
         self._recovering_primary = None
-        pending = list(getattr(self, "_zone_notify_tasks", {}).values())
-        for _, task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.gather(*(task for _, task in pending), return_exceptions=True)
         self._clear_input_temperatures()
         async_dispatcher_send(self.hass, self._input_temperature_signal)
         if self._remove_start_listener is not None:
@@ -1872,190 +1916,9 @@ class PumpSteerSensor(RestoreEntity):
             self._update_in_progress = False
             async_dispatcher_send(self.hass, self._input_temperature_signal)
 
-    @callback
-    def _refresh_zones(self, _event_or_time):
-        """Observe zone changes and alarm deadlines without running Base."""
-        self._observe_zones()
-        if not self._update_in_progress and getattr(self, "platform", None) is not None:
-            self.async_write_ha_state()
-
-    def _watch_zone_entities(self, entities):
-        if entities == self._zone_entities:
-            return
-        if self._zone_unsubscribe is not None:
-            self._zone_unsubscribe()
-        self._zone_entities = entities
-        self._zone_unsubscribe = (
-            async_track_state_change_event(self.hass, entities, self._refresh_zones)
-            if entities
-            else None
-        )
-
-    def _schedule_zone_alarm(self, deadline, now):
-        if self._zone_alarm_cancel is not None:
-            self._zone_alarm_cancel()
-        self._zone_alarm_cancel = (
-            async_call_later(
-                self.hass, (deadline - now).total_seconds(), self._refresh_zones
-            )
-            if deadline is not None
-            else None
-        )
-
     def _observe_zones(self):
         """Update passive zone evidence after ordinary control has finished."""
-        if self._temperature_unloaded:
-            return
-        now = dt_util.now()
-        cfg = self._entry_options()
-        entities = frozenset(
-            entity for i in range(1, 5) if (entity := cfg.get(f"zone_{i}_entity"))
-        )
-        self._watch_zone_entities(entities)
-        deadline = None
-        if entities:
-            try:
-                if not hasattr(self, "_extra_zones"):
-                    self._extra_zones = ExtraZones(
-                        self._zone_restore,
-                        started_at=self._zone_started_at,
-                    )
-                    self._zone_restore = {}
-                    self._attributes.pop("extra_temperature_zones", None)
-                zones = [
-                    {
-                        field: cfg.get(f"zone_{i}_{field}")
-                        for field in (
-                            "name",
-                            "entity",
-                            "threshold",
-                            "enabled",
-                            "climate",
-                            "profile",
-                            "comfort_threshold",
-                            "minimum_temperature",
-                            "notify_service",
-                            "alarm_delay_minutes",
-                        )
-                    }
-                    for i in range(1, 5)
-                ]
-                outdoor_id = getattr(
-                    getattr(self, "_temperature_cycle", None), "outdoor_entity", None
-                )
-                cutoff = (
-                    self._temperature_cutoff(cfg, outdoor=True) if outdoor_id else None
-                )
-                self._zone_diagnostics, alerts = self._extra_zones.observe(
-                    now,
-                    zones,
-                    self.hass.states,
-                    outdoor=self.hass.states.get(outdoor_id) if outdoor_id else None,
-                    outdoor_max_age_minutes=max(0, (now - cutoff).total_seconds() / 60)
-                    if cutoff is not None
-                    else 5,
-                    climate_temperature_unit=getattr(
-                        getattr(getattr(self.hass, "config", None), "units", None),
-                        "temperature_unit",
-                        None,
-                    ),
-                )
-                deadline = self._extra_zones.alarm_deadline()
-                for alert in alerts:
-                    event = alert["event"]
-                    if event in ("forecast", "heat_shortage") and not cfg.get(
-                        "zone_trend_notifications"
-                    ):
-                        continue
-                    if event == "sensor_fault" and not cfg.get(
-                        "zone_fault_notifications"
-                    ):
-                        continue
-                    slot = alert["slot"]
-                    service = zones[slot - 1].get("notify_service") or cfg.get(
-                        "zone_notify_service", ""
-                    )
-                    if isinstance(service, str) and service.startswith(
-                        ("notify.", "entity:notify.")
-                    ):
-                        self._queue_zone_notification(self._extra_zones, alert, service)
-            except Exception:
-                self._zone_diagnostics = {}
-                _LOGGER.exception("Passive extra zone monitoring failed")
-        else:
-            for _, task in list(getattr(self, "_zone_notify_tasks", {}).values()):
-                task.cancel()
-            self._zone_diagnostics = {}
-            self._zone_restore = {}
-            self._attributes.pop("extra_temperature_zones", None)
-            if hasattr(self, "_extra_zones"):
-                del self._extra_zones
-        self._schedule_zone_alarm(deadline, now)
-
-    def _queue_zone_notification(self, monitor, alert, service):
-        """Deliver outside the control task; acknowledge only a current event."""
-        if not hasattr(self, "_zone_notify_tasks"):
-            self._zone_notify_tasks = {}
-        key = (alert["slot"], alert["event"])
-        pending = self._zone_notify_tasks.get(key)
-        if pending is not None:
-            if pending[0]["generation"] is alert["generation"]:
-                return
-            pending[1].cancel()
-        create_task = getattr(self.hass, "async_create_task", asyncio.create_task)
-        task = create_task(self._send_zone_notification(monitor, alert, service))
-        self._zone_notify_tasks[key] = (alert, task)
-
-        def done(finished):
-            if self._zone_notify_tasks.get(key, (None, None))[1] is finished:
-                self._zone_notify_tasks.pop(key, None)
-
-        task.add_done_callback(done)
-
-    async def _send_zone_notification(self, monitor, alert, service):
-        try:
-            if self._temperature_unloaded or not monitor.notification_current(alert):
-                return
-            slot = alert["slot"]
-
-            payload = monitor.notification_payload(
-                alert, dt_util.now(), self.hass.states
-            )
-            if payload is None:
-                return
-            cfg = self._entry_options()
-            source = f"zone_{slot}_entity"
-            if cfg.get(source) != payload["entity"]:
-                return
-            payload["name"] = source_labels(self.hass, cfg)[source]
-            language = getattr(getattr(self.hass, "config", None), "language", "sv")
-            message = zone_notification_message(payload, language)
-            async with asyncio.timeout(30):
-                await self.hass.services.async_call(
-                    *notification_action(service, {"message": message}),
-                    blocking=True,
-                )
-            if getattr(self, "_extra_zones", None) is not monitor:
-                return
-            acknowledged = monitor.mark_delivered(alert)
-            if acknowledged is None:
-                return
-            diagnostic = self._zone_diagnostics[str(slot)]
-            for related in payload.get("related_events", ()):
-                if monitor.notification_current({**alert, "event": related}):
-                    monitor.mark_sent(slot, related)
-                    acknowledged["notifications_sent"][related] = True
-            diagnostic.update(acknowledged)
-            diagnostic["notification_sent"] = acknowledged["notifications_sent"].get(
-                "temperature", False
-            )
-            async_dispatcher_send(self.hass, self._input_temperature_signal)
-            if getattr(self, "platform", None) is not None:
-                self.async_write_ha_state()
-        except Exception:
-            _LOGGER.warning(
-                "Zone notification failed for slot %s", alert["slot"], exc_info=True
-            )
+        self._zone_controller.observe()
 
     def _annotate_heatpump(self):
         self._attributes.pop("heatpump_advice", None)
