@@ -1,22 +1,20 @@
-"""Base and HEPS control step evaluation extracted from PumpSteerSensor."""
+"""Base and HEPS control step evaluation built around CycleContext."""
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from .const import (
     HEPS_EXTERNAL_HEAT_CONTROL_OPTION,
     HEPS_SOLAR_PLANNING_OPTION,
     HEPS_THERMAL_COUPLING_OPTION,
+    STRATEGY_HEPS,
 )
 from .control_memory import ControlMemory
-from .control_ramps import (
-    HEPS_SLEW_MAX_DT_SECONDS,
-    slew_rate_step,
-)
+from .control_ramps import HEPS_SLEW_MAX_DT_SECONDS, slew_rate_step
 from .electricity_price import PRICE_EXPENSIVE, minutes_until_expensive
 from .external_heat import NEUTRAL_EXTERNAL_HEAT_STATE
 from .ohmigo import _MODBUS_DEFAULT_INTERVAL_MINUTES
@@ -34,6 +32,7 @@ from .settings import (
     MIN_FAKE_TEMP,
     OHMIGO_DEFAULT_INTERVAL_MINUTES,
     PID_KP,
+    PRECOOL_MARGIN,
     PREHEAT_BOOST_C,
     PREHEAT_ON_MISSING_FORECAST,
     PRICE_LOOKAHEAD_HOURS,
@@ -41,18 +40,50 @@ from .settings import (
     RAMP_MIN_MINUTES,
     RAMP_OUT_FACTOR,
     RAMP_SCALE,
-    signal_limit,
 )
 from .utils import safe_float
 
 _LOGGER = logging.getLogger(__name__)
 
+MODE_SUMMER = "summer_mode"
+MODE_PRECOOL = "precool"
 MODE_PREHEAT = "preheating"
 MODE_PREBRAKE = "pre_braking"
 MODE_BRAKING = "braking"
 MODE_BRAKE_HOLD = "brake_hold"
 MODE_PI = "normal"
 MODE_HOLIDAY = "holiday"
+
+
+@dataclass(frozen=True)
+class CycleContext:
+    """Immutable inputs shared across all six control branches in one cycle."""
+
+    cfg: Dict[str, Any]
+    now: datetime
+    target: float
+    indoor: float
+    outdoor: float
+    summer_threshold: float
+    aggressiveness: int
+    house_inertia: float
+    comfort_floor: float
+    ramp_in: float
+    ramp_out: float
+    current_cat: str
+    holiday: bool
+    weather_available: bool
+    signal_cap: float
+    forecast_temps: Optional[List[float]]
+    outlook_points: List[Any]
+    prices: List[float]
+    categories: List[str]
+    interval_minutes: int
+    current_slot: int
+    preheat_dt_seconds: float
+    preheat_enabled: bool = False
+    preheat_headroom: float = 0.0
+    headroom_factor: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -64,6 +95,44 @@ class StepResult:
     extra: Dict[str, Any]
     pi_reference: Optional[float] = None
     block: Any = None
+
+
+@dataclass(frozen=True)
+class _HepsContext:
+    """Per-cycle derived HEPS inputs shared across planning, overlays, and attrs."""
+
+    ext_sources: List[Dict[str, Any]]
+    ext_state: Any
+    has_ext_sources: bool
+    coupling_enabled: bool
+    solar_planning_enabled: bool
+    ext_heat_control_enabled: bool
+    solar_gain_coeff: float
+    eff_ext_active: bool
+    eff_ext_gain: float
+    eff_ext_rem: float
+    curves: Any
+    supplied: bool
+    continuing: bool
+    progress: float
+    preview_demand: float
+    tau_prior: float
+    tau_active: float
+    ramp_in: float
+    ramp_out: float
+    heps_thermal_active: bool
+    heps_thermal_stage: str
+    preheat_used: Any
+    comfort_factor: float
+    brake_temp: float
+    price_scale: float
+
+
+def should_precool(summer_threshold: float, temps: Optional[List[float]]) -> bool:
+    """Return True when forecasted outdoor temperatures exceed the precool trigger."""
+    return bool(
+        temps and any(temp >= summer_threshold + PRECOOL_MARGIN for temp in temps)
+    )
 
 
 def effective_factor(
@@ -94,8 +163,7 @@ def apply_heps_overlay(
         fake_temp = outdoor - (pi_demand + preheat_boost_c)
     else:
         fake_temp = pi_fake
-    fake_temp = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, fake_temp))
-    return fake_temp, preheat_boost_c
+    return max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, fake_temp)), preheat_boost_c
 
 
 def resolve_heps_thermal_tau(
@@ -123,7 +191,6 @@ def resolve_heps_thermal_tau(
         ramp_out = max(RAMP_MIN_MINUTES, ramp_in * RAMP_OUT_FACTOR)
     else:
         tau_active = tau_prior
-
     if heps_thermal_active:
         stage = "influencing"
     elif model.tau_valid:
@@ -136,114 +203,99 @@ def resolve_heps_thermal_tau(
 
 
 def compute_heps_strength(
-    *,
     decision: Any,
     prev_applied: float,
     last_t: Optional[datetime],
-    now: datetime,
-    cfg: Dict[str, Any],
-    indoor: float,
-    comfort_floor: float,
-    headroom_factor: float,
-    preheat_enabled: bool,
+    ctx: CycleContext,
+    *,
     supplied: bool,
     comfort_factor: float,
-    ramp_in: float,
-    ramp_out: float,
     fallback_preheat_start: Optional[datetime],
 ) -> tuple[float, Optional[datetime], str, bool]:
     """Clamp and slew HEPS signed strength against comfort, ceiling, and deadline."""
-    brake_blocked = indoor <= comfort_floor
+    brake_blocked = ctx.indoor <= ctx.comfort_floor
     # Reserve one complete output interval to deliver the neutral signal.
-    # Follow revised prices even when the new peak overlaps the old one.
-    # Only a fading boost without a new plan needs the last known start.
     deadline = decision.preheat_block_start or fallback_preheat_start
     ramp_limit = 1.0
     if deadline is not None and (prev_applied < 0 or decision.desired_strength < 0):
         lead = max(
-            float(cfg.get("ohmigo_interval_minutes", OHMIGO_DEFAULT_INTERVAL_MINUTES))
-            if cfg.get("ohmigo_entity")
+            float(
+                ctx.cfg.get("ohmigo_interval_minutes", OHMIGO_DEFAULT_INTERVAL_MINUTES)
+            )
+            if ctx.cfg.get("ohmigo_entity")
             else 0,
-            float(cfg.get("modbus_interval_minutes", _MODBUS_DEFAULT_INTERVAL_MINUTES))
-            if cfg.get("modbus_service")
+            float(
+                ctx.cfg.get("modbus_interval_minutes", _MODBUS_DEFAULT_INTERVAL_MINUTES)
+            )
+            if ctx.cfg.get("modbus_service")
             else 0,
         )
-        remaining = (deadline - now).total_seconds() / 60 - lead
-        ramp_limit = min(1.0, max(0.0, remaining / ramp_out))
+        remaining = (deadline - ctx.now).total_seconds() / 60 - lead
+        ramp_limit = min(1.0, max(0.0, remaining / ctx.ramp_out))
     if decision.desired_strength > 0:
         ramp_limit = 0.0
     preheat_blocked = (
-        (not preheat_enabled) or headroom_factor <= 0 or supplied or not ramp_limit
+        (not ctx.preheat_enabled)
+        or ctx.headroom_factor <= 0
+        or supplied
+        or not ramp_limit
     )
-    preheat_block_reason = (
+    preheat_reason = (
         "preheat_disabled"
-        if not preheat_enabled
+        if not ctx.preheat_enabled
         else "preheat_ceiling"
-        if headroom_factor <= 0
+        if ctx.headroom_factor <= 0
         else "external_heat_active"
         if supplied
         else "preheat_complete"
     )
-
-    applied = prev_applied
-    if applied > 0.0 and brake_blocked:
-        applied = 0.0
-    elif applied < 0.0 and preheat_blocked:
-        applied = 0.0
-
-    direct_clear = False
-    heps_reason = decision.reason
-    target_strength = 0.0
-
+    applied = (
+        0.0
+        if (prev_applied > 0 and brake_blocked)
+        or (prev_applied < 0 and preheat_blocked)
+        else prev_applied
+    )
+    direct_clear, reason, target_strength = False, decision.reason, 0.0
     if decision.desired_strength > 0.0:
         if brake_blocked:
-            direct_clear = True
-            heps_reason = "comfort_floor"
+            direct_clear, reason = True, "comfort_floor"
         else:
             target_strength = decision.desired_strength * comfort_factor
-            if prev_applied < 0.0 and (headroom_factor <= 0 or not preheat_enabled):
-                heps_reason = preheat_block_reason
+            if prev_applied < 0.0 and (
+                ctx.headroom_factor <= 0 or not ctx.preheat_enabled
+            ):
+                reason = preheat_reason
     elif decision.desired_strength < 0.0:
         if preheat_blocked:
-            # A price deadline stops the boost without restarting the
-            # ramp clock, including when no boost was ever applied.
             direct_clear = prev_applied <= 0 and bool(ramp_limit)
-            heps_reason = preheat_block_reason
+            reason = preheat_reason
         else:
-            # The sensed surplus may be the very heat forecast by
-            # the stove profile. Use the tighter cap, not their product.
             target_strength = max(
-                decision.desired_strength, -headroom_factor, -ramp_limit
+                decision.desired_strength, -ctx.headroom_factor, -ramp_limit
             )
             if prev_applied > 0.0 and brake_blocked:
-                heps_reason = "comfort_floor"
-    else:
-        if prev_applied > 0.0 and brake_blocked:
-            direct_clear = True
-            heps_reason = "comfort_floor"
-        elif prev_applied < 0.0 and preheat_blocked:
-            direct_clear = True
-            heps_reason = preheat_block_reason
-
+                reason = "comfort_floor"
+    elif prev_applied > 0.0 and brake_blocked:
+        direct_clear, reason = True, "comfort_floor"
+    elif prev_applied < 0.0 and preheat_blocked:
+        direct_clear, reason = True, preheat_reason
     if direct_clear:
-        return 0.0, None, heps_reason, True
-
+        return 0.0, None, reason, True
     applied, new_last_t = slew_rate_step(
         applied,
         target_strength,
         last_t,
-        now,
-        ramp_in,
-        ramp_out,
+        ctx.now,
+        ctx.ramp_in,
+        ctx.ramp_out,
         max_dt_seconds=HEPS_SLEW_MAX_DT_SECONDS,
     )
-    # A delayed poll may outlast the slew limiter's capped dt.
     applied = max(applied, -ramp_limit)
     if applied > 0.0 and brake_blocked:
         return 0.0, None, "comfort_floor", True
     if applied < 0.0 and preheat_blocked:
-        return 0.0, None, preheat_block_reason, True
-    return applied, new_last_t, heps_reason, False
+        return 0.0, None, preheat_reason, True
+    return applied, new_last_t, reason, False
 
 
 def update_heps_savings_reference(
@@ -284,400 +336,376 @@ def update_heps_savings_reference(
         memory.heps_savings_shift_efficiency = HEPS_ETA_COP
 
 
-def evaluate_base_step(
-    *,
-    cfg: Dict[str, Any],
-    now: datetime,
-    target: float,
-    indoor: float,
-    outdoor: float,
-    summer_threshold: float,
-    aggressiveness: int,
-    comfort_floor: float,
-    comfort_floor_reached: bool,
-    ramp_in: float,
-    ramp_out: float,
-    current_cat: str,
-    categories: List[str],
-    current_slot: int,
-    interval_minutes: int,
-    holiday: bool,
-    preheat_enabled: bool,
-    preheat_dt_seconds: float,
-    preheat_headroom: float,
-    headroom_factor: float,
-    forecast_temps: Optional[List[float]],
-    outlook_points: List[Any],
-    memory: ControlMemory,
-    bridge_short_dip_active: bool,
-    signal_cap: float,
-    update_brake_ramp: Callable[..., float],
-    update_preheat_ramp: Callable[..., float],
-    pi_output: Callable[..., float],
-    brake_temp_fn: Callable[..., float],
-    forecast_is_cold: Callable[..., bool],
-    update_thermal_learning: Callable[..., None],
-    finish_brake: Callable[[], None],
-    base_attrs: Callable[..., Dict[str, Any]],
-    log_event_fn: Callable[..., None],
-) -> tuple[StepResult, bool]:
-    """Evaluate one Base strategy cycle (branches 4-6). Returns (StepResult, bridge_active)."""
-    if current_cat == PRICE_EXPENSIVE:
-        result = _base_expensive_step(
-            cfg=cfg,
-            now=now,
-            target=target,
-            indoor=indoor,
-            outdoor=outdoor,
-            summer_threshold=summer_threshold,
-            aggressiveness=aggressiveness,
-            comfort_floor=comfort_floor,
-            comfort_floor_reached=comfort_floor_reached,
-            ramp_in=ramp_in,
-            ramp_out=ramp_out,
-            current_cat=current_cat,
-            memory=memory,
-            signal_cap=signal_cap,
-            update_brake_ramp=update_brake_ramp,
-            pi_output=pi_output,
-            brake_temp_fn=brake_temp_fn,
-            update_thermal_learning=update_thermal_learning,
-            finish_brake=finish_brake,
-            base_attrs=base_attrs,
-            log_event_fn=log_event_fn,
+def _ensure_display_plan(
+    host: Any, ctx: CycleContext, *, mark_computed: bool = False
+) -> None:
+    if not host._price_plan:
+        host._price_plan = host._build_price_plan(
+            ctx.prices, ctx.categories, ctx.interval_minutes, ctx.current_slot, ctx.now
         )
-        return result, bridge_short_dip_active
+        if mark_computed:
+            host._heps_plan_computed_at = ctx.now
+            host._heps_plan_cached = False
 
-    # The price brake is over; close the last stable learning session before any early return.
-    update_thermal_learning(
+
+def _clamp_fake(value: float) -> float:
+    return max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, value))
+
+
+def _evaluate_summer_mode(host: Any, ctx: CycleContext) -> StepResult:
+    _ensure_display_plan(host, ctx, mark_computed=True)
+    host._update_thermal_learning(
+        active=False,
+        reason="summer_mode",
+        now=ctx.now,
+        indoor=ctx.indoor,
+        outdoor=ctx.outdoor,
+    )
+    host._memory.reset(
+        ctx.now, host._pi, on_discard=host._external_heat.discard_pending_references
+    )
+    host._pi_precool_paused = False
+    host._last_pi_result = None
+    return StepResult(
+        fake_temp=ctx.outdoor,
+        mode=MODE_SUMMER,
+        extra={
+            **host._base_attrs(
+                ctx.indoor, ctx.target, ctx.outdoor, ctx.current_cat, ctx.aggressiveness
+            ),
+            "summer_threshold": ctx.summer_threshold,
+        },
+    )
+
+
+def _evaluate_precool_mode(host: Any, ctx: CycleContext) -> StepResult:
+    _ensure_display_plan(host, ctx)
+    host._update_thermal_learning(
+        active=False,
+        reason="precool",
+        now=ctx.now,
+        indoor=ctx.indoor,
+        outdoor=ctx.outdoor,
+    )
+    host._pi_output(
+        ctx.target, ctx.indoor, ctx.outdoor, ctx.now, ctx.cfg, freeze_integral=True
+    )
+    host._pi_precool_paused = True
+    brake_temp = host._brake_temp(ctx.outdoor)
+    factor = host._update_brake_ramp(True, ctx.now, ramp_in=10.0, ramp_out=20.0)
+    host._last_pi_result = None
+    host._memory.clear_heps_runtime()
+    return StepResult(
+        fake_temp=_clamp_fake(ctx.outdoor + (brake_temp - ctx.outdoor) * factor),
+        mode=MODE_PRECOOL,
+        extra={
+            **host._base_attrs(
+                ctx.indoor, ctx.target, ctx.outdoor, ctx.current_cat, ctx.aggressiveness
+            ),
+            "brake_factor": round(factor, 3),
+        },
+    )
+
+
+def _evaluate_plain_pi_mode(host: Any, ctx: CycleContext) -> StepResult:
+    _ensure_display_plan(host, ctx)
+    host._update_thermal_learning(
+        active=False,
+        reason="price_control_disabled",
+        now=ctx.now,
+        indoor=ctx.indoor,
+        outdoor=ctx.outdoor,
+    )
+    if host._prev_aggressiveness != 0:
+        _LOGGER.debug(
+            "Aggressiveness changed to 0 (was %s): resetting PI integral once",
+            host._prev_aggressiveness,
+        )
+        host._memory.reset(
+            ctx.now, host._pi, on_discard=host._external_heat.discard_pending_references
+        )
+        host._pi_precool_paused = False
+        host._last_pi_result = None
+    else:
+        host._memory.clear_heps_runtime(clear_had_preheat=True, now=ctx.now)
+    host._prev_aggressiveness = 0
+    demand = host._pi_output(ctx.target, ctx.indoor, ctx.outdoor, ctx.now, ctx.cfg)
+    return StepResult(
+        fake_temp=_clamp_fake(ctx.outdoor - demand),
+        mode=MODE_PI,
+        extra={
+            **host._base_attrs(
+                ctx.indoor, ctx.target, ctx.outdoor, ctx.current_cat, 0, demand
+            ),
+            "note": "Price control disabled (aggressiveness=0)",
+        },
+    )
+
+
+def evaluate_control_step(
+    host: Any,
+    ctx: CycleContext,
+    *,
+    strategy: str,
+    resumed: Any,
+) -> StepResult:
+    """Dispatch all six PumpSteer control branches uniformly."""
+    if ctx.outdoor >= ctx.summer_threshold:
+        return _evaluate_summer_mode(host, ctx)
+    if should_precool(ctx.summer_threshold, ctx.forecast_temps):
+        return _evaluate_precool_mode(host, ctx)
+    if ctx.aggressiveness == 0:
+        return _evaluate_plain_pi_mode(host, ctx)
+
+    host._prev_aggressiveness = ctx.aggressiveness
+    headroom = host._preheat_headroom(ctx.aggressiveness)
+    ctx = replace(
+        ctx,
+        preheat_enabled=host._preheat_enabled(ctx.cfg),
+        preheat_headroom=headroom,
+        headroom_factor=host._preheat_headroom_factor(ctx.indoor, ctx.target, headroom),
+    )
+    if strategy == STRATEGY_HEPS:
+        return evaluate_heps_step(host, ctx, resumed=resumed)
+    return evaluate_base_step(host, ctx)
+
+
+def evaluate_base_step(host: Any, ctx: CycleContext) -> StepResult:
+    """Evaluate one Base strategy cycle (branches 4-6)."""
+    if ctx.current_cat == PRICE_EXPENSIVE:
+        return _base_expensive_step(host, ctx)
+
+    host._update_thermal_learning(
         active=False,
         reason="price_not_expensive",
-        now=now,
-        indoor=indoor,
-        outdoor=outdoor,
+        now=ctx.now,
+        indoor=ctx.indoor,
+        outdoor=ctx.outdoor,
     )
-
     brake_hold = max(
-        float(cfg.get("brake_hold_minutes", BRAKE_HOLD_MINUTES)),
-        ramp_in + ramp_out,
+        float(ctx.cfg.get("brake_hold_minutes", BRAKE_HOLD_MINUTES)),
+        ctx.ramp_in + ctx.ramp_out,
     )
     minutes_until = minutes_until_expensive(
-        categories, current_slot, interval_minutes, now
+        ctx.categories, ctx.current_slot, ctx.interval_minutes, ctx.now
     )
+    comfort_reached = ctx.indoor < ctx.comfort_floor
     bridge_short_dip = (
         minutes_until is not None
-        and memory.was_braking_last_cycle
+        and host._memory.was_braking_last_cycle
         and minutes_until <= brake_hold
-        and memory.brake_ramp > 0.0
-        and not comfort_floor_reached
+        and host._memory.brake_ramp > 0.0
+        and not comfort_reached
     )
-
     if minutes_until is not None:
         if (
-            minutes_until <= ramp_in
-            and not comfort_floor_reached
+            minutes_until <= ctx.ramp_in
+            and not comfort_reached
             and not bridge_short_dip
         ):
-            factor = update_brake_ramp(True, now, ramp_in, ramp_out)
-            pi_demand = pi_output(
-                target, indoor, outdoor, now, cfg, freeze_integral=True
+            factor = host._update_brake_ramp(True, ctx.now, ctx.ramp_in, ctx.ramp_out)
+            pi_demand = host._pi_output(
+                ctx.target,
+                ctx.indoor,
+                ctx.outdoor,
+                ctx.now,
+                ctx.cfg,
+                freeze_integral=True,
             )
-            pi_fake = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - pi_demand))
-            brake_temp = brake_temp_fn(outdoor)
-            fake_temp = max(
-                MIN_FAKE_TEMP,
-                min(MAX_FAKE_TEMP, pi_fake + (brake_temp - pi_fake) * factor),
+            pi_fake = _clamp_fake(ctx.outdoor - pi_demand)
+            brake_temp = host._brake_temp(ctx.outdoor)
+            fake_temp = _clamp_fake(pi_fake + (brake_temp - pi_fake) * factor)
+            return StepResult(
+                fake_temp=fake_temp,
+                mode=MODE_PREBRAKE,
+                extra={
+                    **host._base_attrs(
+                        ctx.indoor,
+                        ctx.target,
+                        ctx.outdoor,
+                        ctx.current_cat,
+                        ctx.aggressiveness,
+                    ),
+                    "price_offset_c": round(fake_temp - pi_fake, 2),
+                    "brake_factor": round(factor, 3),
+                    "ramp_in_minutes": round(ctx.ramp_in, 1),
+                    "minutes_until_expensive": round(minutes_until, 0),
+                    "upcoming_expensive": True,
+                },
+                pi_reference=pi_fake,
             )
-            return (
-                StepResult(
-                    fake_temp=fake_temp,
-                    mode=MODE_PREBRAKE,
-                    extra={
-                        **base_attrs(
-                            indoor, target, outdoor, current_cat, aggressiveness
-                        ),
-                        "price_offset_c": round(fake_temp - pi_fake, 2),
-                        "brake_factor": round(factor, 3),
-                        "ramp_in_minutes": round(ramp_in, 1),
-                        "minutes_until_expensive": round(minutes_until, 0),
-                        "upcoming_expensive": True,
-                    },
-                    pi_reference=pi_fake,
-                ),
-                bridge_short_dip_active,
-            )
+        if not bridge_short_dip:
+            preheat_result = _base_preheat_step(host, ctx, minutes_until)
+            if preheat_result is not None:
+                return preheat_result
 
-        preheat_result = _base_preheat_step(
-            cfg=cfg,
-            now=now,
-            target=target,
-            indoor=indoor,
-            outdoor=outdoor,
-            summer_threshold=summer_threshold,
-            aggressiveness=aggressiveness,
-            ramp_in=ramp_in,
-            ramp_out=ramp_out,
-            current_cat=current_cat,
-            minutes_until=minutes_until,
-            bridge_short_dip=bridge_short_dip,
-            preheat_enabled=preheat_enabled,
-            preheat_dt_seconds=preheat_dt_seconds,
-            preheat_headroom=preheat_headroom,
-            headroom_factor=headroom_factor,
-            forecast_temps=forecast_temps,
-            outlook_points=outlook_points,
-            memory=memory,
-            update_preheat_ramp=update_preheat_ramp,
-            pi_output=pi_output,
-            forecast_is_cold=forecast_is_cold,
-            finish_brake=finish_brake,
-            base_attrs=base_attrs,
-        )
-        if preheat_result is not None:
-            return preheat_result, bridge_short_dip_active
-
-    if bridge_short_dip and not bridge_short_dip_active:
-        log_event_fn(
+    if bridge_short_dip and not host._bridge_short_dip_active:
+        host._log_event(
             "BRIDGE_SHORT_DIP_START",
-            brake_factor=round(memory.brake_ramp, 3),
+            brake_factor=round(host._memory.brake_ramp, 3),
             minutes_until_expensive=round(minutes_until, 1),
             bridge_limit_minutes=round(brake_hold, 1),
         )
-    elif not bridge_short_dip and bridge_short_dip_active:
-        log_event_fn(
-            "BRIDGE_SHORT_DIP_END",
-            brake_factor=round(memory.brake_ramp, 3),
+    elif not bridge_short_dip and host._bridge_short_dip_active:
+        host._log_event(
+            "BRIDGE_SHORT_DIP_END", brake_factor=round(host._memory.brake_ramp, 3)
         )
 
-    result = _base_normal_step(
-        cfg=cfg,
-        now=now,
-        target=target,
-        indoor=indoor,
-        outdoor=outdoor,
-        aggressiveness=aggressiveness,
-        ramp_in=ramp_in,
-        ramp_out=ramp_out,
-        current_cat=current_cat,
-        holiday=holiday,
-        preheat_enabled=preheat_enabled,
-        preheat_dt_seconds=preheat_dt_seconds,
-        preheat_headroom=preheat_headroom,
-        headroom_factor=headroom_factor,
-        bridge_short_dip=bridge_short_dip,
-        brake_hold=brake_hold,
-        minutes_until=minutes_until,
-        memory=memory,
-        update_brake_ramp=update_brake_ramp,
-        update_preheat_ramp=update_preheat_ramp,
-        pi_output=pi_output,
-        brake_temp_fn=brake_temp_fn,
-        finish_brake=finish_brake,
-        base_attrs=base_attrs,
-    )
-    return result, bridge_short_dip
+    result = _base_normal_step(host, ctx, bridge_short_dip, brake_hold, minutes_until)
+    host._bridge_short_dip_active = bridge_short_dip
+    return result
 
 
-def _base_expensive_step(
-    *,
-    cfg: Dict[str, Any],
-    now: datetime,
-    target: float,
-    indoor: float,
-    outdoor: float,
-    summer_threshold: float,
-    aggressiveness: int,
-    comfort_floor: float,
-    comfort_floor_reached: bool,
-    ramp_in: float,
-    ramp_out: float,
-    current_cat: str,
-    memory: ControlMemory,
-    signal_cap: float,
-    update_brake_ramp: Callable[..., float],
-    pi_output: Callable[..., float],
-    brake_temp_fn: Callable[..., float],
-    update_thermal_learning: Callable[..., None],
-    finish_brake: Callable[[], None],
-    base_attrs: Callable[..., Dict[str, Any]],
-    log_event_fn: Callable[..., None],
-) -> StepResult:
+def _base_expensive_step(host: Any, ctx: CycleContext) -> StepResult:
     brake_delta = float(
-        cfg.get("brake_delta_c", cfg.get("legacy_brake_delta_c", BRAKE_DELTA_C))
+        ctx.cfg.get("brake_delta_c", ctx.cfg.get("legacy_brake_delta_c", BRAKE_DELTA_C))
     )
-    brake_hold = float(cfg.get("brake_hold_minutes", BRAKE_HOLD_MINUTES))
-
-    if comfort_floor_reached:
+    brake_hold = float(ctx.cfg.get("brake_hold_minutes", BRAKE_HOLD_MINUTES))
+    if ctx.indoor < ctx.comfort_floor:
         _LOGGER.info(
             "Comfort floor reached (%.1f < %.1f), releasing brake",
-            indoor,
-            comfort_floor,
+            ctx.indoor,
+            ctx.comfort_floor,
         )
-        log_event_fn(
+        host._log_event(
             "COMFORT_FLOOR_RELEASE",
-            indoor=round(indoor, 1),
-            floor=round(comfort_floor, 1),
+            indoor=round(ctx.indoor, 1),
+            floor=round(ctx.comfort_floor, 1),
         )
-        brake_requested = False
-        brake_hold = 0.0
+        brake_requested, brake_hold = False, 0.0
     else:
         brake_requested = True
 
-    factor = update_brake_ramp(
-        brake_requested,
-        now,
-        ramp_in,
-        ramp_out,
-        hold_minutes=brake_hold,
+    factor = host._update_brake_ramp(
+        brake_requested, ctx.now, ctx.ramp_in, ctx.ramp_out, hold_minutes=brake_hold
     )
-
     if factor > 0.0:
-        pi_demand = pi_output(target, indoor, outdoor, now, cfg, freeze_integral=True)
-        pi_fake = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - pi_demand))
-        brake_temp = brake_temp_fn(outdoor, delta_c=brake_delta)
+        pi_demand = host._pi_output(
+            ctx.target, ctx.indoor, ctx.outdoor, ctx.now, ctx.cfg, freeze_integral=True
+        )
+        pi_fake = _clamp_fake(ctx.outdoor - pi_demand)
+        brake_temp = host._brake_temp(ctx.outdoor, delta_c=brake_delta)
         fake_temp = pi_fake + (brake_temp - pi_fake) * factor
-        effective = effective_factor(factor, fake_temp, pi_fake, signal_cap)
+        effective = effective_factor(factor, fake_temp, pi_fake, ctx.signal_cap)
         learning_active = (
             brake_requested
             and effective >= 0.75
-            and outdoor <= summer_threshold - 2.0
-            and indoor - outdoor >= 2.0
+            and ctx.outdoor <= ctx.summer_threshold - 2.0
+            and ctx.indoor - ctx.outdoor >= 2.0
         )
-        if learning_active:
-            learning_reason = "active"
-        elif not brake_requested:
-            learning_reason = "comfort_floor"
-        elif effective < 0.75:
-            learning_reason = "brake_ramp_not_stable"
-        elif outdoor > summer_threshold - 2.0:
-            learning_reason = "outdoor_too_warm"
-        else:
-            learning_reason = "small_indoor_outdoor_difference"
-        update_thermal_learning(
+        reason = (
+            "active"
+            if learning_active
+            else "comfort_floor"
+            if not brake_requested
+            else "brake_ramp_not_stable"
+            if effective < 0.75
+            else "outdoor_too_warm"
+            if ctx.outdoor > ctx.summer_threshold - 2.0
+            else "small_indoor_outdoor_difference"
+        )
+        host._update_thermal_learning(
             active=learning_active,
-            reason=learning_reason,
-            now=now,
-            indoor=indoor,
-            outdoor=outdoor,
+            reason=reason,
+            now=ctx.now,
+            indoor=ctx.indoor,
+            outdoor=ctx.outdoor,
         )
-        memory.was_braking_last_cycle = True
+        host._memory.was_braking_last_cycle = True
         mode = MODE_BRAKING
     else:
-        update_thermal_learning(
+        host._update_thermal_learning(
             active=False,
             reason="brake_inactive",
-            now=now,
-            indoor=indoor,
-            outdoor=outdoor,
+            now=ctx.now,
+            indoor=ctx.indoor,
+            outdoor=ctx.outdoor,
         )
-        finish_brake()
-        pi_demand = pi_output(target, indoor, outdoor, now, cfg)
-        fake_temp = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - pi_demand))
-        pi_fake = fake_temp
+        host._finish_brake()
+        pi_demand = host._pi_output(
+            ctx.target, ctx.indoor, ctx.outdoor, ctx.now, ctx.cfg
+        )
+        fake_temp = pi_fake = _clamp_fake(ctx.outdoor - pi_demand)
         mode = MODE_PI
 
-    fake_temp = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, fake_temp))
-    price_offset_c = fake_temp - pi_fake if mode == MODE_BRAKING else 0.0
+    fake_temp = _clamp_fake(fake_temp)
     return StepResult(
         fake_temp=fake_temp,
         mode=mode,
         extra={
-            **base_attrs(indoor, target, outdoor, current_cat, aggressiveness),
-            "price_offset_c": round(price_offset_c, 2),
+            **host._base_attrs(
+                ctx.indoor, ctx.target, ctx.outdoor, ctx.current_cat, ctx.aggressiveness
+            ),
+            "price_offset_c": round(
+                fake_temp - pi_fake if mode == MODE_BRAKING else 0.0, 2
+            ),
             "brake_factor": round(factor, 3),
-            "comfort_floor_c": round(comfort_floor, 2),
-            "ramp_in_minutes": round(ramp_in, 1),
-            "ramp_out_minutes": round(ramp_out, 1),
+            "comfort_floor_c": round(ctx.comfort_floor, 2),
+            "ramp_in_minutes": round(ctx.ramp_in, 1),
+            "ramp_out_minutes": round(ctx.ramp_out, 1),
         },
         pi_reference=pi_fake if mode == MODE_BRAKING else None,
     )
 
 
 def _base_preheat_step(
-    *,
-    cfg: Dict[str, Any],
-    now: datetime,
-    target: float,
-    indoor: float,
-    outdoor: float,
-    summer_threshold: float,
-    aggressiveness: int,
-    ramp_in: float,
-    ramp_out: float,
-    current_cat: str,
-    minutes_until: float,
-    bridge_short_dip: bool,
-    preheat_enabled: bool,
-    preheat_dt_seconds: float,
-    preheat_headroom: float,
-    headroom_factor: float,
-    forecast_temps: Optional[List[float]],
-    outlook_points: List[Any],
-    memory: ControlMemory,
-    update_preheat_ramp: Callable[..., float],
-    pi_output: Callable[..., float],
-    forecast_is_cold: Callable[..., bool],
-    finish_brake: Callable[[], None],
-    base_attrs: Callable[..., Dict[str, Any]],
+    host: Any, ctx: CycleContext, minutes_until: float
 ) -> Optional[StepResult]:
     outlook = None
-    if preheat_enabled and not bridge_short_dip and outlook_points:
+    if ctx.preheat_enabled and ctx.outlook_points:
         try:
             from .forecast import analyze_thermal_outlook
 
             outlook = analyze_thermal_outlook(
-                outlook_points, summer_threshold=summer_threshold
+                ctx.outlook_points, summer_threshold=ctx.summer_threshold
             )
         except Exception as err:
             _LOGGER.debug("ThermalOutlook computation failed: %s", err)
 
-    preheat_ceiling = target + preheat_headroom
-    if not (
-        not bridge_short_dip
-        and preheat_enabled
-        and headroom_factor > 0.0
-        and (
-            outlook.preheat_worthwhile
-            if outlook is not None
-            else forecast_is_cold(
-                summer_threshold, forecast_temps, hours=PRICE_LOOKAHEAD_HOURS
-            )
+    worthwhile = (
+        outlook.preheat_worthwhile
+        if outlook is not None
+        else host._forecast_is_cold(
+            ctx.summer_threshold, ctx.forecast_temps, hours=PRICE_LOOKAHEAD_HOURS
         )
-    ):
+    )
+    if not (ctx.preheat_enabled and ctx.headroom_factor > 0.0 and worthwhile):
         return None
 
-    # Preheat replaces the brake output, so the old phase is over.
-    finish_brake()
-    memory.clear_brake()
-
-    preheat_factor = update_preheat_ramp(
+    host._finish_brake()
+    host._memory.clear_brake()
+    preheat_factor = host._update_preheat_ramp(
         True,
-        ramp_in=max(ramp_in, 10.0),
-        ramp_out=max(ramp_out, 10.0),
-        dt_seconds=preheat_dt_seconds,
+        ramp_in=max(ctx.ramp_in, 10.0),
+        ramp_out=max(ctx.ramp_out, 10.0),
+        dt_seconds=ctx.preheat_dt_seconds,
     )
-    base_demand = pi_output(target, indoor, outdoor, now, cfg)
+    base_demand = host._pi_output(ctx.target, ctx.indoor, ctx.outdoor, ctx.now, ctx.cfg)
     strength = outlook.preheat_strength if outlook is not None else 1.0
-    boost = PREHEAT_BOOST_C * preheat_factor * strength * headroom_factor
+    boost = PREHEAT_BOOST_C * preheat_factor * strength * ctx.headroom_factor
     boosted_demand = base_demand + boost
-    fake_temp = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - boosted_demand))
-    base_fake = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - base_demand))
-
+    fake_temp = _clamp_fake(ctx.outdoor - boosted_demand)
+    base_fake = _clamp_fake(ctx.outdoor - base_demand)
     return StepResult(
         fake_temp=fake_temp,
         mode=MODE_PREHEAT,
         extra={
-            **base_attrs(
-                indoor, target, outdoor, current_cat, aggressiveness, boosted_demand
+            **host._base_attrs(
+                ctx.indoor,
+                ctx.target,
+                ctx.outdoor,
+                ctx.current_cat,
+                ctx.aggressiveness,
+                boosted_demand,
             ),
             "price_offset_c": round(fake_temp - base_fake, 2),
-            "preheat_enabled": preheat_enabled,
+            "preheat_enabled": ctx.preheat_enabled,
             "preheat_boost_c": round(boost, 2),
             "preheat_factor": round(preheat_factor, 3),
             "preheat_strength": round(strength, 2),
-            "preheat_headroom_c": round(preheat_headroom, 2),
-            "preheat_ceiling_c": round(preheat_ceiling, 2),
-            "preheat_headroom_factor": round(headroom_factor, 3),
+            "preheat_headroom_c": round(ctx.preheat_headroom, 2),
+            "preheat_ceiling_c": round(ctx.target + ctx.preheat_headroom, 2),
+            "preheat_headroom_factor": round(ctx.headroom_factor, 3),
             "brake_factor": 0.0,
             "minutes_until_expensive": round(minutes_until, 0),
             "upcoming_expensive": True,
@@ -687,563 +715,601 @@ def _base_preheat_step(
 
 
 def _base_normal_step(
-    *,
-    cfg: Dict[str, Any],
-    now: datetime,
-    target: float,
-    indoor: float,
-    outdoor: float,
-    aggressiveness: int,
-    ramp_in: float,
-    ramp_out: float,
-    current_cat: str,
-    holiday: bool,
-    preheat_enabled: bool,
-    preheat_dt_seconds: float,
-    preheat_headroom: float,
-    headroom_factor: float,
+    host: Any,
+    ctx: CycleContext,
     bridge_short_dip: bool,
     brake_hold: float,
     minutes_until: Optional[float],
-    memory: ControlMemory,
-    update_brake_ramp: Callable[..., float],
-    update_preheat_ramp: Callable[..., float],
-    pi_output: Callable[..., float],
-    brake_temp_fn: Callable[..., float],
-    finish_brake: Callable[[], None],
-    base_attrs: Callable[..., Dict[str, Any]],
 ) -> StepResult:
-    update_preheat_ramp(
+    host._update_preheat_ramp(
         False,
-        ramp_in=max(ramp_in, 10.0),
-        ramp_out=max(ramp_out, 10.0),
-        dt_seconds=preheat_dt_seconds,
+        ramp_in=max(ctx.ramp_in, 10.0),
+        ramp_out=max(ctx.ramp_out, 10.0),
+        dt_seconds=ctx.preheat_dt_seconds,
     )
-    preheat_ceiling = target + preheat_headroom
-    brake_should_hold = bridge_short_dip
-
-    if brake_should_hold:
-        # Keep the current factor flat during the short dip.
-        memory.brake_last_t = now
-        factor = memory.brake_ramp
+    if bridge_short_dip:
+        host._memory.brake_last_t = ctx.now
+        factor = host._memory.brake_ramp
     else:
-        factor = update_brake_ramp(False, now, ramp_in, ramp_out, hold_minutes=0.0)
-
-    pi_demand = pi_output(
-        target, indoor, outdoor, now, cfg, freeze_integral=factor > 0.0
-    )
-    pi_fake = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - pi_demand))
-
-    if factor <= 0.0:
-        finish_brake()
-
-    if factor > 0.0:
-        brake_temp = brake_temp_fn(outdoor)
-        fake_temp = max(
-            MIN_FAKE_TEMP,
-            min(MAX_FAKE_TEMP, pi_fake + (brake_temp - pi_fake) * factor),
+        factor = host._update_brake_ramp(
+            False, ctx.now, ctx.ramp_in, ctx.ramp_out, hold_minutes=0.0
         )
-    else:
+
+    pi_demand = host._pi_output(
+        ctx.target,
+        ctx.indoor,
+        ctx.outdoor,
+        ctx.now,
+        ctx.cfg,
+        freeze_integral=factor > 0.0,
+    )
+    pi_fake = _clamp_fake(ctx.outdoor - pi_demand)
+    if factor <= 0.0:
+        host._finish_brake()
         fake_temp = pi_fake
-
-    if holiday:
-        mode = MODE_HOLIDAY
-    elif brake_should_hold:
-        mode = MODE_BRAKE_HOLD
     else:
-        mode = MODE_PI
+        fake_temp = _clamp_fake(
+            pi_fake + (host._brake_temp(ctx.outdoor) - pi_fake) * factor
+        )
 
+    mode = (
+        MODE_HOLIDAY
+        if ctx.holiday
+        else MODE_BRAKE_HOLD
+        if bridge_short_dip
+        else MODE_PI
+    )
     return StepResult(
         fake_temp=fake_temp,
         mode=mode,
         extra={
-            **base_attrs(
-                indoor, target, outdoor, current_cat, aggressiveness, pi_demand
+            **host._base_attrs(
+                ctx.indoor,
+                ctx.target,
+                ctx.outdoor,
+                ctx.current_cat,
+                ctx.aggressiveness,
+                pi_demand,
             ),
             "price_offset_c": round(fake_temp - pi_fake, 2),
-            "preheat_enabled": preheat_enabled,
+            "preheat_enabled": ctx.preheat_enabled,
             "brake_factor": round(factor, 3),
-            "ramp_in_minutes": round(ramp_in, 1),
-            "ramp_out_minutes": round(ramp_out, 1),
+            "ramp_in_minutes": round(ctx.ramp_in, 1),
+            "ramp_out_minutes": round(ctx.ramp_out, 1),
             "bridge_short_dip": bridge_short_dip,
-            "brake_should_hold": brake_should_hold,
-            "minutes_until_expensive": (
-                round(minutes_until, 0) if minutes_until is not None else None
-            ),
+            "brake_should_hold": bridge_short_dip,
+            "minutes_until_expensive": round(minutes_until, 0)
+            if minutes_until is not None
+            else None,
             "bridge_limit_minutes": round(brake_hold, 1),
-            "preheat_headroom_c": round(preheat_headroom, 2),
-            "preheat_ceiling_c": round(preheat_ceiling, 2),
-            "preheat_headroom_factor": round(headroom_factor, 3),
+            "preheat_headroom_c": round(ctx.preheat_headroom, 2),
+            "preheat_ceiling_c": round(ctx.target + ctx.preheat_headroom, 2),
+            "preheat_headroom_factor": round(ctx.headroom_factor, 3),
         },
         pi_reference=pi_fake,
     )
 
 
-def evaluate_heps_step(
-    *,
-    cfg: Dict[str, Any],
-    now: datetime,
-    target: float,
-    indoor: float,
-    outdoor: float,
-    summer_threshold: float,
-    aggressiveness: int,
-    house_inertia: float,
-    comfort_floor: float,
-    ramp_in: float,
-    ramp_out: float,
-    current_cat: str,
-    holiday: bool,
-    weather_available: bool,
-    resumed: Any,
-    preheat_enabled: bool,
-    preheat_headroom: float,
-    headroom_factor: float,
-    current_price: Optional[float],
-    current_price_unit: Optional[str],
-    heps_intervals: List[Any],
-    temperature_cycle: Any,
-    memory: ControlMemory,
-    thermal_model: Any,
-    external_heat: Any,
-    ext_sources: List[Dict[str, Any]],
-    plan_cache: Any,
-    pi_preview: Callable[..., float],
-    pi_output: Callable[..., float],
-    clear_negative_integral: Callable[[], None],
-    get_last_pi_result: Callable[[], Any],
-    brake_temp_fn: Callable[..., float],
-    read_external_heat_state: Callable[..., Any],
-    current_solar_wm2: Callable[..., Tuple[Optional[float], Optional[float]]],
-    read_power_and_compressor: Callable[..., Tuple[Optional[float], Optional[bool]]],
-    update_thermal_learning: Callable[..., None],
-    finish_brake: Callable[[], None],
-    base_attrs: Callable[..., Dict[str, Any]],
-    block_key: Callable[[float, float], Any],
-) -> tuple[StepResult, Any, Any, Optional[datetime], bool, Optional[float], Any]:
-    """Run one HEPS-v4 control step and return (result, ext_state, plan_cache, computed_at, cached, ref_price, price_plan)."""
-    price_scale = price_scale_to_currency(current_price_unit)
-    memory.preheat_budget.advance(now)
-    preheat_used = memory.preheat_budget.active_usage(now)
-
-    coupling_enabled = bool(cfg.get(HEPS_THERMAL_COUPLING_OPTION, False))
-    solar_planning_enabled = bool(cfg.get(HEPS_SOLAR_PLANNING_OPTION, False))
-    ext_heat_control_enabled = bool(cfg.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION, False))
-    (
-        tau_prior,
-        tau_active,
-        ramp_in,
-        ramp_out,
-        heps_thermal_active,
-        heps_thermal_stage,
-    ) = resolve_heps_thermal_tau(
-        thermal_model, coupling_enabled, house_inertia, ramp_in, ramp_out
+def _build_heps_context(host: Any, ctx: CycleContext, resumed: Any) -> _HepsContext:
+    mem = host._memory
+    mem.preheat_budget.advance(ctx.now)
+    preheat_used = mem.preheat_budget.active_usage(ctx.now)
+    coupling_enabled = bool(ctx.cfg.get(HEPS_THERMAL_COUPLING_OPTION, False))
+    solar_enabled = bool(ctx.cfg.get(HEPS_SOLAR_PLANNING_OPTION, False))
+    ext_enabled = bool(ctx.cfg.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION, False))
+    tau_prior, tau_active, ramp_in, ramp_out, thermal_active, stage = (
+        resolve_heps_thermal_tau(
+            host._thermal_model,
+            coupling_enabled,
+            ctx.house_inertia,
+            ctx.ramp_in,
+            ctx.ramp_out,
+        )
     )
-
-    if solar_planning_enabled:
-        solar_gain_coeff = safe_float(
-            cfg.get(
-                "heps_solar_gain_c_per_100wm2",
-                HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2,
+    solar_coeff = 0.0
+    if solar_enabled:
+        parsed = safe_float(
+            ctx.cfg.get(
+                "heps_solar_gain_c_per_100wm2", HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2
             )
         )
-        if solar_gain_coeff is None:
-            solar_gain_coeff = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2
-    else:
-        solar_gain_coeff = 0.0
+        solar_coeff = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2 if parsed is None else parsed
 
-    has_ext_sources = bool(ext_sources)
-    if has_ext_sources and temperature_cycle is not None:
-        external_heat.observe_composition(temperature_cycle.indoor_composition)
+    ext_sources = host._get_external_heat_sources(ctx.cfg)
+    has_ext = bool(ext_sources)
+    if has_ext and host._temperature_cycle is not None:
+        host._external_heat.observe_composition(
+            host._temperature_cycle.indoor_composition
+        )
     ext_state = (
-        read_external_heat_state(cfg, now, indoor, sources=ext_sources)
-        if has_ext_sources or external_heat.awaiting_observations
+        host._read_external_heat_state(
+            ctx.cfg, ctx.now, ctx.indoor, sources=ext_sources
+        )
+        if has_ext or host._external_heat.awaiting_observations
         else NEUTRAL_EXTERNAL_HEAT_STATE
     )
-
-    eff_ext_active = ext_state.active if ext_heat_control_enabled else False
-    eff_ext_gain = ext_state.estimated_gain_c if ext_heat_control_enabled else 0.0
-    eff_ext_rem = (
-        ext_state.estimated_remaining_hours if ext_heat_control_enabled else 0.0
+    eff_active = ext_state.active if ext_enabled else False
+    eff_gain = ext_state.estimated_gain_c if ext_enabled else 0.0
+    eff_rem = ext_state.estimated_remaining_hours if ext_enabled else 0.0
+    curves = ext_state.heat_curves if ext_enabled else ()
+    preview_demand = host._pi_preview(
+        ctx.target, ctx.indoor, ctx.outdoor, ctx.now, ctx.cfg
     )
-    curves = ext_state.heat_curves if ext_heat_control_enabled else ()
-    preview_demand = pi_preview(target, indoor, outdoor, now, cfg)
-    supplied = eff_ext_active or (
-        preheat_enabled
-        and eff_ext_gain > 0
-        and indoor >= target
-        and (eff_ext_gain >= preheat_headroom or preview_demand <= 0)
+    supplied = eff_active or (
+        ctx.preheat_enabled
+        and eff_gain > 0
+        and ctx.indoor >= ctx.target
+        and (eff_gain >= ctx.preheat_headroom or preview_demand <= 0)
     )
-    progress, continuing = resumed or (0.0, memory.heps_actively_braking)
-    planning = dict(
-        target_temp=target,
-        outdoor_now=outdoor,
-        summer_threshold=summer_threshold,
-        house_inertia=house_inertia,
-        aggressiveness=aggressiveness,
-        price_scale=price_scale,
-        preheat_enabled=preheat_enabled,
-        weather_available=weather_available,
-        preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
-        preheat_used=preheat_used,
-        currently_braking=continuing,
-        tau_hours_override=(tau_active if heps_thermal_active else None),
-        solar_gain_c_per_100wm2=solar_gain_coeff,
-        external_heat_gain_c=eff_ext_gain,
-        external_heat_remaining_hours=eff_ext_rem,
-        heat_curves=curves,
-        preheat_headroom_c=preheat_headroom,
+    progress, continuing = resumed or (0.0, mem.heps_actively_braking)
+    band = max(0.1, ctx.target - ctx.comfort_floor)
+    comfort_factor = max(0.0, min(1.0, (ctx.indoor - ctx.comfort_floor) / band))
+    brake_delta = float(
+        ctx.cfg.get("brake_delta_c", ctx.cfg.get("legacy_brake_delta_c", BRAKE_DELTA_C))
     )
-    decision = plan_heps_step(
-        heps_intervals, now, external_heat_active=supplied, **planning
-    )
-    price_reference = decision.reference_price
-
-    plan_cache_key = (
-        now.replace(minute=0, second=0, microsecond=0).isoformat(),
-        tuple(heps_intervals),
-        target,
-        round(outdoor),
-        summer_threshold,
-        house_inertia,
-        aggressiveness,
-        round(price_scale, 4),
-        preheat_enabled,
-        weather_available,
-        (
-            (
-                preheat_used[0].isoformat(),
-                preheat_used[1].isoformat(),
-                int(preheat_used[2] // 5),
-            )
-            if preheat_used is not None
-            else None
-        ),
-        continuing,
-        coupling_enabled,
-        solar_planning_enabled,
-        ext_heat_control_enabled,
-        round(tau_active, 2) if heps_thermal_active else None,
-        round(solar_gain_coeff, 2),
-        eff_ext_active,
-        supplied,
-        round(eff_ext_gain, 1),
-        round(eff_ext_rem, 1),
-        tuple((round(g, 1), round(h, 1)) for g, h in curves),
-    )
-    if plan_cache is not None and plan_cache[0] == plan_cache_key:
-        price_plan = [row for end_dt, row in plan_cache[1] if end_dt > now]
-        plan_computed_at = None
-        plan_cached = True
-    else:
-        built_plan = build_heps_price_plan(
-            heps_intervals,
-            now,
-            external_heat_active=eff_ext_active,
-            supplied_now=supplied,
-            **planning,
-        )
-        price_plan = built_plan
-        plan_cache = (
-            plan_cache_key,
-            [(datetime.fromisoformat(row["end"]), row) for row in built_plan],
-        )
-        plan_computed_at = now
-        plan_cached = False
-
-    band = max(0.1, target - comfort_floor)
-    comfort_factor = max(0.0, min(1.0, (indoor - comfort_floor) / band))
-    preheat_ceiling = target + preheat_headroom
-
-    # Only a newly confirmed brake may inherit progress. No saved boost.
-    if decision.desired_strength > 0 and progress:
-        memory.heps_applied = min(
-            decision.desired_strength * comfort_factor,
-            progress,
-        )
-    applied, new_last_t, heps_reason, cleared = compute_heps_strength(
-        decision=decision,
-        prev_applied=memory.heps_applied,
-        last_t=memory.heps_last_t,
-        now=now,
-        cfg=cfg,
-        indoor=indoor,
-        comfort_floor=comfort_floor,
-        headroom_factor=headroom_factor,
-        preheat_enabled=preheat_enabled,
+    return _HepsContext(
+        ext_sources=ext_sources,
+        ext_state=ext_state,
+        has_ext_sources=has_ext,
+        coupling_enabled=coupling_enabled,
+        solar_planning_enabled=solar_enabled,
+        ext_heat_control_enabled=ext_enabled,
+        solar_gain_coeff=solar_coeff,
+        eff_ext_active=eff_active,
+        eff_ext_gain=eff_gain,
+        eff_ext_rem=eff_rem,
+        curves=curves,
         supplied=supplied,
-        comfort_factor=comfort_factor,
+        continuing=continuing,
+        progress=progress,
+        preview_demand=preview_demand,
+        tau_prior=tau_prior,
+        tau_active=tau_active,
         ramp_in=ramp_in,
         ramp_out=ramp_out,
-        fallback_preheat_start=memory.preheat_budget.block_start,
+        heps_thermal_active=thermal_active,
+        heps_thermal_stage=stage,
+        preheat_used=preheat_used,
+        comfort_factor=comfort_factor,
+        brake_temp=host._brake_temp(ctx.outdoor, delta_c=brake_delta),
+        price_scale=price_scale_to_currency(host._current_price_unit),
     )
-    if cleared:
-        memory.clear_heps_runtime(now=now)
+
+
+def _plan_and_cache_heps(host: Any, ctx: CycleContext, hc: _HepsContext) -> Any:
+    planning = dict(
+        target_temp=ctx.target,
+        outdoor_now=ctx.outdoor,
+        summer_threshold=ctx.summer_threshold,
+        house_inertia=ctx.house_inertia,
+        aggressiveness=ctx.aggressiveness,
+        price_scale=hc.price_scale,
+        preheat_enabled=ctx.preheat_enabled,
+        weather_available=ctx.weather_available,
+        preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
+        preheat_used=hc.preheat_used,
+        currently_braking=hc.continuing,
+        tau_hours_override=(hc.tau_active if hc.heps_thermal_active else None),
+        solar_gain_c_per_100wm2=hc.solar_gain_coeff,
+        external_heat_gain_c=hc.eff_ext_gain,
+        external_heat_remaining_hours=hc.eff_ext_rem,
+        heat_curves=hc.curves,
+        preheat_headroom_c=ctx.preheat_headroom,
+    )
+    decision = plan_heps_step(
+        host._heps_intervals, ctx.now, external_heat_active=hc.supplied, **planning
+    )
+    host._price_reference = decision.reference_price
+    cache_key = (
+        ctx.now.replace(minute=0, second=0, microsecond=0).isoformat(),
+        tuple(host._heps_intervals),
+        ctx.target,
+        round(ctx.outdoor),
+        ctx.summer_threshold,
+        ctx.house_inertia,
+        ctx.aggressiveness,
+        round(hc.price_scale, 4),
+        ctx.preheat_enabled,
+        ctx.weather_available,
+        (
+            (
+                hc.preheat_used[0].isoformat(),
+                hc.preheat_used[1].isoformat(),
+                int(hc.preheat_used[2] // 5),
+            )
+            if hc.preheat_used is not None
+            else None
+        ),
+        hc.continuing,
+        hc.coupling_enabled,
+        hc.solar_planning_enabled,
+        hc.ext_heat_control_enabled,
+        round(hc.tau_active, 2) if hc.heps_thermal_active else None,
+        round(hc.solar_gain_coeff, 2),
+        hc.eff_ext_active,
+        hc.supplied,
+        round(hc.eff_ext_gain, 1),
+        round(hc.eff_ext_rem, 1),
+        tuple((round(g, 1), round(h, 1)) for g, h in hc.curves),
+    )
+    if host._heps_plan_cache is not None and host._heps_plan_cache[0] == cache_key:
+        host._price_plan = [
+            row for end_dt, row in host._heps_plan_cache[1] if end_dt > ctx.now
+        ]
+        host._heps_plan_cached = True
     else:
-        memory.heps_applied = applied
-        memory.heps_last_t = new_last_t
-
-    if memory.heps_had_preheat and memory.heps_applied > 0.0 and indoor < target:
-        clear_negative_integral()
-        preview_demand = pi_preview(target, indoor, outdoor, now, cfg)
-        memory.heps_had_preheat = False
-
-    brake_delta = float(
-        cfg.get("brake_delta_c", cfg.get("legacy_brake_delta_c", BRAKE_DELTA_C))
-    )
-    brake_temp = brake_temp_fn(outdoor, delta_c=brake_delta)
-    preview_pi_fake = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - preview_demand))
-    preview_fake, _ = apply_heps_overlay(
-        memory.heps_applied, preview_demand, preview_pi_fake, outdoor, brake_temp
-    )
-    will_offset = abs(preview_fake - preview_pi_fake) > 1e-4
-
-    pi_ext_heat_guard = ext_heat_control_enabled and ext_state.control_guard
-    pi_demand = pi_output(
-        target,
-        indoor,
-        outdoor,
-        now,
-        cfg,
-        freeze_integral=will_offset,
-        neg_integral_clamp=-1.5 if pi_ext_heat_guard else None,
-        neg_unwind_gain=2.5 if pi_ext_heat_guard else 1.0,
-    )
-    pi_fake = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - pi_demand))
-    fake_temp, preheat_boost_c = apply_heps_overlay(
-        memory.heps_applied, pi_demand, pi_fake, outdoor, brake_temp
-    )
-
-    limit = signal_limit(cfg)
-    limited = max(fake_temp, pi_fake) > limit
-    effective = effective_factor(memory.heps_applied, fake_temp, pi_fake, limit)
-    fake_temp, pi_fake = min(fake_temp, limit), min(pi_fake, limit)
-    price_offset_c = fake_temp - pi_fake
-    if limited:
-        preheat_boost_c = max(0.0, -price_offset_c)
-        pi_demand = outdoor - pi_fake
-
-    replacement = 0.0
-    if ext_heat_control_enabled and temperature_cycle is not None:
-        rooms = [temp for _, _, temp in temperature_cycle.rows]
-        eligible = (
-            not holiday
-            and memory.heps_applied == 0
-            and not decision.desired_strength
-            and current_price is not None
-            and current_price > 0
-            and temperature_cycle.complete_indoor
+        built_plan = build_heps_price_plan(
+            host._heps_intervals,
+            ctx.now,
+            external_heat_active=hc.eff_ext_active,
+            supplied_now=hc.supplied,
+            **planning,
         )
-        if holiday or not rooms:
-            external_heat.interrupt_replacement()
-        replacement = external_heat.replacement_offset(
-            ext_state,
-            now,
-            indoor,
-            target,
-            float(cfg.get("pid_kp", PID_KP)),
-            pi_demand,
-            min(rooms) - comfort_floor if eligible else 0.0,
-            min(limit, brake_temp) - fake_temp if eligible else 0.0,
+        host._price_plan = built_plan
+        host._heps_plan_cache = (
+            cache_key,
+            [(datetime.fromisoformat(row["end"]), row) for row in built_plan],
         )
-        fake_temp += replacement
-        if (
-            limit < brake_temp
-            and fake_temp >= limit
-            and (replacement or external_heat.replacement_reason == "limit")
-        ):
-            limited = True
-        if replacement > 0:
-            heps_reason = "fireplace_replacement"
-    else:
-        external_heat.interrupt_replacement()
+        host._heps_plan_computed_at = ctx.now
+        host._heps_plan_cached = False
+    return decision
 
-    if holiday:
-        mode = MODE_HOLIDAY
-    elif memory.heps_applied > 0.0 and price_offset_c > 1e-4:
-        mode = MODE_BRAKING
-    elif memory.heps_applied < 0.0 and price_offset_c < -1e-4:
-        mode = MODE_PREHEAT
-    else:
-        mode = MODE_PI
 
-    memory.heps_actively_braking = (
-        decision.action == "braking"
-        and mode == MODE_BRAKING
-        and memory.heps_applied > 0.0
+def _apply_heps_replacement(
+    host: Any,
+    ctx: CycleContext,
+    hc: _HepsContext,
+    decision: Any,
+    fake_temp: float,
+    pi_demand: float,
+) -> tuple[float, float, bool]:
+    temp_cycle = host._temperature_cycle
+    if not (hc.ext_heat_control_enabled and temp_cycle is not None):
+        host._external_heat.interrupt_replacement()
+        return fake_temp, 0.0, False
+    rooms = [temp for _, _, temp in temp_cycle.rows]
+    eligible = (
+        not ctx.holiday
+        and host._memory.heps_applied == 0
+        and not decision.desired_strength
+        and host._current_price is not None
+        and host._current_price > 0
+        and temp_cycle.complete_indoor
     )
+    if ctx.holiday or not rooms:
+        host._external_heat.interrupt_replacement()
+    replacement = host._external_heat.replacement_offset(
+        hc.ext_state,
+        ctx.now,
+        ctx.indoor,
+        ctx.target,
+        float(ctx.cfg.get("pid_kp", PID_KP)),
+        pi_demand,
+        min(rooms) - ctx.comfort_floor if eligible else 0.0,
+        min(ctx.signal_cap, hc.brake_temp) - fake_temp if eligible else 0.0,
+    )
+    fake_temp += replacement
+    hit_limit = (
+        ctx.signal_cap < hc.brake_temp
+        and fake_temp >= ctx.signal_cap
+        and bool(replacement or host._external_heat.replacement_reason == "limit")
+    )
+    return fake_temp, replacement, hit_limit
 
-    if mode == MODE_PREHEAT:
-        memory.heps_had_preheat = True
-        memory.preheat_budget.record_preheat(
-            now, decision.preheat_block_start, decision.preheat_block_end
-        )
-    else:
-        memory.preheat_budget.pause(now)
-        last_pi = get_last_pi_result()
-        if (
-            memory.heps_had_preheat
-            and mode == MODE_PI
-            and indoor < target
-            and last_pi is not None
-            and last_pi.i_term >= 0.0
-        ):
-            memory.heps_had_preheat = False
 
+def _record_heps_learning(
+    host: Any,
+    ctx: CycleContext,
+    hc: _HepsContext,
+    fake_temp: float,
+    effective: float,
+    mode: str,
+) -> tuple[Optional[float], float]:
     learning_active = (
         mode == MODE_BRAKING
         and effective >= 0.55
-        and outdoor <= summer_threshold - 2.0
-        and indoor - outdoor >= 2.0
+        and ctx.outdoor <= ctx.summer_threshold - 2.0
+        and ctx.indoor - ctx.outdoor >= 2.0
     )
-    learning_reason = (
+    reason = (
         "active"
         if learning_active
-        else ("comfort_floor" if indoor <= comfort_floor else "heps_inactive")
+        else "comfort_floor"
+        if ctx.indoor <= ctx.comfort_floor
+        else "heps_inactive"
     )
+    temp_cycle = host._temperature_cycle
     sensor_temps = (
-        {
-            eid: float(temp)
-            for eid, _, temp in temperature_cycle.rows
-            if temp is not None
-        }
-        if temperature_cycle is not None
+        {eid: float(temp) for eid, _, temp in temp_cycle.rows if temp is not None}
+        if temp_cycle is not None
         else None
     )
-    solar_now_wm2, solar_learning_guard = current_solar_wm2(cfg, now)
+    solar_now_wm2, solar_guard = host._current_solar_wm2(ctx.cfg, ctx.now)
     solar_gain_now_c = (
-        round(min(8.0, max(0.0, solar_gain_coeff) * (solar_now_wm2 / 100.0)), 2)
+        round(min(8.0, max(0.0, hc.solar_gain_coeff) * (solar_now_wm2 / 100.0)), 2)
         if solar_now_wm2 is not None
         else 0.0
     )
-    sh_power_kw, compressor_on = read_power_and_compressor(cfg)
-    update_thermal_learning(
+    sh_power_kw, compressor_on = host._read_heatpump_power_and_compressor(ctx.cfg)
+    host._update_thermal_learning(
         active=learning_active,
-        reason=learning_reason,
-        now=now,
-        indoor=indoor,
-        outdoor=outdoor,
+        reason=reason,
+        now=ctx.now,
+        indoor=ctx.indoor,
+        outdoor=ctx.outdoor,
         sensor_temps=sensor_temps,
-        target_temp=target,
+        target_temp=ctx.target,
         fake_temp=fake_temp,
-        solar_wm2=solar_learning_guard,
+        solar_wm2=solar_guard,
         sh_power_kw=sh_power_kw,
         compressor_on=compressor_on,
         external_heat_observed=(
-            ext_state.active
-            or ext_state.uncertain_heat
-            or external_heat.awaiting_observations
+            hc.ext_state.active
+            or hc.ext_state.uncertain_heat
+            or host._external_heat.awaiting_observations
         ),
-        external_afterheat_observed=(ext_state.afterheat and ext_state.control_guard),
+        external_afterheat_observed=(
+            hc.ext_state.afterheat and hc.ext_state.control_guard
+        ),
     )
     if mode == MODE_BRAKING:
-        memory.was_braking_last_cycle = True
-    elif memory.heps_applied <= 0.0:
-        finish_brake()
+        host._memory.was_braking_last_cycle = True
+    elif host._memory.heps_applied <= 0.0:
+        host._finish_brake()
+    return solar_now_wm2, solar_gain_now_c
 
-    update_heps_savings_reference(memory, mode, decision, price_reference)
 
+def _build_heps_extra(
+    host: Any,
+    ctx: CycleContext,
+    hc: _HepsContext,
+    decision: Any,
+    out: Dict[str, Any],
+) -> Dict[str, Any]:
     rec = decision.recovery_window
-    extra: Dict[str, Any] = {
-        **base_attrs(
-            indoor,
-            target,
-            outdoor,
-            current_cat,
-            aggressiveness,
-            pi_demand + preheat_boost_c,
+    ext = hc.ext_state
+    return {
+        **host._base_attrs(
+            ctx.indoor,
+            ctx.target,
+            ctx.outdoor,
+            ctx.current_cat,
+            ctx.aggressiveness,
+            out["pi_demand"] + out["preheat_boost_c"],
         ),
-        "signal_limited": limited,
-        "heps_replacement_offset_c": round(replacement, 3),
+        "signal_limited": out["limited"],
+        "heps_replacement_offset_c": round(out["replacement"], 3),
         "heps_replacement_reason": (
             "price"
-            if memory.heps_applied or decision.desired_strength
-            else external_heat.replacement_reason
+            if host._memory.heps_applied or decision.desired_strength
+            else host._external_heat.replacement_reason
         )
-        if ext_heat_control_enabled and not holiday
+        if hc.ext_heat_control_enabled and not ctx.holiday
         else None,
-        "price_offset_c": round(price_offset_c, 2),
-        "brake_factor": round(max(0.0, effective), 3),
-        "comfort_floor_c": round(comfort_floor, 2),
-        "ramp_in_minutes": round(ramp_in, 1),
-        "ramp_out_minutes": round(ramp_out, 1),
-        "preheat_enabled": preheat_enabled,
-        "preheat_boost_c": round(preheat_boost_c, 2),
-        "preheat_factor": round(max(0.0, -effective), 3),
-        "preheat_headroom_c": round(preheat_headroom, 2),
-        "preheat_ceiling_c": round(preheat_ceiling, 2),
-        "preheat_headroom_factor": round(headroom_factor, 3),
-        "heps_reason": heps_reason,
+        "price_offset_c": round(out["price_offset_c"], 2),
+        "brake_factor": round(max(0.0, out["effective"]), 3),
+        "comfort_floor_c": round(ctx.comfort_floor, 2),
+        "ramp_in_minutes": round(hc.ramp_in, 1),
+        "ramp_out_minutes": round(hc.ramp_out, 1),
+        "preheat_enabled": ctx.preheat_enabled,
+        "preheat_boost_c": round(out["preheat_boost_c"], 2),
+        "preheat_factor": round(max(0.0, -out["effective"]), 3),
+        "preheat_headroom_c": round(ctx.preheat_headroom, 2),
+        "preheat_ceiling_c": round(ctx.target + ctx.preheat_headroom, 2),
+        "preheat_headroom_factor": round(ctx.headroom_factor, 3),
+        "heps_reason": out["heps_reason"],
         "heps_desired_strength": round(decision.desired_strength, 3),
-        "heps_comfort_factor": round(comfort_factor, 3),
-        "heps_applied_strength": round(effective, 3),
+        "heps_comfort_factor": round(hc.comfort_factor, 3),
+        "heps_applied_strength": round(out["effective"], 3),
         "heps_recovery_price": round(rec.mean_price, 4) if rec is not None else None,
         "heps_recovery_start": rec.start.isoformat() if rec is not None else None,
         "heps_recovery_end": rec.end.isoformat() if rec is not None else None,
-        "heps_preheat_enabled": preheat_enabled,
-        "heps_preheat_active": mode == MODE_PREHEAT,
-        "heps_thermal_active": heps_thermal_active,
-        "heps_thermal_stage": heps_thermal_stage,
-        "heps_thermal_coupling_enabled": coupling_enabled,
-        "heps_solar_planning_enabled": solar_planning_enabled,
-        "heps_external_heat_control_enabled": ext_heat_control_enabled,
-        "heps_tau_active_hours": round(tau_active, 2),
-        "heps_tau_prior_hours": round(tau_prior, 2),
-        "heps_solar_wm2_now": solar_now_wm2,
-        "heps_solar_gain_c_now": solar_gain_now_c,
-        "external_heat_active": ext_state.active,
-        "external_heat_afterheat": ext_state.afterheat,
-        "external_heat_reason": ext_state.reason,
-        "external_heat_gain_c": ext_state.estimated_gain_c,
-        "external_heat_remaining_hours": ext_state.estimated_remaining_hours,
-        "external_heat_afterheat_half_life_hours": ext_state.afterheat_half_life_hours,
-        "external_heat_source": ext_state.primary_source,
-        "external_heat_sources_count": len(ext_sources),
+        "heps_preheat_enabled": ctx.preheat_enabled,
+        "heps_preheat_active": out["mode"] == MODE_PREHEAT,
+        "heps_thermal_active": hc.heps_thermal_active,
+        "heps_thermal_stage": hc.heps_thermal_stage,
+        "heps_thermal_coupling_enabled": hc.coupling_enabled,
+        "heps_solar_planning_enabled": hc.solar_planning_enabled,
+        "heps_external_heat_control_enabled": hc.ext_heat_control_enabled,
+        "heps_tau_active_hours": round(hc.tau_active, 2),
+        "heps_tau_prior_hours": round(hc.tau_prior, 2),
+        "heps_solar_wm2_now": out["solar_now_wm2"],
+        "heps_solar_gain_c_now": out["solar_gain_now_c"],
+        "external_heat_active": ext.active,
+        "external_heat_afterheat": ext.afterheat,
+        "external_heat_reason": ext.reason,
+        "external_heat_gain_c": ext.estimated_gain_c,
+        "external_heat_remaining_hours": ext.estimated_remaining_hours,
+        "external_heat_afterheat_half_life_hours": ext.afterheat_half_life_hours,
+        "external_heat_source": ext.primary_source,
+        "external_heat_sources_count": len(hc.ext_sources),
         **(
             {
-                "external_heat_source_name": ext_state.primary_source_name,
-                "external_heat_sensor_health": ext_state.sensor_health,
-                "external_heat_source_activity": ext_state.source_activity,
-                "external_heat_source_basis": ext_state.source_profile_basis,
+                "external_heat_source_name": ext.primary_source_name,
+                "external_heat_sensor_health": ext.sensor_health,
+                "external_heat_source_activity": ext.source_activity,
+                "external_heat_source_basis": ext.source_profile_basis,
                 "external_heat_source_duration_minutes": {
                     key: round(profile.typical_duration_min)
-                    for key, profile in external_heat.profiles.items()
-                    if key in ext_state.source_activity and profile.episodes
+                    for key, profile in host._external_heat.profiles.items()
+                    if key in ext.source_activity and profile.episodes
                 },
-                "external_heat_profile_basis": ext_state.primary_profile_basis,
+                "external_heat_profile_basis": ext.primary_profile_basis,
             }
-            if has_ext_sources
+            if hc.has_ext_sources
             else {}
         ),
     }
 
-    block = None
-    if memory.heps_actively_braking:
-        start = now.timestamp()
-        slot = next(
-            (
-                iv
-                for iv in heps_intervals
-                if iv.start.timestamp() <= start < iv.end.timestamp()
-            ),
-            None,
-        )
-        if slot:
-            end = slot.start.timestamp() + decision.scheduled_block_minutes * 60
-            block = block_key(start, end)
 
-    return (
-        StepResult(
-            fake_temp=fake_temp,
-            mode=mode,
-            extra=extra,
-            pi_reference=pi_fake,
-            block=block,
+def _active_heps_block(host: Any, ctx: CycleContext, decision: Any) -> Any:
+    if not host._memory.heps_actively_braking:
+        return None
+    start = ctx.now.timestamp()
+    slot = next(
+        (
+            iv
+            for iv in host._heps_intervals
+            if iv.start.timestamp() <= start < iv.end.timestamp()
         ),
-        ext_state,
-        plan_cache,
-        plan_computed_at,
-        plan_cached,
-        price_reference,
-        price_plan,
+        None,
+    )
+    if not slot:
+        return None
+    end = slot.start.timestamp() + decision.scheduled_block_minutes * 60
+    return host._block_key(start, end)
+
+
+def _run_heps_pi_and_overlay(
+    host: Any, ctx: CycleContext, hc: _HepsContext
+) -> tuple[float, float, float, float, float, float, bool]:
+    mem = host._memory
+    preview_demand = hc.preview_demand
+    if mem.heps_had_preheat and mem.heps_applied > 0.0 and ctx.indoor < ctx.target:
+        host._pi.clear_negative_integral()
+        preview_demand = host._pi_preview(
+            ctx.target, ctx.indoor, ctx.outdoor, ctx.now, ctx.cfg
+        )
+        mem.heps_had_preheat = False
+
+    preview_pi = _clamp_fake(ctx.outdoor - preview_demand)
+    preview_fake, _ = apply_heps_overlay(
+        mem.heps_applied, preview_demand, preview_pi, ctx.outdoor, hc.brake_temp
+    )
+    ext_guard = hc.ext_heat_control_enabled and hc.ext_state.control_guard
+    pi_demand = host._pi_output(
+        ctx.target,
+        ctx.indoor,
+        ctx.outdoor,
+        ctx.now,
+        ctx.cfg,
+        freeze_integral=abs(preview_fake - preview_pi) > 1e-4,
+        neg_integral_clamp=-1.5 if ext_guard else None,
+        neg_unwind_gain=2.5 if ext_guard else 1.0,
+    )
+    pi_fake = _clamp_fake(ctx.outdoor - pi_demand)
+    fake_temp, preheat_boost_c = apply_heps_overlay(
+        mem.heps_applied, pi_demand, pi_fake, ctx.outdoor, hc.brake_temp
+    )
+    limited = max(fake_temp, pi_fake) > ctx.signal_cap
+    effective = effective_factor(mem.heps_applied, fake_temp, pi_fake, ctx.signal_cap)
+    fake_temp, pi_fake = min(fake_temp, ctx.signal_cap), min(pi_fake, ctx.signal_cap)
+    price_offset_c = fake_temp - pi_fake
+    if limited:
+        preheat_boost_c, pi_demand = max(0.0, -price_offset_c), ctx.outdoor - pi_fake
+    return (
+        fake_temp,
+        pi_fake,
+        pi_demand,
+        preheat_boost_c,
+        price_offset_c,
+        effective,
+        limited,
+    )
+
+
+def _update_heps_mode_memory(
+    host: Any, ctx: CycleContext, decision: Any, mode: str
+) -> None:
+    mem = host._memory
+    mem.heps_actively_braking = (
+        decision.action == "braking" and mode == MODE_BRAKING and mem.heps_applied > 0.0
+    )
+    if mode == MODE_PREHEAT:
+        mem.heps_had_preheat = True
+        mem.preheat_budget.record_preheat(
+            ctx.now, decision.preheat_block_start, decision.preheat_block_end
+        )
+        return
+    mem.preheat_budget.pause(ctx.now)
+    last_pi = host._last_pi_result
+    if (
+        mem.heps_had_preheat
+        and mode == MODE_PI
+        and ctx.indoor < ctx.target
+        and last_pi is not None
+        and last_pi.i_term >= 0.0
+    ):
+        mem.heps_had_preheat = False
+
+
+def evaluate_heps_step(
+    host: Any, ctx: CycleContext, *, resumed: Any = None
+) -> StepResult:
+    """Run one HEPS-v4 control step and update host plan/external-heat caches."""
+    mem = host._memory
+    hc = _build_heps_context(host, ctx, resumed)
+    ctx = replace(ctx, ramp_in=hc.ramp_in, ramp_out=hc.ramp_out)
+    host._last_external_heat_state = hc.ext_state
+    decision = _plan_and_cache_heps(host, ctx, hc)
+    if decision.desired_strength > 0 and hc.progress:
+        mem.heps_applied = min(
+            decision.desired_strength * hc.comfort_factor, hc.progress
+        )
+    applied, new_last_t, heps_reason, cleared = compute_heps_strength(
+        decision,
+        mem.heps_applied,
+        mem.heps_last_t,
+        ctx,
+        supplied=hc.supplied,
+        comfort_factor=hc.comfort_factor,
+        fallback_preheat_start=mem.preheat_budget.block_start,
+    )
+    if cleared:
+        mem.clear_heps_runtime(now=ctx.now)
+    else:
+        mem.heps_applied, mem.heps_last_t = applied, new_last_t
+    (
+        fake_temp,
+        pi_fake,
+        pi_demand,
+        preheat_boost_c,
+        price_offset_c,
+        effective,
+        limited,
+    ) = _run_heps_pi_and_overlay(host, ctx, hc)
+    fake_temp, replacement, rep_limited = _apply_heps_replacement(
+        host, ctx, hc, decision, fake_temp, pi_demand
+    )
+    limited = limited or rep_limited
+    if replacement > 0:
+        heps_reason = "fireplace_replacement"
+    mode = (
+        MODE_HOLIDAY
+        if ctx.holiday
+        else MODE_BRAKING
+        if mem.heps_applied > 0.0 and price_offset_c > 1e-4
+        else MODE_PREHEAT
+        if mem.heps_applied < 0.0 and price_offset_c < -1e-4
+        else MODE_PI
+    )
+    _update_heps_mode_memory(host, ctx, decision, mode)
+    solar_now_wm2, solar_gain_now_c = _record_heps_learning(
+        host, ctx, hc, fake_temp, effective, mode
+    )
+    update_heps_savings_reference(mem, mode, decision, host._price_reference)
+    extra = _build_heps_extra(
+        host,
+        ctx,
+        hc,
+        decision,
+        dict(
+            pi_demand=pi_demand,
+            preheat_boost_c=preheat_boost_c,
+            limited=limited,
+            replacement=replacement,
+            price_offset_c=price_offset_c,
+            effective=effective,
+            heps_reason=heps_reason,
+            mode=mode,
+            solar_now_wm2=solar_now_wm2,
+            solar_gain_now_c=solar_gain_now_c,
+        ),
+    )
+    return StepResult(
+        fake_temp=fake_temp,
+        mode=mode,
+        extra=extra,
+        pi_reference=pi_fake,
+        block=_active_heps_block(host, ctx, decision),
     )

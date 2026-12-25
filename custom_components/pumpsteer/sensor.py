@@ -58,10 +58,10 @@ from .control_ramps import (
     preheat_ramp_step,
 )
 from .strategy import (
+    CycleContext,
     apply_heps_overlay,
     effective_factor,
-    evaluate_base_step,
-    evaluate_heps_step,
+    evaluate_control_step,
 )
 from .price_planner import (
     PriceInterval,
@@ -113,7 +113,6 @@ from .settings import (
     PID_KP,
     PID_OUTPUT_CLAMP,
     PRECOOL_LOOKAHEAD,
-    PRECOOL_MARGIN,
     PREHEAT_HEADROOM_BY_AGGRESSIVENESS,
     PREHEAT_ON_MISSING_FORECAST,
     RAMP_OUT_FACTOR,
@@ -1170,12 +1169,8 @@ class PumpSteerSensor(RestoreEntity):
 
         return temps if temps else None
 
-    def _should_precool(
-        self, summer_threshold: float, temps: Optional[List[float]]
-    ) -> bool:
-        if not temps:
-            return False
-        return any(temp >= summer_threshold + PRECOOL_MARGIN for temp in temps)
+    def _log_event(self, *args, **kwargs) -> None:
+        log_event(*args, **kwargs)
 
     def _forecast_is_cold(
         self, summer_threshold: float, temps: Optional[List[float]], hours: int = 6
@@ -1967,7 +1962,6 @@ class PumpSteerSensor(RestoreEntity):
         ramp_out = max(RAMP_MIN_MINUTES, ramp_in * RAMP_OUT_FACTOR)
 
         comfort_floor = self._comfort_floor(target, aggressiveness)
-        comfort_floor_reached = indoor < comfort_floor
 
         # Single deduplicated forecast fetch per cycle via _forecast_temps().
         self._last_forecast_points = []
@@ -1992,242 +1986,7 @@ class PumpSteerSensor(RestoreEntity):
             await self._temperature_interrupted(cfg)
             return
 
-        # 1. Summer mode.
-        if outdoor >= summer_threshold:
-            if not self._price_plan:
-                self._price_plan = self._build_price_plan(
-                    prices, categories, interval_minutes, current_slot, now
-                )
-                self._heps_plan_computed_at = now
-                self._heps_plan_cached = False
-            self._update_thermal_learning(
-                active=False,
-                reason="summer_mode",
-                now=now,
-                indoor=indoor,
-                outdoor=outdoor,
-            )
-            self._memory.reset(
-                now,
-                self._pi,
-                on_discard=self._external_heat.discard_pending_references,
-            )
-            self._pi_precool_paused = False
-            self._last_pi_result = None
-
-            fake_temp = outdoor
-            await self._set_state(
-                fake_temp,
-                MODE_SUMMER,
-                {
-                    **self._base_attrs(
-                        indoor,
-                        target,
-                        outdoor,
-                        current_cat,
-                        aggressiveness,
-                    ),
-                    "summer_threshold": summer_threshold,
-                },
-                now,
-            )
-            return
-
-        # 2. Precool.
-        if self._should_precool(summer_threshold, forecast_temps):
-            if not self._price_plan:
-                self._price_plan = self._build_price_plan(
-                    prices, categories, interval_minutes, current_slot, now
-                )
-            self._update_thermal_learning(
-                active=False,
-                reason="precool",
-                now=now,
-                indoor=indoor,
-                outdoor=outdoor,
-            )
-            # Keep PI memory and its clock current, but do not use its output.
-            self._pi_output(target, indoor, outdoor, now, cfg, freeze_integral=True)
-            # The interval until the first resume also belongs to precool.
-            self._pi_precool_paused = True
-            brake_temp = self._brake_temp(outdoor)
-            factor = self._update_brake_ramp(
-                True,
-                now,
-                ramp_in=10.0,
-                ramp_out=20.0,
-            )
-            fake_temp = outdoor + (brake_temp - outdoor) * factor
-            fake_temp = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, fake_temp))
-            self._last_pi_result = None
-            self._clear_heps_state()
-
-            await self._set_state(
-                fake_temp,
-                MODE_PRECOOL,
-                {
-                    **self._base_attrs(
-                        indoor,
-                        target,
-                        outdoor,
-                        current_cat,
-                        aggressiveness,
-                    ),
-                    "brake_factor": round(factor, 3),
-                },
-                now,
-            )
-            return
-
-        # 3. Aggressiveness 0 -> pure PI, no price logic.
-        if aggressiveness == 0:
-            if not self._price_plan:
-                self._price_plan = self._build_price_plan(
-                    prices, categories, interval_minutes, current_slot, now
-                )
-            self._update_thermal_learning(
-                active=False,
-                reason="price_control_disabled",
-                now=now,
-                indoor=indoor,
-                outdoor=outdoor,
-            )
-            if self._prev_aggressiveness != 0:
-                _LOGGER.debug(
-                    "Aggressiveness changed to 0 (was %s): resetting PI integral once",
-                    self._prev_aggressiveness,
-                )
-                self._memory.reset(
-                    now,
-                    self._pi,
-                    on_discard=self._external_heat.discard_pending_references,
-                )
-                self._pi_precool_paused = False
-                self._last_pi_result = None
-            else:
-                self._memory.clear_heps_runtime(clear_had_preheat=True, now=now)
-
-            self._prev_aggressiveness = 0
-
-            demand = self._pi_output(target, indoor, outdoor, now, cfg)
-            fake_temp = max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, outdoor - demand))
-
-            await self._set_state(
-                fake_temp,
-                MODE_PI,
-                {
-                    **self._base_attrs(indoor, target, outdoor, current_cat, 0, demand),
-                    "note": "Price control disabled (aggressiveness=0)",
-                },
-                now,
-            )
-            return
-
-        self._prev_aggressiveness = aggressiveness
-
-        if strategy == STRATEGY_HEPS:
-            await self._run_heps_control(
-                cfg=cfg,
-                now=now,
-                target=target,
-                indoor=indoor,
-                outdoor=outdoor,
-                summer_threshold=summer_threshold,
-                aggressiveness=aggressiveness,
-                house_inertia=house_inertia,
-                comfort_floor=comfort_floor,
-                ramp_in=ramp_in,
-                ramp_out=ramp_out,
-                current_cat=current_cat,
-                holiday=holiday,
-                weather_available=bool(forecast_temps),
-                resumed=resumed,
-            )
-            return
-
-        preheat_enabled = self._preheat_enabled(cfg)
-        preheat_headroom = self._preheat_headroom(aggressiveness)
-        headroom_factor = self._preheat_headroom_factor(
-            indoor, target, preheat_headroom
-        )
-        result, self._bridge_short_dip_active = evaluate_base_step(
-            cfg=cfg,
-            now=now,
-            target=target,
-            indoor=indoor,
-            outdoor=outdoor,
-            summer_threshold=summer_threshold,
-            aggressiveness=aggressiveness,
-            comfort_floor=comfort_floor,
-            comfort_floor_reached=comfort_floor_reached,
-            ramp_in=ramp_in,
-            ramp_out=ramp_out,
-            current_cat=current_cat,
-            categories=categories,
-            current_slot=current_slot,
-            interval_minutes=interval_minutes,
-            holiday=holiday,
-            preheat_enabled=preheat_enabled,
-            preheat_dt_seconds=preheat_dt_seconds,
-            preheat_headroom=preheat_headroom,
-            headroom_factor=headroom_factor,
-            forecast_temps=forecast_temps,
-            outlook_points=_outlook_points,
-            memory=self._memory,
-            bridge_short_dip_active=self._bridge_short_dip_active,
-            signal_cap=signal_limit(cfg),
-            update_brake_ramp=self._update_brake_ramp,
-            update_preheat_ramp=self._update_preheat_ramp,
-            pi_output=self._pi_output,
-            brake_temp_fn=self._brake_temp,
-            forecast_is_cold=self._forecast_is_cold,
-            update_thermal_learning=self._update_thermal_learning,
-            finish_brake=self._finish_brake,
-            base_attrs=self._base_attrs,
-            log_event_fn=lambda *args, **kwargs: log_event(*args, **kwargs),
-        )
-        await self._set_state(
-            result.fake_temp,
-            result.mode,
-            result.extra,
-            now,
-            pi_reference=result.pi_reference,
-        )
-
-    async def _run_heps_control(
-        self,
-        *,
-        cfg: Dict[str, Any],
-        now: datetime,
-        target: float,
-        indoor: float,
-        outdoor: float,
-        summer_threshold: float,
-        aggressiveness: int,
-        house_inertia: float,
-        comfort_floor: float,
-        ramp_in: float,
-        ramp_out: float,
-        current_cat: str,
-        holiday: bool,
-        weather_available: bool,
-        resumed=None,
-    ) -> None:
-        """Delegate HEPS-v4 planning, overlays, and accounting to strategy.py."""
-        preheat_enabled = self._preheat_enabled(cfg)
-        preheat_headroom = self._preheat_headroom(aggressiveness)
-        headroom_factor = self._preheat_headroom_factor(
-            indoor, target, preheat_headroom
-        )
-        (
-            result,
-            ext_state,
-            plan_cache,
-            plan_computed_at,
-            plan_cached,
-            price_reference,
-            price_plan,
-        ) = evaluate_heps_step(
+        ctx = CycleContext(
             cfg=cfg,
             now=now,
             target=target,
@@ -2241,47 +2000,24 @@ class PumpSteerSensor(RestoreEntity):
             ramp_out=ramp_out,
             current_cat=current_cat,
             holiday=holiday,
-            weather_available=weather_available,
-            resumed=resumed,
-            preheat_enabled=preheat_enabled,
-            preheat_headroom=preheat_headroom,
-            headroom_factor=headroom_factor,
-            current_price=self._current_price,
-            current_price_unit=self._current_price_unit,
-            heps_intervals=self._heps_intervals,
-            temperature_cycle=self._temperature_cycle,
-            memory=self._memory,
-            thermal_model=self._thermal_model,
-            external_heat=self._external_heat,
-            ext_sources=self._get_external_heat_sources(cfg),
-            plan_cache=self._heps_plan_cache,
-            pi_preview=self._pi_preview,
-            pi_output=self._pi_output,
-            clear_negative_integral=self._pi.clear_negative_integral,
-            get_last_pi_result=lambda: self._last_pi_result,
-            brake_temp_fn=self._brake_temp,
-            read_external_heat_state=self._read_external_heat_state,
-            current_solar_wm2=self._current_solar_wm2,
-            read_power_and_compressor=self._read_heatpump_power_and_compressor,
-            update_thermal_learning=self._update_thermal_learning,
-            finish_brake=self._finish_brake,
-            base_attrs=self._base_attrs,
-            block_key=self._block_key,
+            weather_available=bool(forecast_temps),
+            signal_cap=signal_limit(cfg),
+            forecast_temps=forecast_temps,
+            outlook_points=_outlook_points,
+            prices=prices,
+            categories=categories,
+            interval_minutes=interval_minutes,
+            current_slot=current_slot,
+            preheat_dt_seconds=preheat_dt_seconds,
         )
-        self._last_external_heat_state = ext_state
-        self._heps_plan_cache = plan_cache
-        if plan_computed_at is not None:
-            self._heps_plan_computed_at = plan_computed_at
-        self._heps_plan_cached = plan_cached
-        self._price_reference = price_reference
-        self._price_plan = price_plan
+        result = evaluate_control_step(self, ctx, strategy=strategy, resumed=resumed)
         await self._set_state(
             result.fake_temp,
             result.mode,
             result.extra,
             now,
             pi_reference=result.pi_reference,
-            block=result.block,
+            **({"block": result.block} if result.block is not None else {}),
         )
 
     def _send_savings_sample(

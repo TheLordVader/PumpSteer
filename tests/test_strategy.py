@@ -8,10 +8,12 @@ from types import SimpleNamespace
 import pytest
 
 from custom_components.pumpsteer.strategy import (
+    CycleContext,
     apply_heps_overlay,
     compute_heps_strength,
     effective_factor,
     resolve_heps_thermal_tau,
+    should_precool,
 )
 
 
@@ -51,6 +53,12 @@ def test_resolve_heps_thermal_tau_stages():
     assert active2 and stage2 == "influencing" and tau_active2 > 40.0 and r_in > 15.0
 
 
+def test_should_precool():
+    assert should_precool(15.0, None) is False
+    assert should_precool(15.0, [17.9]) is False
+    assert should_precool(15.0, [18.0]) is True
+
+
 def test_compute_heps_strength_blocks_at_comfort_floor():
     t0 = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
     decision = SimpleNamespace(
@@ -58,20 +66,40 @@ def test_compute_heps_strength_blocks_at_comfort_floor():
         reason="economic_brake",
         preheat_block_start=t0 + timedelta(hours=1),
     )
-    applied, last_t, reason, cleared = compute_heps_strength(
-        decision=decision,
-        prev_applied=0.4,
-        last_t=t0 - timedelta(minutes=1),
-        now=t0,
+    ctx = CycleContext(
         cfg={},
+        now=t0,
+        target=18.0,
         indoor=16.5,
+        outdoor=2.0,
+        summer_threshold=15.0,
+        aggressiveness=3,
+        house_inertia=2.0,
         comfort_floor=16.5,
-        headroom_factor=1.0,
-        preheat_enabled=False,
-        supplied=False,
-        comfort_factor=0.0,
         ramp_in=15.0,
         ramp_out=15.0,
+        current_cat="expensive",
+        holiday=False,
+        weather_available=True,
+        signal_cap=25.0,
+        forecast_temps=None,
+        outlook_points=[],
+        prices=[],
+        categories=[],
+        interval_minutes=15,
+        current_slot=0,
+        preheat_dt_seconds=60.0,
+        preheat_enabled=False,
+        preheat_headroom=0.7,
+        headroom_factor=1.0,
+    )
+    applied, last_t, reason, cleared = compute_heps_strength(
+        decision,
+        0.4,
+        t0 - timedelta(minutes=1),
+        ctx,
+        supplied=False,
+        comfort_factor=0.0,
         fallback_preheat_start=None,
     )
     assert cleared is True and applied == 0.0 and last_t is None
