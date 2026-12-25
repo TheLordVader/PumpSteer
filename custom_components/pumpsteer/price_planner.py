@@ -371,6 +371,21 @@ def _compute_reference_price(
     has_ext = external_heat_gain_c > 0.0 and (
         bool(heat_curves) or external_heat_remaining_hours > 0.0
     )
+    any_solar = solar_gain_c_per_100wm2 > 0.0 and any(
+        iv.solar_wm2 is not None for iv in intervals
+    )
+    weather_temps = (
+        [iv.outdoor_temp for iv in intervals if iv.outdoor_temp is not None]
+        if use_weather
+        else []
+    )
+    # Keep one temperature basis across the full horizon whenever any weather,
+    # solar, or external-heat temperature adjustment applies.
+    temp_fallback = (
+        fallback_outdoor
+        if fallback_outdoor is not None
+        else (sum(weather_temps) / len(weather_temps) if weather_temps else None)
+    )
     total_w = 0.0
     total_wp = 0.0
     for iv in intervals:
@@ -389,18 +404,19 @@ def _compute_reference_price(
             else 0.0
         )
         eff_solar = solar_gain_c_per_100wm2 > 0.0 and iv.solar_wm2 is not None
-        if not has_ext and not eff_solar:
-            demand_w = (
-                max(1.0, target_temp - iv.outdoor_temp)
+        if not has_ext and not any_solar:
+            out_t = (
+                iv.outdoor_temp
                 if (use_weather and iv.outdoor_temp is not None)
-                else 1.0
+                else (temp_fallback if weather_temps else None)
             )
+            demand_w = max(1.0, target_temp - out_t) if out_t is not None else 1.0
         else:
             # Use one temperature basis even after the local heat curve ends.
             eff_out = _effective_outdoor(
                 iv.outdoor_temp if use_weather else None,
                 iv.solar_wm2 if eff_solar else None,
-                fallback_outdoor,
+                temp_fallback,
                 solar_gain_c_per_100wm2,
                 external_heat_gain_c=ext_g,
             )

@@ -603,3 +603,101 @@ def test_reference_does_not_switch_units_when_heat_decays():
             assert abs(d.reference_price - explicit.reference_price) < 1e-8
             assert abs(d.desired_strength - 0.155097) < 1e-5
     assert abs(decide(None, 0).reference_price - 1.664583) < 1e-6
+
+
+def test_reference_price_consistent_on_partial_weather_and_solar_horizons():
+    from custom_components.pumpsteer.price_planner import _compute_reference_price
+
+    # First 4q at 2.00, 4q recovery at 1.00, 40q at 3.20 (with weather), 48q at 0.80 (beyond forecast).
+    prices = [2.00] * 4 + [1.00] * 4 + [3.20] * 40 + [0.80] * 48
+    ivs_full = _intervals(prices, outdoor=2.0)
+    ivs_partial = _intervals(
+        prices, outdoor=[2.0 if i < 48 else None for i in range(96)]
+    )
+
+    d_full = plan_heps_step(
+        ivs_full,
+        T0,
+        target_temp=18.0,
+        outdoor_now=2.0,
+        summer_threshold=15.0,
+        house_inertia=2.0,
+        aggressiveness=3,
+        price_scale=1.0,
+        weather_available=True,
+    )
+    d_partial = plan_heps_step(
+        ivs_partial,
+        T0,
+        target_temp=18.0,
+        outdoor_now=2.0,
+        summer_threshold=15.0,
+        house_inertia=2.0,
+        aggressiveness=3,
+        price_scale=1.0,
+        weather_available=True,
+    )
+    assert d_full.reason == "economic_brake"
+    assert d_partial.reason == "economic_brake"
+    assert abs(d_partial.reference_price - d_full.reference_price) < 1e-9
+    assert abs(d_partial.desired_strength - d_full.desired_strength) < 1e-9
+
+    # Without explicit fallback_outdoor, mean available forecast temperature avoids 16x jumps.
+    ref_no_fb = _compute_reference_price(
+        ivs_partial, 18.0, use_weather=True, now=T0, fallback_outdoor=None
+    )
+    assert abs(ref_no_fb - d_full.reference_price) < 1e-9
+
+    # Partial solar_wm2=0.0 on the first half must match full 2.0C weighting.
+    step = timedelta(minutes=15)
+    ivs_solar_partial = [
+        PriceInterval(
+            start=T0 + step * i,
+            end=T0 + step * (i + 1),
+            price=float(prices[i]),
+            outdoor_temp=None,
+            solar_wm2=0.0 if i < 48 else None,
+        )
+        for i in range(96)
+    ]
+    ref_solar = _compute_reference_price(
+        ivs_solar_partial,
+        18.0,
+        use_weather=True,
+        now=T0,
+        fallback_outdoor=2.0,
+        solar_gain_c_per_100wm2=0.5,
+    )
+    assert abs(ref_solar - d_full.reference_price) < 1e-9
+
+    # Constant prices remain invariant across partial weather, solar, and negative values.
+    for constant in (1.5, -0.4):
+        const_ivs = _intervals(
+            [constant] * 96, outdoor=[2.0 if i < 48 else None for i in range(96)]
+        )
+        ref_const = _compute_reference_price(
+            const_ivs, 18.0, use_weather=True, now=T0, fallback_outdoor=2.0
+        )
+        assert abs(ref_const - constant) < 1e-9
+
+    # Weather-free, solar-free, external-heat-free horizons stay uniformly weighted.
+    ivs_none = _intervals(prices, outdoor=None)
+    ref_none = _compute_reference_price(
+        ivs_none,
+        18.0,
+        use_weather=True,
+        now=T0,
+        fallback_outdoor=2.0,
+        solar_gain_c_per_100wm2=0.0,
+    )
+    assert abs(ref_none - sum(prices) / len(prices)) < 1e-9
+
+    # Warm weather clamps demand_w smoothly at 0.5 (with solar/ext) or 1.0 (without).
+    ivs_warm = _intervals(
+        [2.0] * 48 + [1.0] * 48,
+        outdoor=[18.0 if i < 48 else None for i in range(96)],
+    )
+    ref_warm = _compute_reference_price(
+        ivs_warm, 18.0, use_weather=True, now=T0, fallback_outdoor=18.0
+    )
+    assert abs(ref_warm - 1.5) < 1e-9
