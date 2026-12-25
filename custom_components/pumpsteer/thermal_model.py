@@ -7,9 +7,8 @@ The model estimates the house's observed cooling response during PumpSteer braki
 It deliberately learns only from relevant heating/braking periods; it is not intended
 to accumulate general year-round household telemetry.
 
-In PumpSteer 2.2.x the fitted model remains diagnostic with respect to control
-decisions. It can predict expected temperature drop and validate those predictions,
-but it does NOT directly change brake depth or state-machine decisions.
+The model validates predictions against later observations. HEPS can use a
+qualified estimate when thermal coupling is enabled.
 """
 
 from __future__ import annotations
@@ -342,9 +341,7 @@ class ThermalModel:
         self._last_session_duration_minutes: Optional[float] = None
         self._last_session_actual_drop: Optional[float] = None
         self._last_session_predicted_drop: Optional[float] = None
-        self._clean_sessions: Deque[CleanThermalSession] = deque(
-            maxlen=_MAX_CLEAN_SESSIONS
-        )
+        self._set_clean_sessions(())
         self._clean_oos_errors: Deque[tuple[float, float]] = deque(
             maxlen=_OOS_MAX_ERRORS
         )
@@ -482,8 +479,10 @@ class ThermalModel:
                 _TAU_MIN_HOURS, min(_TAU_MAX_HOURS, float(tau_hours))
             )
 
-    def _clean_weighted_samples(self) -> list[tuple[float, float]]:
-        return [
+    def _set_clean_sessions(self, sessions):
+        """Freeze history and its weighted estimates together, on restore or append."""
+        self._clean_sessions = tuple(sessions)[-_MAX_CLEAN_SESSIONS:]
+        weighted = [
             (
                 s.k_session,
                 max(
@@ -497,71 +496,57 @@ class ThermalModel:
             if math.isfinite(s.k_session) and s.weight > 0.0
         ]
 
-    def _interim_tau_hours(self) -> Optional[float]:
-        """Causal tau estimate usable for OOS evaluation starting after 1 clean session."""
-        weighted = self._clean_weighted_samples()
-        if not weighted:
-            return None
-        kr = max(
-            _K_ROBUST_MIN,
-            min(_K_ROBUST_MAX, _weighted_quantile(weighted, _ROBUST_QUANTILE)),
+        self._quantiles = (
+            {
+                q: _weighted_quantile(weighted, q)
+                for q in (0.25, 0.50, 0.75, _ROBUST_QUANTILE)
+            }
+            if len(weighted) >= 3
+            else {}
         )
-        return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / kr))
+        self._interim_k = (
+            self._quantiles[_ROBUST_QUANTILE]
+            if self._quantiles
+            else _weighted_quantile(weighted, _ROBUST_QUANTILE)
+            if weighted
+            else None
+        )
+
+    @staticmethod
+    def _tau(k):
+        if k is None:
+            return None
+        k = max(_K_ROBUST_MIN, min(_K_ROBUST_MAX, k))
+        return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / k))
+
+    def _interim_tau_hours(self) -> Optional[float]:
+        """Causal OOS prediction already after the first clean session."""
+        return self._tau(self._interim_k)
 
     @property
     def k_robust(self) -> Optional[float]:
-        """Asymmetric weighted quantile estimate of cooling rate from clean sessions."""
-        weighted = self._clean_weighted_samples()
-        if len(weighted) < 3:
+        if not self._quantiles:
             return None
-        est = _weighted_quantile(weighted, _ROBUST_QUANTILE)
-        return max(_K_ROBUST_MIN, min(_K_ROBUST_MAX, est))
+        return max(_K_ROBUST_MIN, min(_K_ROBUST_MAX, self._quantiles[_ROBUST_QUANTILE]))
 
     @property
     def tau_learned_hours(self) -> Optional[float]:
-        """Learned effective thermal time constant in hours from clean sessions."""
-        kr = self.k_robust
-        if kr is None or kr <= 0.0:
-            return None
-        return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / kr))
+        return self._tau(self.k_robust)
 
     @property
     def tau_iqr_low_hours(self) -> Optional[float]:
-        """Empirical lower quartile for tau (faster cooling / 75th percentile k)."""
-        weighted = self._clean_weighted_samples()
-        if len(weighted) < 3:
-            return None
-        k75 = max(_K_ROBUST_MIN, min(_K_ROBUST_MAX, _weighted_quantile(weighted, 0.75)))
-        return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / k75))
+        return self._tau(self._quantiles.get(0.75))
 
     @property
     def tau_iqr_high_hours(self) -> Optional[float]:
-        """Empirical upper quartile for tau (slower cooling / 25th percentile k)."""
-        weighted = self._clean_weighted_samples()
-        if len(weighted) < 3:
-            return None
-        k25 = max(_K_ROBUST_MIN, min(_K_ROBUST_MAX, _weighted_quantile(weighted, 0.25)))
-        return max(_TAU_MIN_HOURS, min(_TAU_MAX_HOURS, 1.0 / k25))
-
-    @property
-    def tau_ci_low_hours(self) -> Optional[float]:
-        """Backwards-compatible alias for empirical lower quartile (`tau_iqr_low_hours`)."""
-        return self.tau_iqr_low_hours
-
-    @property
-    def tau_ci_high_hours(self) -> Optional[float]:
-        """Backwards-compatible alias for empirical upper quartile (`tau_iqr_high_hours`)."""
-        return self.tau_iqr_high_hours
+        return self._tau(self._quantiles.get(0.25))
 
     @property
     def tau_uncertainty_pct(self) -> Optional[float]:
-        """Relative IQR uncertainty (%) of learned k across clean sessions."""
-        weighted = self._clean_weighted_samples()
-        if len(weighted) < 3:
+        """Relative IQR of the unclipped cooling rates."""
+        if not self._quantiles:
             return None
-        k25 = _weighted_quantile(weighted, 0.25)
-        k50 = _weighted_quantile(weighted, 0.50)
-        k75 = _weighted_quantile(weighted, 0.75)
+        k25, k50, k75 = (self._quantiles[q] for q in (0.25, 0.5, 0.75))
         return round(100.0 * max(0.0, k75 - k25) / max(k50, 1e-4), 1)
 
     @property
@@ -630,8 +615,7 @@ class ThermalModel:
         """True when clean sessions >= 3, IQR bounded, unsaturated, and OOS validated."""
         unc = self.tau_uncertainty_pct
         return (
-            len(self._clean_weighted_samples()) >= 3
-            and unc is not None
+            unc is not None
             and unc <= _MAX_UNCERTAINTY_PCT
             and not self.tau_at_bound
             and self.tau_oos_improved
@@ -854,9 +838,7 @@ class ThermalModel:
                             at_bound=at_bnd,
                         )
                     )
-            self._clean_sessions = deque(
-                restored[-_MAX_CLEAN_SESSIONS:], maxlen=_MAX_CLEAN_SESSIONS
-            )
+            self._set_clean_sessions(restored)
         if isinstance(oos_errors, (list, tuple)):
             restored_oos: list[tuple[float, float]] = []
             for pair in oos_errors:
@@ -1377,14 +1359,17 @@ class ThermalModel:
                 and (session.hp_active_samples / session.hp_telemetry_samples)
                 <= _HP_ACTIVE_MAX_FRACTION
             )
-            self._clean_sessions.append(
-                CleanThermalSession(
-                    k_session=k_sess,
-                    duration_minutes=duration_minutes,
-                    weight=weight,
-                    drop_c=actual_drop,
-                    telemetry_verified=telemetry_verified,
-                    at_bound=at_bound,
+            self._set_clean_sessions(
+                (
+                    *self._clean_sessions,
+                    CleanThermalSession(
+                        k_session=k_sess,
+                        duration_minutes=duration_minutes,
+                        weight=weight,
+                        drop_c=actual_drop,
+                        telemetry_verified=telemetry_verified,
+                        at_bound=at_bound,
+                    ),
                 )
             )
 

@@ -445,7 +445,7 @@ async def async_build_forecast(
 def analyze_thermal_outlook(
     points: list[ForecastPoint],
     summer_threshold: float,
-    now_hour: int = 0,  # accepted for API compatibility, not used in logic
+    *,
     precool_margin: float = 3.0,
     trend_hours: int = 6,
     drop_hours: int = PREHEAT_DROP_HOURS,

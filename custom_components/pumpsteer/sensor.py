@@ -1266,8 +1266,6 @@ class PumpSteerSensor(RestoreEntity):
             ),
             "thermal_k_robust": rounded(model.k_robust, 4),
             "thermal_tau_learned_hours": rounded(model.tau_learned_hours, 2),
-            "thermal_tau_ci_low_hours": rounded(model.tau_ci_low_hours, 2),
-            "thermal_tau_ci_high_hours": rounded(model.tau_ci_high_hours, 2),
             "thermal_tau_iqr_low_hours": rounded(model.tau_iqr_low_hours, 2),
             "thermal_tau_iqr_high_hours": rounded(model.tau_iqr_high_hours, 2),
             "thermal_tau_uncertainty_pct": model.tau_uncertainty_pct,
@@ -4598,7 +4596,6 @@ class ThermalOutlookSensor(SensorEntity):
             self._outlook = analyze_thermal_outlook(
                 points,
                 summer_threshold=summer_threshold,
-                now_hour=dt_util.now().hour,
             )
         except Exception as err:
             _LOGGER.debug("ThermalOutlookSensor update failed: %s", err)
