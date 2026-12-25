@@ -15,6 +15,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.5.0-beta.1] — Two strategies and a smaller control loop
+
+- Retire Adaptive Base, its separate learning and tuning controls. Existing Base installations with that experiment enabled will now use plain Base. HEPS retains its budget and thermal learning.
+- Reuse one price snapshot per source and cycle. Share PI inputs and keep thresholds and HEPS plan cache entries together.
+- Compute cooling statistics when samples change. Retire duplicate thermal and HEPS attributes. See the [upgrade and rollback notes](review/3.5.0-beta.1/README.md).
+- Include the four beta.19 fixes for PI restoration, continuing brakes and reference prices.
+
 ## [3.4.1-beta.19] — Restart continuity and simpler planning
 
 - Preserve the last complete PI snapshot while rooms are missing or a backup is temporarily selected. Keep the original 30 minute deadline.

@@ -18,6 +18,8 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork candidate review
 
+[3.5.0-beta.1 · Base and HEPS, direct upgrade and rollback](docs/review/3.5.0-beta.1/README.md)
+
 [3.4.1-beta.19 · Restart continuity, HEPS and simpler operation](docs/review/3.4.1-beta.19/README.md)
 
 [3.4.1-beta.11 · Zone alarms and report times](docs/review/3.4.1-beta.11/README.md)

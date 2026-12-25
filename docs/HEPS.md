@@ -1,4 +1,4 @@
-# HEPS-v4 — Horisont-ekonomisk prisstyrning i PumpSteer 3.1.0-beta.1
+# HEPS-v4 — Horisont-ekonomisk prisstyrning i PumpSteer
 
 **Syfte:** Minimera total värmekostnad inom användarens komfortgränser genom att ersätta binära dygnspercentiler (`P30`/`P80`) med en framtidsbunden, verkningsgradsmedveten prisplanerare (`price_planner.py`).
 
@@ -7,12 +7,12 @@
 ## 1. Arkitektur och styrkontrakt
 
 - **Strategival (`control_strategy`):**
-  - `"heps"` *(standard)*: HEPS-v4 styr ekonomisk bromsning, prismedveten återhämtning och (när `switch.pumpsteer_preheat_boost` är på) tidsbudgeterad ekonomisk förvärmning.
-  - `"base"`: Bevarar `v3.0.1-beta.2` Base + Adaptive helt intakt som verifierbar referens och reservväg.
+  - `"heps"`: HEPS-v4 styr ekonomisk bromsning, prismedveten återhämtning och (när `switch.pumpsteer_preheat_boost` är på) tidsbudgeterad ekonomisk förvärmning.
+  - `"base"` är grundstrategi och standard för nya val.
 - **Säkerhetsföreträde:** `safe_mode` → `summer_mode` → `precool` → `aggressiveness == 0` → `HEPS-v4`.
 - **Direkt skyddsövertagande:** Vid `safe_mode`, `summer_mode`, `precool`, `aggressiveness == 0`, `indoor <= comfort_floor` (under bromsning), eller `preheat_disabled` / `indoor >= target + preheat_headroom` (under förvärmning) nollställs `self._heps_applied = 0.0` och `self._heps_last_t = None` omedelbart utan kvarvarande slew.
 - **PI-frysningskontrakt:** `PIController`-integralen fryses **endast** när applicerad slew-begränsad prisoffset faktiskt förändrar styrsignalen (`abs(self._heps_applied) > 0` och icke-bortklippt offset). Vid `comfort_floor` eller noll offset återupptas PI-integrationen omedelbart utan ackumulerat tidsglapp.
-- **Adaptive och `ThermalModel`:** `Adaptive` körs inte aktivt i HEPS `3.1.0-beta.1`, men inställningar och lagrade `adaptive_recovery_json`/`adaptive_experience_json`-snapshots bevaras orörda. `ThermalModel` fortsätter som passiv diagnostik.
+- **Termik**. Husets avsvalning följs separat. HEPS har kvar egen förvärmningsbudget och valbar termisk koppling.
 
 ---
 

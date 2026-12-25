@@ -1,13 +1,13 @@
 # PumpSteer
 
 - **Utvecklingsprinciper.** Minimera uppvärmningskostnaden med bibehållen komfort och säker drift i olika installationer. Pröva befintliga lösningar först. Kräv en konkret förbättring av ekonomi, komfort, driftsäkerhet, användbarhet eller underhållbarhet för varje tillägg. Mät också löpande arbete och komplexitet. Ta bort dubbla beslut före nya lager.
-- Behåll Base som enkel upstream-nära grund och utveckla avancerad ekonomi i HEPS. Adaptive Base och dess separata förvärmningsinlärning finns kvar för kompatibilitet. Bevara användarval, historik och återgång. Håll modellskattningar åtskilda från mätdata.
+- Behåll Base som enkel upstream-nära grund och utveckla avancerad ekonomi i HEPS. Adaptive Base och dess separata inlärning avvecklades i 3.5.0-beta.1. Bevara användarval, historik och återgång. Håll modellskattningar åtskilda från mätdata.
 - Jämför samma tidsordnade underlag, beslut, begränsningar och avrundade mottagaranrop vid renodling. Dokumentera avsiktliga skillnader separat. Kräv noll oförklarade avvikelser och prova både direkt uppgradering och återgång.
 
 - **Utgå från verklig drift.** Anpassa funktionerna till verkliga installationer och hur deras givare normalt rapporterar, även glest och med oförändrade värden. Återanvänd befintlig validering där den räcker. Motivera varje ytterligare tidsgräns, kvalificeringskrav eller spärr med det konkreta problem den löser och prova både normal drift och det avsedda felfallet. Välj enkel, robust och begriplig kod. Undvik dubbel validering och överkonstruktion. Bevara nödvändiga säkerhetsfunktioner och reservvägar.
 
 
-- **Referens för Base.** Använd Johans officiella v2.3.0 (`1011e5de6ab737f8c0832af501b4ddf1b157635b`) för regressionstest med adaptiv styrning avstängd. Kör `tests/probes/base_output_parity.py` mot den referensen. Redovisa skillnader som följer av tillval och säkerhetsfunktioner.
+- **Referens för Base.** Använd Johans officiella v2.3.0 (`1011e5de6ab737f8c0832af501b4ddf1b157635b`) för regressionstest av Base. Kör `tests/probes/base_output_parity.py` mot den referensen. Redovisa skillnader som följer av tillval och säkerhetsfunktioner.
 
 ## Betaversioner på ägarens fork
 

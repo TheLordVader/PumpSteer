@@ -18,6 +18,13 @@ nav_order: 5
 
 ## Overview
 
+### Control path since 3.5.0-beta.1
+
+1. Read each price source once per tick. Validate day length and slot order before constructing HEPS intervals. Replace the daily threshold set as a unit.
+2. Share PI inputs between preview and application. Base or HEPS owns the requested price adjustment. Keep HEPS planning rows with their cache key. Cooling estimates change with their bounded sample history.
+3. Pass the PI reference and block explicitly to the output stage. Apply limits, retain compatible control memory and check route receipts separately. A receiver call cannot establish physical savings.
+4. Keep pump advice passive. The panel reports the retained thermal observations. See [retired fields and rollback](review/3.5.0-beta.1/README.md).
+
 ### Design rules for the fork
 
 Minimize heating cost subject to comfort and safe operation. Support different buildings and pump types with ordinary temperature and price data. Test existing mechanisms before adding one. Justify each feature by an observable improvement in cost, comfort, reliability, usability or maintainability. Measure runtime work and shared state as well as code size.
@@ -336,8 +343,8 @@ When required control input is missing or invalid:
 - Missing or unusable price-list data also currently enters safe mode
 - If real outdoor temperature is available, it is passed through unchanged
 - If the outdoor sensor itself is unavailable, the PumpSteer sensor becomes unavailable
-- Entering safe mode clears the PI integral and both ramps. The next qualified cycle starts a new ramp.
-- At startup Base can resume a valid saved brake ramp if current temperatures and prices qualify on the first cycle. With adaptation enabled, the saved ramp also needs a control timestamp within the previous 30 minutes.
+- Distinguish current fallback output from held memory. Resuming the PI integral requires compatible control context and valid sources within 30 minutes of the original control sample. Reduced coverage cannot renew that deadline.
+- A saved ramp alone cannot establish a continuing HEPS price block. The current price and comfort checks still apply.
 - `status` contains the specific failure reason
 - Safe mode resolves automatically when valid data returns
 

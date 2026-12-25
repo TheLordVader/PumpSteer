@@ -16,32 +16,11 @@ nav_order: 2
 
 ---
 
-## Experimental package based on v2.3.0
+## Fork upgrades and rollback
 
-**Svenska.** Spara den installerade integrationsmappen och en HA-backup före
-ett godkänt byte. Packa upp till en tillfällig katalog och ersätt hela
-`custom_components/pumpsteer` med motsvarande mapp i paketet. Installera och
-starta om först efter driftgodkännande. Börja med Base. Under integrationens
-inställningar aktiverar **Värmepump → Adaptiv prisstyrning → Använd adaptiv prisstyrning** experimentet. Läs
-beslutsförklaringen i den befintliga PumpSteer-panelen. Slå av samma val för
-återgång till Base. För full versionsåtergång används den sparade installationen
-och dess sparade PumpSteer-poster i HA:s register, återställningsdata och
-integrationsspecifika Store. Behåll andra integrationers poster. Vid migrering
-bevaras givare, vikter, rapportåldrar och passiva zoner även när
-inställningsformuläret sparas. Börja med **Använd adaptiv prisstyrning** avstängd
-och jämför temperaturer och hjälpare med den sparade installationen.
+**Svenska.** Spara hela den befintliga integrationsmappen och en HA-backup före ett godkänt byte. Ersätt hela mappen efter uppackning i separat katalog. Gamla Pythonmoduler kan annars ligga kvar. Behåll val av Base eller HEPS. Från 3.5.0-beta.1 får tidigare Adaptive Base vanlig Base. Se [övergång och återgång](review/3.5.0-beta.1/README.md). Kontrollera källor, temperaturer, styrsignal och mottagare. Vid återgång till avvecklad inlärning behövs även den tidigare säkerhetskopian.
 
-**English.** Save the installed integration directory and an HA backup before an
-approved upgrade. Extract the archive to a temporary directory and replace the
-whole `custom_components/pumpsteer` directory. After the approved installation
-and HA restart, begin with Base. Enable **Heat pump → Adaptive price control → Enable adaptive price control** in the
-integration options and read the decision in the existing sidebar panel.
-Switch the option off for immediate software rollback on the next control cycle.
-For a version rollback restore the saved integration, its HA registry entries,
-restore state and integration-specific Store. Preserve other integrations' entries.
-A migrated setup retains its sensor weights, report-age limits, backup source and
-passive zones when saving options. Verify control temperatures and helpers with
-adaptive control off before considering activation.
+**English.** Back up Home Assistant and the installed directory before an approved change. Extract separately and replace the entire integration directory to avoid stale modules. Verify the selected strategy, sources, temperatures, output and receiver. For an exact rollback recover the previous directory and corresponding PumpSteer registry, restore state and Store records from the backup. Preserve unrelated integrations.
 
 ## Requirements
 

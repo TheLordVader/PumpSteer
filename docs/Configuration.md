@@ -65,7 +65,7 @@ Open the sections you need in the Configure dialog, then save your changes toget
 - **Basic settings** include the primary indoor and outdoor sensors, price and weather sources, and the Ohmigo receiver.
 - **Additional temperature sources** include two more indoor sensors with relative weights, a backup outdoor sensor, and maximum report ages. The sidebar shows which sources contributed.
 - **Heat pump observations** and **calibration** cover optional pump signals. Set the two calibration thresholds in the pump’s reported unit. [Source selection and calibration example](TUNING.md#optional-heat-pump-observations)
-- **Base** provides simple price control. **HEPS** provides advanced planning. Existing Adaptive Base selections and their separate preheat learning remain compatible. The legacy switch is hidden for new setups. Keeping a saved choice while HEPS is selected does not activate Base.
+- **Base** provides simple price control. **HEPS** provides advanced planning. Adaptive Base has been retired. Check [upgrade notes](review/3.5.0-beta.1/README.md) for old setups.
 - **Monitored rooms** each have a temperature source, optional name, minimum temperature, alarm switch and delay. The effective limit of an existing frost or comfort profile carries forward. A separate advanced section offers a climate entity and notification recipient for each room.
 - **Notifications** lets you select an installed HA notification destination for price events and a shared recipient for room alerts. A room-specific recipient takes precedence. Without a room recipient, the sidebar still shows room status.
 - **Output settings** include receiver intervals and generic output settings. **Display** controls the sidebar and savings display.
@@ -141,7 +141,7 @@ Three settings serve different purposes.
 * PumpSteer checks the **summer threshold** against real outdoor temperature.
   Summer mode forwards that reading. A valid safety fallback also bypasses the ceiling.
 * The **ceiling** limits active simulated commands, including PI, price ramps,
-  precooling, holiday, adaptive control, HEPS and fireplace compensation.
+  precooling, holiday, HEPS and fireplace compensation.
   It also applies on the first cycle after restart. A restored controller still
   needs matching settings and valid inputs. Changing the ceiling can invalidate
   pending control memory. Older versions ignore the option on downgrade.
