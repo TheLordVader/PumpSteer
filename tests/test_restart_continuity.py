@@ -134,3 +134,38 @@ def test_restart_only_continues_proven_active_block(run, case):
         assert a["heps_applied_strength"] == 0
         if case in ("tail", "price", "unit"):
             assert a["heps_reason"] == "short_spike"
+
+
+def test_heps_skips_unused_base_outlook(run, monkeypatch):
+    from custom_components.pumpsteer import forecast
+
+    calls = []
+
+    def temperatures():
+        run.sensor._last_forecast_points = [SimpleNamespace(outdoor_temp=2)]
+        return [2]
+
+    async def read():
+        return temperatures()
+
+    monkeypatch.setattr(run.sensor, "_forecast_temps", read)
+    monkeypatch.setattr(
+        forecast, "analyze_thermal_outlook", lambda *a, **kw: calls.append(1)
+    )
+    assert run(0, HIGH)["mode"] == "braking"
+    assert not calls
+
+
+def test_response_report_is_available_live_without_recording_the_whole_model(run):
+    run(0)
+    run.sensor._response_summary = {"steps": 7, "pending": True}
+    attrs = run.sensor.extra_state_attributes
+    assert attrs["power_response"]["steps"] == 7
+    recorded = attrs.keys() - run.sensor._unrecorded_attributes
+    assert "power_response" not in recorded
+    assert {
+        "heps_reason",
+        "temperature_sources",
+        "price_offset_c",
+        "pi_i_term",
+    } <= recorded

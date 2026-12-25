@@ -201,6 +201,7 @@ class PumpSteerSensor(RestoreEntity):
     _unrecorded_attributes = frozenset(
         {
             "thermal_shadow",
+            "power_response",
             "price_plan",
             "extra_temperature_zones",
             "external_heat_sensor_health",
@@ -267,7 +268,6 @@ class PumpSteerSensor(RestoreEntity):
         # Thermal Learning is observational and cannot change control output.
         self._thermal_learning_active: bool = False
         self._thermal_learning_reason: str = "not_evaluated"
-        self._last_outlook: Optional[Any] = None
         from .forecast import WeatherCache
 
         self._weather_cache = WeatherCache()
@@ -366,9 +366,10 @@ class PumpSteerSensor(RestoreEntity):
     @property
     def extra_state_attributes(self) -> dict:
         attrs = dict(self._attributes)
+        cfg = self._cfg()
         if report := getattr(self, "_response_summary", None):
             attrs["power_response"] = report
-        if entity := self._cfg().get("ohmigo_entity"):
+        if entity := cfg.get("ohmigo_entity"):
             attrs["ohmigo_resolution"] = receiver_diagnostics(
                 self.hass, self._config_entry, entity
             )
@@ -378,7 +379,7 @@ class PumpSteerSensor(RestoreEntity):
             attrs["temperature_sources"] = self._temperature_cycle.coverage
         if (
             self._experience.context is not None
-            and self._cfg().get("adaptive_control_enabled") is True
+            and cfg.get("adaptive_control_enabled") is True
         ):
             recoveries = self._recovery.history
             pi_hours = self._experience.hours
@@ -2607,13 +2608,13 @@ class PumpSteerSensor(RestoreEntity):
         # Single deduplicated forecast fetch per cycle via _forecast_temps().
         self._last_forecast_points = []
         forecast_temps = await self._forecast_temps()
-        self._last_outlook = None
+        outlook = None
         _outlook_points = self._last_forecast_points
-        if _outlook_points:
+        if strategy == STRATEGY_BASE and _outlook_points:
             try:
                 from .forecast import analyze_thermal_outlook
 
-                self._last_outlook = analyze_thermal_outlook(
+                outlook = analyze_thermal_outlook(
                     _outlook_points,
                     summer_threshold=summer_threshold,
                 )
@@ -3062,16 +3063,11 @@ class PumpSteerSensor(RestoreEntity):
             # Uses ThermalOutlook.preheat_worthwhile to gate the decision, and
             # preheat_strength to scale the boost — colder night = stronger boost.
             # Falls back to _forecast_is_cold if ThermalOutlook is unavailable.
-            outlook_worthwhile = (
-                self._last_outlook is not None and self._last_outlook.preheat_worthwhile
-            )
-            forecast_cold_fallback = (
-                self._last_outlook is None
-                and self._forecast_is_cold(
-                    summer_threshold,
-                    forecast_temps,
-                    hours=PRICE_LOOKAHEAD_HOURS,
-                )
+            outlook_worthwhile = outlook is not None and outlook.preheat_worthwhile
+            forecast_cold_fallback = outlook is None and self._forecast_is_cold(
+                summer_threshold,
+                forecast_temps,
+                hours=PRICE_LOOKAHEAD_HOURS,
             )
             preheat_headroom = self._preheat_headroom(aggressiveness)
             preheat_ceiling = target + preheat_headroom
@@ -3100,11 +3096,7 @@ class PumpSteerSensor(RestoreEntity):
                 )
 
                 base_demand = self._pi_output(target, indoor, outdoor, now, cfg)
-                strength = (
-                    self._last_outlook.preheat_strength
-                    if self._last_outlook is not None
-                    else 1.0
-                )
+                strength = outlook.preheat_strength if outlook is not None else 1.0
                 boost = PREHEAT_BOOST_C * preheat_factor * strength * headroom_factor
                 boosted_demand = base_demand + boost
                 fake_temp = max(

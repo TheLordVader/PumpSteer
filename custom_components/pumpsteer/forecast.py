@@ -152,6 +152,7 @@ class WeatherCache:
         self._retry_gap = False
         self.sample = None
         self.pending = None
+        self.prices = None
 
     async def read(self, hass, entity, hours, *, diagnostic):
         if diagnostic:
@@ -315,6 +316,7 @@ def _extract_price_points(
     hass: HomeAssistant,
     price_entity_id: str,
     horizon_hours: int,
+    cache: WeatherCache | None = None,
 ) -> dict[datetime, float]:
     """
     Read future hourly prices from a Home Assistant price entity.
@@ -331,6 +333,19 @@ def _extract_price_points(
     now_utc = dt_util.utcnow()
     current_hour = now_utc.replace(minute=0, second=0, microsecond=0)
     end_utc = now_utc + timedelta(hours=horizon_hours)
+
+    # HA replaces its immutable State even for attribute-only revisions.
+    # This hourly view is never used for HEPS quarter prices or freshness.
+    key = (
+        price_entity_id,
+        current_hour,
+        horizon_hours,
+        getattr(dt_util, "DEFAULT_TIME_ZONE", None),
+    )
+    if cache is not None and cache.prices:
+        prior, scope, parsed = cache.prices
+        if state is prior and key == scope:
+            return parsed
 
     candidates: list[dict[str, Any]] = []
 
@@ -357,6 +372,8 @@ def _extract_price_points(
 
         result[ts] = value
 
+    if cache is not None:
+        cache.prices = state, key, result
     return result
 
 
@@ -385,7 +402,7 @@ async def async_build_forecast(
         if cache is not None
         else await _async_extract_weather_points(hass, weather_entity_id, horizon_hours)
     )
-    price_points = _extract_price_points(hass, price_entity_id, horizon_hours)
+    price_points = _extract_price_points(hass, price_entity_id, horizon_hours, cache)
 
     all_hours = sorted(set(weather_points.keys()) | set(price_points.keys()))
     merged: list[ForecastPoint] = []

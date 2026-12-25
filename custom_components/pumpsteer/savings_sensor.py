@@ -32,6 +32,7 @@ class PumpSteerSavingsSensor(SensorEntity, RestoreEntity):
         self.hass = hass
         self._entry_id = entry_id
         self._estimator = SavingsEstimator()
+        self._last_publication = None
         self._last_kwh_per_c_hour: float | None = None
         self._method: str = "shifted_kwh_x_price_minus_daily_mean"
         self._previous_method: str | None = None
@@ -145,4 +146,9 @@ class PumpSteerSavingsSensor(SensorEntity, RestoreEntity):
         except Exception as err:  # never let diagnostics disturb anything
             _LOGGER.debug("Savings sample ignored: %s", err)
             return
-        self.async_write_ha_state()
+        # Always advance the ledger, including idle and unconfirmed minutes.
+        # Compare only the public precision. Retry after a failed HA write.
+        publication = (self.native_value, self.extra_state_attributes)
+        if publication != self._last_publication:
+            self.async_write_ha_state()
+            self._last_publication = publication

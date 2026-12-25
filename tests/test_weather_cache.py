@@ -31,9 +31,14 @@ def feed(monkeypatch):
         }
 
     x.call = AsyncMock(side_effect=response)
+    x.prices = None
     ha = NS(
         states=NS(
-            get=lambda k: NS(attributes={"prices": [x.price]}) if k == "p" else x.state
+            get=lambda k: (
+                (x.prices or NS(attributes={"prices": [x.price]}))
+                if k == "p"
+                else x.state
+            )
         ),
         services=NS(async_call=x.call),
     )
@@ -230,3 +235,25 @@ def test_internal_gap_gets_one_control_retry_only(feed, kind):
         if cycle == 1:
             assert feed.call.await_count == (1 if kind == "short" else 2)
     assert feed.call.await_count == (2 if kind == "short" else 3)
+
+
+def test_same_ha_price_state_reuses_parse_but_new_state_reprices(feed, monkeypatch):
+    x = feed
+    x.prices = NS(attributes={"prices": [x.price]})
+    original = f._extract_price_timestamp
+    calls = []
+
+    def count(item):
+        calls.append(item)
+        return original(item)
+
+    monkeypatch.setattr(f, "_extract_price_timestamp", count)
+
+    def read(diag):
+        return asyncio.run(x.read(diag))[0].price
+
+    assert read(False) == 1 and read(True) == 1
+    assert len(calls) == 1
+    x.prices = NS(attributes={"prices": [{**x.price, "price": 2}]})
+    assert read(True) == 2
+    assert len(calls) == 2

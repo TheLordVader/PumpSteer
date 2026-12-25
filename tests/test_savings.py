@@ -484,3 +484,23 @@ def test_revised_peak_preserves_prepaid_heat_until_disjoint_block():
     buy(20, 135, 180)
     assert ledger.preheat_credit_kwh == pytest.approx(0.02)
     assert ledger.total == pytest.approx(-0.05)
+
+
+def test_idle_samples_advance_clock_without_republishing_or_masking_receipt():
+    from types import SimpleNamespace
+    from dataclasses import replace
+    from custom_components.pumpsteer.savings_sensor import PumpSteerSavingsSensor
+
+    sensor = PumpSteerSavingsSensor(SimpleNamespace(), "demo", {})
+    writes = []
+    sensor.async_write_ha_state = lambda: writes.append(sensor.native_value)
+    for i in range(10):
+        sensor._handle_sample(sample(T0 + timedelta(minutes=i), 0, 2))
+    assert writes == [0]
+    sensor._handle_sample(sample(T0 + timedelta(minutes=10), 3, 2))
+    assert writes == [0, 0.005]
+    sensor._handle_sample(
+        replace(sample(T0 + timedelta(minutes=11), 0, 2), action_confirmed=False)
+    )
+    assert len(writes) == 3
+    assert sensor.extra_state_attributes["unconfirmed_minutes"] == 1
