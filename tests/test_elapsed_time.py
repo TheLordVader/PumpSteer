@@ -7,7 +7,11 @@ from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 import pytest
 from test_safe_mode_output import setup_sensor  # noqa: F401
-from custom_components.pumpsteer.control_ramps import slew_rate_step, brake_ramp_step
+from custom_components.pumpsteer.control_ramps import (
+    slew_rate_step,
+    brake_ramp_step,
+    elapsed_seconds,
+)
 from custom_components.pumpsteer.control_memory import PreheatBudget
 from custom_components.pumpsteer.sensor import PumpSteerSensor
 from custom_components.pumpsteer.price_planner import (
@@ -189,3 +193,11 @@ def test_solar_fallback_uses_ha_session_hour_not_host_hour():
             model, instant.astimezone(zone), 60, lambda m: 18.0 - 0.025 * 18 * m / 60.0
         )
         assert model.export_clean_sessions()[-1][2] == weight
+
+
+def test_elapsed_preserves_subsecond_samples():
+    before = datetime(2026, 12, 23, 23, 15, 18, tzinfo=ZONE)
+    assert (
+        elapsed_seconds(before + timedelta(seconds=30, microseconds=1), before)
+        == 30.000001
+    )

@@ -15,7 +15,7 @@ from .const import (
     STRATEGY_HEPS,
 )
 from .control_memory import ControlMemory
-from .control_ramps import HEPS_SLEW_MAX_DT_SECONDS, slew_rate_step
+from .control_ramps import HEPS_SLEW_MAX_DT_SECONDS, elapsed_seconds, slew_rate_step
 from .electricity_price import PRICE_EXPENSIVE, minutes_until_expensive
 from .external_heat import NEUTRAL_EXTERNAL_HEAT_STATE
 from .ohmigo import _MODBUS_DEFAULT_INTERVAL_MINUTES
@@ -231,7 +231,7 @@ def compute_heps_strength(
             if ctx.cfg.get("modbus_service")
             else 0,
         )
-        remaining = (deadline.timestamp() - ctx.now.timestamp()) / 60 - lead
+        remaining = elapsed_seconds(deadline, ctx.now) / 60 - lead
         ramp_limit = min(1.0, max(0.0, remaining / ctx.ramp_out))
     if decision.desired_strength > 0:
         ramp_limit = 0.0

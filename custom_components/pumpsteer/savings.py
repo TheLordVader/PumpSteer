@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 
 # Long gaps (restarts, outages) must not be credited as one long sample.
 MAX_SAMPLE_SECONDS: float = 300.0
@@ -86,7 +86,9 @@ class SavingsEstimator:
         if previous is None:
             return 0.0
 
-        raw_dt_s = sample.now.timestamp() - previous.timestamp()
+        raw_dt_s = (
+            sample.now.astimezone(UTC) - previous.astimezone(UTC)
+        ).total_seconds()
         if raw_dt_s <= 0:
             return 0.0
         wall_dt_hours = raw_dt_s / 3600.0

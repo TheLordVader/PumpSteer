@@ -10,6 +10,7 @@ from .control_ramps import (
     BRAKE_RAMP_MAX_DT_SECONDS,
     PREHEAT_RAMP_MAX_DT_SECONDS,
     brake_ramp_step,
+    elapsed_seconds,
     preheat_ramp_step,
 )
 from .price_planner import HEPS_ETA_COP, blocks_overlap
@@ -79,7 +80,7 @@ class PreheatBudget:
         self.prune(now)
         if self.last_tick is not None and self.block_start is not None:
             dt_min = min(
-                max(0.0, (now.timestamp() - self.last_tick.timestamp()) / 60.0),
+                max(0.0, elapsed_seconds(now, self.last_tick) / 60.0),
                 15.0,
             )
             self.used_minutes += dt_min

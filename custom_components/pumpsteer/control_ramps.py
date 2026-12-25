@@ -4,10 +4,17 @@ The controller supplies the previous state and commits the returned state.  A
 caller may instead retain the returned values in an isolated replay state.
 """
 
+from datetime import UTC, datetime
+
 BRAKE_RAMP_MAX_DT_SECONDS = 60.0
 PREHEAT_RAMP_MAX_DT_SECONDS = 300.0
 HEPS_SLEW_MAX_DT_SECONDS = 300.0
 HEPS_SLEW_INITIAL_DT_SECONDS = 60.0
+
+
+def elapsed_seconds(now: datetime, previous: datetime) -> float:
+    """Subtract instants without wall-clock jumps or float epoch rounding."""
+    return (now.astimezone(UTC) - previous.astimezone(UTC)).total_seconds()
 
 
 def brake_ramp_step(
@@ -27,7 +34,7 @@ def brake_ramp_step(
     if last is None:
         dt_seconds = max_dt_seconds
     else:
-        dt_seconds = min(max(now.timestamp() - last.timestamp(), 1.0), max_dt_seconds)
+        dt_seconds = min(max(elapsed_seconds(now, last), 1.0), max_dt_seconds)
 
     if requested:
         last_expensive = now
@@ -36,7 +43,7 @@ def brake_ramp_step(
     else:
         hold_active = (
             last_expensive is not None
-            and now.timestamp() - last_expensive.timestamp() < hold_minutes * 60.0
+            and elapsed_seconds(now, last_expensive) < hold_minutes * 60.0
         )
         if not hold_active:
             rate = 1.0 / (ramp_out * 60.0)
@@ -86,7 +93,7 @@ def slew_rate_step(
         dt_seconds = min(max(0.0, float(initial_dt_seconds)), float(max_dt_seconds))
         next_last = now
     else:
-        elapsed = now.timestamp() - last.timestamp()
+        elapsed = elapsed_seconds(now, last)
         if elapsed <= 0.0:
             return max(-1.0, min(1.0, float(current))), last
         dt_seconds = min(elapsed, float(max_dt_seconds))
