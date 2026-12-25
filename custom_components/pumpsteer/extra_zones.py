@@ -3,6 +3,7 @@
 Ported from PumpSteer 81632a494063aa5b8e9fc05a6bf2cff69fcab99d (AGPL-3.0).
 """
 
+import logging
 from datetime import datetime, timedelta, timezone
 
 from .utils import (
@@ -12,6 +13,8 @@ from .utils import (
     temperature_from_state,
     temperature_report_time,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 _EVENTS = ("temperature", "forecast", "heat_shortage", "sensor_fault")
 _GAP = timedelta(minutes=35)
@@ -776,30 +779,9 @@ class ExtraZones:
 class ExtraZoneController:
     """HA lifecycle, scheduling, and notification orchestration for passive extra zones."""
 
-    def __init__(
-        self,
-        hass,
-        *,
-        get_options,
-        get_outdoor_context,
-        on_state_changed,
-        is_unloaded,
-        is_update_in_progress,
-        remove_stale_attr,
-        notify_signal,
-        logger,
-        track_state_change=None,
-        call_later=None,
-    ):
-        self.hass = hass
-        self._get_options = get_options
-        self._get_outdoor_context = get_outdoor_context
-        self._on_state_changed = on_state_changed
-        self._is_unloaded = is_unloaded
-        self._is_update_in_progress = is_update_in_progress
-        self._remove_stale_attr = remove_stale_attr
-        self._notify_signal = notify_signal
-        self._logger = logger
+    def __init__(self, sensor, *, track_state_change=None, call_later=None):
+        self._sensor = sensor
+        self.hass = sensor.hass
         self._track_state_change = track_state_change
         self._call_later = call_later
         self.diagnostics = {}
@@ -810,6 +792,10 @@ class ExtraZoneController:
         self._alarm_cancel = None
         self._extra_zones = None
         self._notify_tasks = {}
+
+    def _write_state(self) -> None:
+        if getattr(self._sensor, "platform", None) is not None:
+            self._sensor.async_write_ha_state()
 
     def restore_from(self, raw_restore) -> None:
         self.restore = zone_restore_data(raw_restore)
@@ -853,17 +839,17 @@ class ExtraZoneController:
     def _refresh(self, _event_or_time) -> None:
         """Observe zone changes and alarm deadlines without running control."""
         self.observe()
-        if not self._is_update_in_progress():
-            self._on_state_changed()
+        if not self._sensor._update_in_progress:
+            self._write_state()
 
     def observe(self) -> None:
         """Update passive zone evidence after ordinary control has finished."""
-        if self._is_unloaded():
+        if self._sensor._temperature_unloaded:
             return
         import homeassistant.util.dt as dt_util
 
         now = dt_util.now()
-        cfg = self._get_options()
+        cfg = self._sensor._entry_options()
         entities = frozenset(
             entity for i in range(1, 5) if (entity := cfg.get(f"zone_{i}_entity"))
         )
@@ -877,7 +863,7 @@ class ExtraZoneController:
                         started_at=self.started_at,
                     )
                     self.restore = {}
-                    self._remove_stale_attr()
+                    self._sensor._attributes.pop("extra_temperature_zones", None)
                 zones = [
                     {
                         field: cfg.get(f"zone_{i}_{field}")
@@ -896,7 +882,16 @@ class ExtraZoneController:
                     }
                     for i in range(1, 5)
                 ]
-                outdoor_id, cutoff = self._get_outdoor_context(cfg)
+                outdoor_id = getattr(
+                    getattr(self._sensor, "_temperature_cycle", None),
+                    "outdoor_entity",
+                    None,
+                )
+                cutoff = (
+                    self._sensor._temperature_cutoff(cfg, outdoor=True)
+                    if outdoor_id
+                    else None
+                )
                 self.diagnostics, alerts = self._extra_zones.observe(
                     now,
                     zones,
@@ -932,13 +927,13 @@ class ExtraZoneController:
                         self._queue_notification(self._extra_zones, alert, service)
             except Exception:
                 self.diagnostics = {}
-                self._logger.exception("Passive extra zone monitoring failed")
+                _LOGGER.exception("Passive extra zone monitoring failed")
         else:
             for _, task in list(self._notify_tasks.values()):
                 task.cancel()
             self.diagnostics = {}
             self.restore = {}
-            self._remove_stale_attr()
+            self._sensor._attributes.pop("extra_temperature_zones", None)
             self._extra_zones = None
         self._schedule_alarm(deadline, now)
 
@@ -972,7 +967,9 @@ class ExtraZoneController:
         from .source_names import source_labels
 
         try:
-            if self._is_unloaded() or not monitor.notification_current(alert):
+            if self._sensor._temperature_unloaded or not monitor.notification_current(
+                alert
+            ):
                 return
             slot = alert["slot"]
             payload = monitor.notification_payload(
@@ -980,7 +977,7 @@ class ExtraZoneController:
             )
             if payload is None:
                 return
-            cfg = self._get_options()
+            cfg = self._sensor._entry_options()
             source = f"zone_{slot}_entity"
             if cfg.get(source) != payload["entity"]:
                 return
@@ -1006,10 +1003,10 @@ class ExtraZoneController:
             diagnostic["notification_sent"] = acknowledged["notifications_sent"].get(
                 "temperature", False
             )
-            async_dispatcher_send(self.hass, self._notify_signal)
-            self._on_state_changed()
+            async_dispatcher_send(self.hass, self._sensor._input_temperature_signal)
+            self._write_state()
         except Exception:
-            self._logger.warning(
+            _LOGGER.warning(
                 "Zone notification failed for slot %s", alert["slot"], exc_info=True
             )
 

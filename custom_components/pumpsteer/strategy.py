@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from . import telemetry
 from .const import (
     HEPS_EXTERNAL_HEAT_CONTROL_OPTION,
     HEPS_SOLAR_PLANNING_OPTION,
@@ -674,7 +675,7 @@ def _base_preheat_step(
 
     host._finish_brake()
     host._memory.clear_brake()
-    preheat_factor = host._update_preheat_ramp(
+    preheat_factor = host._memory.step_preheat_ramp(
         True,
         ramp_in=max(ctx.ramp_in, 10.0),
         ramp_out=max(ctx.ramp_out, 10.0),
@@ -721,7 +722,7 @@ def _base_normal_step(
     brake_hold: float,
     minutes_until: Optional[float],
 ) -> StepResult:
-    host._update_preheat_ramp(
+    host._memory.step_preheat_ramp(
         False,
         ramp_in=max(ctx.ramp_in, 10.0),
         ramp_out=max(ctx.ramp_out, 10.0),
@@ -1030,7 +1031,9 @@ def _record_heps_learning(
         if solar_now_wm2 is not None
         else 0.0
     )
-    sh_power_kw, compressor_on = host._read_heatpump_power_and_compressor(ctx.cfg)
+    sh_power_kw, compressor_on = telemetry.read_heatpump_power_and_compressor(
+        host.hass, ctx.cfg
+    )
     host._update_thermal_learning(
         active=learning_active,
         reason=reason,

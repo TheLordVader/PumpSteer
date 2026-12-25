@@ -6,7 +6,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Optional
 
+from .control_ramps import (
+    BRAKE_RAMP_MAX_DT_SECONDS,
+    PREHEAT_RAMP_MAX_DT_SECONDS,
+    brake_ramp_step,
+    preheat_ramp_step,
+)
 from .price_planner import HEPS_ETA_COP, blocks_overlap
+from .settings import BRAKE_HOLD_MINUTES
 from .utils import safe_float
 
 SAFE_MODE_STATE_HOLD_SECONDS = 1800.0
@@ -250,6 +257,48 @@ class ControlMemory:
         if invalid_clock or self.brake_ramp <= 0:
             self.clear_brake()
             pi.reset(now)
+
+    def step_brake_ramp(
+        self,
+        brake_requested: bool,
+        now: datetime,
+        ramp_in: float,
+        ramp_out: float,
+        hold_minutes: float = BRAKE_HOLD_MINUTES,
+    ) -> float:
+        """Update brake ramp factor with bounded per-cycle dt."""
+        self.brake_ramp, self.brake_last_t, self.brake_last_expensive_t = (
+            brake_ramp_step(
+                self.brake_ramp,
+                self.brake_last_t,
+                self.brake_last_expensive_t,
+                brake_requested,
+                now,
+                ramp_in,
+                ramp_out,
+                hold_minutes,
+                max_dt_seconds=BRAKE_RAMP_MAX_DT_SECONDS,
+            )
+        )
+        return self.brake_ramp
+
+    def step_preheat_ramp(
+        self,
+        preheat_requested: bool,
+        ramp_in: float,
+        ramp_out: float,
+        dt_seconds: float = 60.0,
+    ) -> float:
+        """Update preheat ramp factor for smooth preheat entry and exit."""
+        self.preheat_ramp = preheat_ramp_step(
+            self.preheat_ramp,
+            preheat_requested,
+            ramp_in,
+            ramp_out,
+            dt_seconds,
+            max_dt_seconds=PREHEAT_RAMP_MAX_DT_SECONDS,
+        )
+        return self.preheat_ramp
 
     def advance_preheat_clock(self, now: datetime) -> float:
         """Advance Base preheat ramp clock monotonically."""

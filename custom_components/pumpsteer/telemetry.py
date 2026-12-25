@@ -61,6 +61,38 @@ def read_state_timing(
     return st, age_s, unch_s, valid
 
 
+def _utc_hour(dt: datetime) -> datetime:
+    utc = (
+        dt.astimezone(timezone.utc)
+        if dt.utcoffset() is not None
+        else dt.replace(tzinfo=timezone.utc)
+    )
+    return utc.replace(minute=0, second=0, microsecond=0)
+
+
+def _parse_power_watts(state: Any) -> Optional[float]:
+    val = safe_float(getattr(state, "state", None))
+    if val is None or not math.isfinite(val) or val < 0:
+        return None
+    unit = (
+        str((getattr(state, "attributes", None) or {}).get("unit_of_measurement", ""))
+        .strip()
+        .lower()
+    )
+    if unit == "w":
+        return val
+    return val * 1000.0 if unit == "kw" else None
+
+
+def _estimated_effective_solar(
+    ts: datetime, lat: float, lon: float, cloud: Optional[float]
+) -> float:
+    ghi = estimate_solar_wm2(ts, lat, lon, cloud)
+    return effective_window_solar_wm2(
+        ghi, ts, lat, lon, cloud_coverage=(cloud if cloud is not None else 80.0)
+    )
+
+
 def read_heatpump_power_and_compressor(
     hass: Any, cfg: Dict[str, Any]
 ) -> Tuple[Optional[float], Optional[bool]]:
@@ -72,19 +104,9 @@ def read_heatpump_power_and_compressor(
         if st is not None and not (getattr(st, "attributes", None) or {}).get(
             "restored"
         ):
-            val = safe_float(getattr(st, "state", None))
-            if val is not None and math.isfinite(val):
-                unit = (
-                    str(
-                        (getattr(st, "attributes", None) or {}).get(
-                            "unit_of_measurement", ""
-                        )
-                    )
-                    .strip()
-                    .lower()
-                )
-                if unit in ("w", "kw") and val >= 0:
-                    sh_power_kw = val / 1000.0 if unit == "w" else val
+            watts = _parse_power_watts(st)
+            if watts is not None:
+                sh_power_kw = watts / 1000.0
 
     comp_eid = cfg.get("heatpump_compressor_entity") or (
         (cfg.get("heatpump_observations") or {}).get("compressor")
@@ -179,23 +201,12 @@ def read_external_heat_state(
                 pst, p_age, _, p_valid = read_state_timing(
                     hass, pwr_eid, now, reported_after
                 )
-                if p_valid and pst is not None:
-                    pv = safe_float(getattr(pst, "state", None))
-                    if pv is not None and math.isfinite(pv) and pv >= 0:
-                        unit = (
-                            str(
-                                (getattr(pst, "attributes", None) or {}).get(
-                                    "unit_of_measurement", ""
-                                )
-                            )
-                            .strip()
-                            .lower()
-                        )
-                        if unit in ("w", "kw"):
-                            power_w = pv * 1000.0 if unit == "kw" else pv
-                            p_age_val = p_age
-                            ages.append(p_age)
-                            valid_any = True
+                watts = _parse_power_watts(pst) if p_valid and pst is not None else None
+                if watts is not None:
+                    power_w = watts
+                    p_age_val = p_age
+                    ages.append(p_age)
+                    valid_any = True
 
             if cli_eid:
                 cst, c_age, _, c_valid = read_state_timing(
@@ -292,26 +303,13 @@ def current_solar_wm2(
         )
     cloud = None
     if forecast_points:
-        cur_hr = now.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        cur_hr = _utc_hour(now)
         for fp in forecast_points:
             fp_ts = getattr(fp, "timestamp", None)
-            if (
-                fp_ts is not None
-                and fp_ts.astimezone(timezone.utc).replace(
-                    minute=0, second=0, microsecond=0
-                )
-                == cur_hr
-            ):
+            if fp_ts is not None and _utc_hour(fp_ts) == cur_hr:
                 cloud = safe_float(getattr(fp, "cloud_coverage", None), 0, 100)
                 break
-    ghi = estimate_solar_wm2(now, lat, lon, cloud)
-    eff = effective_window_solar_wm2(
-        ghi,
-        now,
-        lat,
-        lon,
-        cloud_coverage=(cloud if cloud is not None else 80.0),
-    )
+    eff = _estimated_effective_solar(now, lat, lon, cloud)
     if cloud is None and measured is not None and measured < SOLAR_DOWNWEIGHT_WM2:
         # A low reading alone can mean a covered sensor. Keep the existing
         # time-of-day weighting instead of certifying negligible sunlight.
@@ -335,38 +333,20 @@ def enrich_heps_intervals_with_weather(
         return intervals
     hourly_weather: Dict[datetime, Tuple[Optional[float], Optional[float]]] = {}
     for p in outlook_points:
-        ts_hr = (
-            p.timestamp.astimezone(timezone.utc).replace(
-                minute=0, second=0, microsecond=0
-            )
-            if p.timestamp.utcoffset() is not None
-            else p.timestamp.replace(
-                minute=0, second=0, microsecond=0, tzinfo=timezone.utc
-            )
-        )
         out_t = getattr(p, "outdoor_temp", None)
         cld = getattr(p, "cloud_coverage", None)
         if out_t is not None or cld is not None:
-            hourly_weather[ts_hr] = (out_t, cld)
+            hourly_weather[_utc_hour(p.timestamp)] = (out_t, cld)
     if not hourly_weather:
         return intervals
 
     enriched: List[PriceInterval] = []
     for iv in intervals:
-        hr = iv.start.astimezone(timezone.utc).replace(
-            minute=0, second=0, microsecond=0
-        )
-        out_t, cld = hourly_weather.get(hr, (iv.outdoor_temp, None))
+        out_t, cld = hourly_weather.get(_utc_hour(iv.start), (iv.outdoor_temp, None))
         sol = iv.solar_wm2
         if lat is not None and lon is not None:
-            mid = iv.start + (iv.end - iv.start) / 2
-            ghi = estimate_solar_wm2(mid, lat, lon, cld)
-            sol = effective_window_solar_wm2(
-                ghi,
-                mid,
-                lat,
-                lon,
-                cloud_coverage=(cld if cld is not None else 80.0),
+            sol = _estimated_effective_solar(
+                iv.start + (iv.end - iv.start) / 2, lat, lon, cld
             )
         enriched.append(
             PriceInterval(

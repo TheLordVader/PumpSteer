@@ -346,13 +346,13 @@ def test_summer_mode_discards_pending_resume_but_keeps_budget(preheat_env):
     env.sensor._pi.restore_integral(-3.5)
     env.cycle(76, indoor2=18.0)
     _restart_sensor(env, 77)
-    assert env.sensor._resume_from is not None
+    assert env.sensor._memory.resume_from is not None
 
     # Temporary summer_mode while indoor2 is missing leaves resume_from pending
     # through _resume_control(), so summer_mode itself must discard it.
     summer = env.cycle(78, outdoor=16.0, indoor2="unavailable")
     assert summer["mode"] == "summer_mode"
-    assert env.sensor._resume_from is None
+    assert env.sensor._memory.resume_from is None
     assert env.sensor._pi.integral == 0.0
     assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
 
@@ -369,13 +369,13 @@ def test_agg_zero_discards_pending_resume_and_keeps_steady_pi(preheat_env):
     env.sensor._pi.restore_integral(-3.5)
     env.cycle(76, indoor2=18.0)
     _restart_sensor(env, 77)
-    assert env.sensor._resume_from is not None
+    assert env.sensor._memory.resume_from is not None
 
     # Entering aggressiveness=0 while indoor2 is missing must discard stale resume.
     env.entry.options["aggressiveness"] = 0
     zero = env.cycle(78, indoor=18.0, indoor2="unavailable")
     assert zero["mode"] == "normal"
-    assert env.sensor._resume_from is None
+    assert env.sensor._memory.resume_from is None
     assert env.sensor._pi.integral == 0.0
     assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
 
@@ -409,7 +409,7 @@ def test_strategy_switch_discards_pending_heps_brake_but_keeps_budget(preheat_en
     env.sensor._memory.resume_from = T0 + timedelta(minutes=75)
 
     env.sensor._handle_strategy_transition("base", T0 + timedelta(minutes=76))
-    assert env.sensor._resume_from is None
+    assert env.sensor._memory.resume_from is None
     assert env.sensor._control_memory == {}
     assert env.sensor._heps_applied == 0.0
     assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
