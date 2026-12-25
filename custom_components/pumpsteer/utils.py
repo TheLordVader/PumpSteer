@@ -1,9 +1,7 @@
-import json
 import logging
 import math
 import re
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, List, Optional
 
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -13,25 +11,6 @@ from homeassistant.util import dt as dt_util
 
 
 _LOGGER = logging.getLogger(__name__)
-
-
-def get_version() -> str:
-    """Load integration version from manifest.json."""
-    manifest_path = Path(__file__).resolve().parent / "manifest.json"
-    try:
-        with open(manifest_path, encoding="utf-8") as f:
-            data = json.load(f)
-        version = data.get("version")
-        if not version:
-            _LOGGER.error("Version not set in manifest.json")
-            return "unknown"
-        return version
-    except FileNotFoundError:
-        _LOGGER.error("manifest.json not found at %s", manifest_path)
-        return "unknown"
-    except json.JSONDecodeError as err:
-        _LOGGER.error("Error decoding manifest.json: %s", err)
-        return "unknown"
 
 
 def safe_float(

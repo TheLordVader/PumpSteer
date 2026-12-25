@@ -1,4 +1,5 @@
-import builtins
+import json
+from pathlib import Path
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -7,20 +8,12 @@ from custom_components.pumpsteer.utils import (
     compute_price_slot_index,
     detect_price_interval_minutes,
     get_price_window_for_hours,
-    get_version,
 )
 
 
-def test_get_version_reads_manifest():
-    assert get_version() == PUMPSTEER_VERSION
-
-
-def test_get_version_missing_manifest(monkeypatch):
-    def fake_open(*args, **kwargs):
-        raise FileNotFoundError
-
-    monkeypatch.setattr(builtins, "open", fake_open)
-    assert get_version() == "unknown"
+def test_version_matches_manifest():
+    manifest = Path(__file__).parents[1] / "custom_components/pumpsteer/manifest.json"
+    assert json.loads(manifest.read_text())["version"] == PUMPSTEER_VERSION
 
 
 def test_detect_price_interval_minutes_hourly():

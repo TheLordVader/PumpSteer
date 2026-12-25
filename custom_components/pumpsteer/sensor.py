@@ -106,6 +106,7 @@ from .savings import (
 )
 from .source_names import source_labels
 from .settings import (
+    PUMPSTEER_VERSION,
     OHMIGO_DEFAULT_INTERVAL_MINUTES,
     BRAKE_DELTA_C,
     BRAKE_HOLD_MINUTES,
@@ -140,7 +141,6 @@ from .utils import (
     TEMPERATURE_TIME,
     compute_price_slot_index,
     detect_price_interval_minutes,
-    get_version,
     safe_float,
 )
 
@@ -148,7 +148,6 @@ _LOGGER = logging.getLogger(__name__)
 
 DOMAIN = "pumpsteer"
 SAFE_MODE_STATE_HOLD_SECONDS = 1800.0
-SW_VERSION = get_version()
 
 # Operating modes.
 MODE_SUMMER = "summer_mode"
@@ -241,10 +240,9 @@ class PumpSteerSensor(RestoreEntity):
         self._external_heat_sources_cache: Optional[
             Tuple[Tuple[Any, ...], List[Dict[str, Any]]]
         ] = None
-        self._heps_plan_cache_key: Optional[Any] = None
-        self._heps_plan_cache_val: Optional[List[Tuple[datetime, Dict[str, Any]]]] = (
-            None
-        )
+        self._heps_plan_cache: Optional[
+            Tuple[Any, List[Tuple[datetime, Dict[str, Any]]]]
+        ] = None
         self._heps_plan_computed_at: Optional[datetime] = None
         self._heps_plan_cached: bool = False
         # Thermal Learning is observational and cannot change control output.
@@ -322,7 +320,7 @@ class PumpSteerSensor(RestoreEntity):
             name="PumpSteer",
             manufacturer="PumpSteer",
             model="Heat Pump Controller",
-            sw_version=SW_VERSION,
+            sw_version=PUMPSTEER_VERSION,
         )
 
     @property
@@ -752,7 +750,7 @@ class PumpSteerSensor(RestoreEntity):
         if previous.get("ohmigo_entity") != self._options_snapshot.get("ohmigo_entity"):
             watch_receiver(hass, entry)
         self._external_heat_sources_cache = None
-        self._heps_plan_cache_key = None
+        self._heps_plan_cache = None
         if bool(previous.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION)) != bool(
             self._options_snapshot.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION)
         ):
@@ -911,8 +909,7 @@ class PumpSteerSensor(RestoreEntity):
         self._external_heat.interrupt_replacement()
         self._control_strategy = strategy
         self._clear_heps_state(clear_budget=True)
-        self._heps_plan_cache_key = None
-        self._heps_plan_cache_val = None
+        self._heps_plan_cache = None
         self._heps_plan_computed_at = None
         self._heps_plan_cached = False
         self._clear_base_ramps()
@@ -3024,13 +3021,9 @@ class PumpSteerSensor(RestoreEntity):
             round(eff_ext_rem, 1),
             tuple((round(g, 1), round(h, 1)) for g, h in curves),
         )
-        if (
-            self._heps_plan_cache_key == plan_cache_key
-            and self._heps_plan_cache_val is not None
-        ):
-            self._price_plan = [
-                row for end_dt, row in self._heps_plan_cache_val if end_dt > now
-            ]
+        cache = self._heps_plan_cache
+        if cache is not None and cache[0] == plan_cache_key:
+            self._price_plan = [row for end_dt, row in cache[1] if end_dt > now]
             self._heps_plan_cached = True
         else:
             built_plan = build_heps_price_plan(
@@ -3041,10 +3034,10 @@ class PumpSteerSensor(RestoreEntity):
                 **planning,
             )
             self._price_plan = built_plan
-            self._heps_plan_cache_key = plan_cache_key
-            self._heps_plan_cache_val = [
-                (datetime.fromisoformat(row["end"]), row) for row in built_plan
-            ]
+            self._heps_plan_cache = (
+                plan_cache_key,
+                [(datetime.fromisoformat(row["end"]), row) for row in built_plan],
+            )
             self._heps_plan_computed_at = now
             self._heps_plan_cached = False
 
@@ -4500,7 +4493,7 @@ class ThermalOutlookSensor(SensorEntity):
             name="PumpSteer",
             manufacturer="PumpSteer",
             model="Heat Pump Controller",
-            sw_version=SW_VERSION,
+            sw_version=PUMPSTEER_VERSION,
         )
         from .forecast import ThermalOutlook
 

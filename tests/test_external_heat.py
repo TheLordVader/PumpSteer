@@ -777,7 +777,7 @@ def test_unlimited_sources_afterheat_pi_clamp_solar_recorder_and_cache(
         return orig_builder(*args, **kwargs)
 
     monkeypatch.setattr(sensor_mod, "build_heps_price_plan", _counting_builder)
-    sensor._heps_plan_cache_key = None
+    sensor._heps_plan_cache = None
     for _ in range(3):
         clock[0] += timedelta(minutes=1)
         for eid in ("sensor.indoor", "sensor.outdoor", "sensor.kamin_temp"):
