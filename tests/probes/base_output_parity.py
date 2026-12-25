@@ -683,7 +683,7 @@ def main():
             "grace_extended_sources": 1,
             "safe_fallback": 10,
             "composed_sources": 5,
-            "dst_fold": 4,
+            "dst_fold": 5,
         }
         receiver_differences = Counter()
         for left, right in zip(base, candidate, strict=True):
