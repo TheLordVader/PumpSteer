@@ -1346,12 +1346,9 @@ class ThermalModel:
             if solar_mean is not None:
                 weight = 0.4 if solar_mean >= SOLAR_DOWNWEIGHT_WM2 else 1.0
             else:
-                local_dt = (
-                    session.start_time.astimezone()
-                    if session.start_time.tzinfo is not None
-                    else session.start_time
-                )
-                hour = local_dt.hour
+                # Session starts already carry the HA zone, which can differ
+                # from the process timezone inside the container.
+                hour = session.start_time.hour
                 is_night = hour >= 20 or hour < 7
                 weight = 1.0 if is_night else 0.5
             telemetry_verified = (

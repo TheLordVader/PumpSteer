@@ -483,7 +483,8 @@ def analyze_thermal_outlook(
     for point in points:
         if point.outdoor_temp is None:
             continue
-        hour = point.timestamp.hour
+        # Forecast keys are UTC, while the day/night windows follow HA.
+        hour = dt_util.as_local(point.timestamp).hour
         if hour >= 22 or hour < 6:
             night_temps.append(point.outdoor_temp)
         else:

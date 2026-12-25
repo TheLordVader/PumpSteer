@@ -118,8 +118,9 @@ def test_sensor_matches_same_absolute_prices(request, pivot, preheat):
     if preheat:
         assert local[0][3] == 5
     else:
-        assert local[-5][1] > 0.8 and local[0][0] == 0
-        assert local[45][1] == 0 and local[45][2] < 4
+        assert local[-5][1:3] == (0.858, 15.0)
+        assert local[0][:2] == (0, 0.667)
+        assert local[45][:3] == (0, 0, 3.4)
     assert local == reference
 
 
@@ -157,3 +158,34 @@ def test_reporting_and_savings_use_real_minutes(pivot):
             )
         )
     assert est.total == pytest.approx(0.5 / 60)
+
+
+def test_outlook_classifies_real_utc_points_in_ha_zone(monkeypatch):
+    from custom_components.pumpsteer import forecast
+
+    monkeypatch.setattr(forecast.dt_util, "as_local", lambda t: t.astimezone(ZONE))
+
+    def point(t, temp):
+        return forecast.ForecastPoint(t, None, temp, None, None)
+
+    # 04:00 UTC on the spring transition is already 06:00 local.
+    points = [
+        point(SPRING + timedelta(hours=2), 2),
+        point(SPRING + timedelta(hours=3), 20),
+    ]
+    outlook = forecast.analyze_thermal_outlook(points, 15)
+    assert (outlook.night_min_temp, outlook.day_max_temp) == (2, 20)
+    assert outlook.precool_risk
+
+
+def test_solar_fallback_uses_ha_session_hour_not_host_hour():
+    from test_heps_thermal_self_learning import _run_brake_session
+    from custom_components.pumpsteer.thermal_model import ThermalModel
+
+    instant = datetime(2026, 6, 6, 18, tzinfo=UTC)
+    for zone, weight in [(ZONE, 1.0), (UTC, 0.5)]:
+        model = ThermalModel()
+        assert _run_brake_session(
+            model, instant.astimezone(zone), 60, lambda m: 18.0 - 0.025 * 18 * m / 60.0
+        )
+        assert model.export_clean_sessions()[-1][2] == weight

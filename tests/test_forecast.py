@@ -47,6 +47,7 @@ _ha_weather = _make_module("homeassistant.components.weather")
 _ha_dt.parse_datetime = datetime.fromisoformat  # type: ignore[attr-defined]
 _ha_dt.utcnow = lambda: datetime.now(timezone.utc)  # type: ignore[attr-defined]
 _ha_dt.as_utc = lambda dt: dt  # type: ignore[attr-defined]
+_ha_dt.as_local = lambda dt: dt.astimezone(_ha_dt.DEFAULT_TIME_ZONE)  # type: ignore[attr-defined]
 _ha_dt.DEFAULT_TIME_ZONE = timezone.utc  # type: ignore[attr-defined]
 _ha_core.HomeAssistant = object  # type: ignore[attr-defined]
 _ha_core.callback = lambda func: func  # type: ignore[attr-defined]
