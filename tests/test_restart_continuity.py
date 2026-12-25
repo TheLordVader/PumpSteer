@@ -241,3 +241,39 @@ def test_continuation_across_midnight_after_yesterday_leaves_feed(run):
     run.restart()
     prices(1)
     assert run(1441, HIGH)["heps_reason"] == "economic_brake"
+
+
+def test_base_skips_outlook_if_boost_disabled(run, monkeypatch):
+    from custom_components.pumpsteer import forecast
+
+    run.sensor._config_entry.options.update(
+        control_strategy="base", preheat_boost_enabled=False
+    )
+    run.sensor = PumpSteerSensor(run.sensor.hass, run.sensor._config_entry)
+    reads = []
+
+    async def weather():
+        run.sensor._last_forecast_points = [SimpleNamespace(outdoor_temp=2)]
+        return [2]
+
+    monkeypatch.setattr(run.sensor, "_forecast_temps", weather)
+    monkeypatch.setattr(
+        forecast, "analyze_thermal_outlook", lambda *a, **kw: reads.append(True)
+    )
+    a = run(0, [1.0] * 8 + [3.0] * 12 + [1.0] * 76)
+    assert a["preheat_enabled"] is False
+    assert not reads
+
+
+def test_base_price_search_stops_at_lookahead(run):
+    from custom_components.pumpsteer.sensor import PRICE_EXPENSIVE, PRICE_NORMAL
+
+    now = datetime(2026, 1, 1, 0, 2, tzinfo=UTC)
+    for minutes in (15, 60):
+        slots = 360 // minutes
+        for n in (1, slots, slots + 1):
+            cats = [PRICE_NORMAL] * n + [PRICE_EXPENSIVE]
+            expected = n * minutes - 2 if n <= slots else None
+            assert (
+                run.sensor._minutes_until_expensive(cats, 0, minutes, now) == expected
+            )

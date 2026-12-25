@@ -1266,27 +1266,15 @@ class PumpSteerSensor(RestoreEntity):
         interval_minutes: int,
         now: datetime,
     ) -> Optional[float]:
-        for index in range(1, len(categories) - current_slot):
-            if categories[current_slot + index] == PRICE_EXPENSIVE:
-                minutes_into_slot = now.minute % interval_minutes
-                minutes_left_in_slot = interval_minutes - minutes_into_slot
-                minutes_total = minutes_left_in_slot + (index - 1) * interval_minutes
-                return float(minutes_total)
-        return None
+        lookahead_slots = max(
+            1,
+            math.ceil((PRICE_LOOKAHEAD_HOURS * 60) / max(interval_minutes, 1)),
+        )
 
-    def _upcoming_expensive(
-        self,
-        categories: List[str],
-        current_slot: int,
-        lookahead_slots: int,
-    ) -> bool:
-        for index in range(
-            current_slot + 1,
-            min(len(categories), current_slot + lookahead_slots + 1),
-        ):
-            if categories[index] == PRICE_EXPENSIVE:
-                return True
-        return False
+        for index in range(1, min(len(categories) - current_slot, lookahead_slots + 1)):
+            if categories[current_slot + index] == PRICE_EXPENSIVE:
+                return float(index * interval_minutes - now.minute % interval_minutes)
+        return None
 
     async def _forecast_temps(self) -> Optional[List[float]]:
         self._last_forecast_points = []
@@ -2600,14 +2588,8 @@ class PumpSteerSensor(RestoreEntity):
             self._recovery.interrupt()
         current_cat = categories[current_slot] if categories else PRICE_NORMAL
 
-        lookahead_slots = max(
-            1,
-            math.ceil((PRICE_LOOKAHEAD_HOURS * 60) / max(interval_minutes, 1)),
-        )
-
         # ramp_in/out derived directly from house_inertia — independent of price jump.
         # Higher thermal mass = longer ramp, giving a heavier house more time to respond.
-        upcoming = self._upcoming_expensive(categories, current_slot, lookahead_slots)
         ramp_in = self._compute_ramp_minutes(house_inertia)
         ramp_out = max(RAMP_MIN_MINUTES, ramp_in * RAMP_OUT_FACTOR)
 
@@ -2617,19 +2599,7 @@ class PumpSteerSensor(RestoreEntity):
         # Single deduplicated forecast fetch per cycle via _forecast_temps().
         self._last_forecast_points = []
         forecast_temps = await self._forecast_temps()
-        outlook = None
         _outlook_points = self._last_forecast_points
-        if strategy == STRATEGY_BASE and _outlook_points:
-            try:
-                from .forecast import analyze_thermal_outlook
-
-                outlook = analyze_thermal_outlook(
-                    _outlook_points,
-                    summer_threshold=summer_threshold,
-                )
-            except Exception as _err:
-                _LOGGER.debug("ThermalOutlook computation failed: %s", _err)
-
         solar_planning_enabled = bool(cfg.get(HEPS_SOLAR_PLANNING_OPTION, False))
         if (
             strategy == STRATEGY_HEPS
@@ -3002,33 +2972,25 @@ class PumpSteerSensor(RestoreEntity):
             float(cfg.get("brake_hold_minutes", BRAKE_HOLD_MINUTES)),
             ramp_in + ramp_out,
         )
-        minutes_until_expensive = (
-            self._minutes_until_expensive(
-                categories,
-                current_slot,
-                interval_minutes,
-                now,
-            )
-            if upcoming
-            else None
+        minutes_until_expensive = self._minutes_until_expensive(
+            categories, current_slot, interval_minutes, now
         )
+        preheat_enabled = self._preheat_enabled(cfg)
 
         # Bridge only a genuinely short price dip between brake periods.
         # The bridge is price-only and must never override the comfort floor.
         bridge_short_dip = (
-            upcoming
+            minutes_until_expensive is not None
             and self._was_braking_last_cycle
-            and minutes_until_expensive is not None
             and minutes_until_expensive <= brake_hold
             and self._brake_ramp > 0.0
             and not comfort_floor_reached
         )
 
-        if upcoming:
+        if minutes_until_expensive is not None:
             # 5a. Pre-brake: engage ramp when expensive is within ramp_in window.
             if (
-                minutes_until_expensive is not None
-                and minutes_until_expensive <= ramp_in
+                minutes_until_expensive <= ramp_in
                 and not comfort_floor_reached
                 and not bridge_short_dip
             ):
@@ -3072,12 +3034,16 @@ class PumpSteerSensor(RestoreEntity):
             # Uses ThermalOutlook.preheat_worthwhile to gate the decision, and
             # preheat_strength to scale the boost — colder night = stronger boost.
             # Falls back to _forecast_is_cold if ThermalOutlook is unavailable.
-            outlook_worthwhile = outlook is not None and outlook.preheat_worthwhile
-            forecast_cold_fallback = outlook is None and self._forecast_is_cold(
-                summer_threshold,
-                forecast_temps,
-                hours=PRICE_LOOKAHEAD_HOURS,
-            )
+            outlook = None
+            if preheat_enabled and not bridge_short_dip and _outlook_points:
+                try:
+                    from .forecast import analyze_thermal_outlook
+
+                    outlook = analyze_thermal_outlook(
+                        _outlook_points, summer_threshold=summer_threshold
+                    )
+                except Exception as err:
+                    _LOGGER.debug("ThermalOutlook computation failed: %s", err)
             preheat_headroom = self._preheat_headroom(aggressiveness)
             preheat_ceiling = target + preheat_headroom
             headroom_factor = self._preheat_headroom_factor(
@@ -3088,9 +3054,15 @@ class PumpSteerSensor(RestoreEntity):
 
             if (
                 not bridge_short_dip
-                and (outlook_worthwhile or forecast_cold_fallback)
-                and self._preheat_enabled(cfg)
+                and preheat_enabled
                 and headroom_factor > 0.0
+                and (
+                    outlook.preheat_worthwhile
+                    if outlook is not None
+                    else self._forecast_is_cold(
+                        summer_threshold, forecast_temps, hours=PRICE_LOOKAHEAD_HOURS
+                    )
+                )
             ):
                 # Preheat replaces the brake output, so the old phase is over.
                 # Do not let its hidden ramp revive as a later short-dip hold.
@@ -3130,7 +3102,7 @@ class PumpSteerSensor(RestoreEntity):
                         ),
                         "_adaptive_pi": base_fake,
                         "price_offset_c": round(fake_temp - base_fake, 2),
-                        "preheat_enabled": self._preheat_enabled(cfg),
+                        "preheat_enabled": preheat_enabled,
                         "preheat_boost_c": round(boost, 2),
                         "preheat_factor": round(preheat_factor, 3),
                         "preheat_strength": round(strength, 2),
@@ -3138,11 +3110,7 @@ class PumpSteerSensor(RestoreEntity):
                         "preheat_ceiling_c": round(preheat_ceiling, 2),
                         "preheat_headroom_factor": round(headroom_factor, 3),
                         "brake_factor": 0.0,
-                        "minutes_until_expensive": (
-                            round(minutes_until_expensive, 0)
-                            if minutes_until_expensive is not None
-                            else None
-                        ),
+                        "minutes_until_expensive": round(minutes_until_expensive, 0),
                         "upcoming_expensive": True,
                     },
                     now,
@@ -3237,7 +3205,7 @@ class PumpSteerSensor(RestoreEntity):
                 ),
                 "_adaptive_pi": pi_fake,
                 "price_offset_c": round(fake_temp - pi_fake, 2),
-                "preheat_enabled": self._preheat_enabled(cfg),
+                "preheat_enabled": preheat_enabled,
                 "brake_factor": round(factor, 3),
                 "ramp_in_minutes": round(ramp_in, 1),
                 "ramp_out_minutes": round(ramp_out, 1),
