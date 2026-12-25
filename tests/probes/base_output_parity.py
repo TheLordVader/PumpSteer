@@ -671,8 +671,22 @@ def main():
             "Differing rounded receiver commands by scenario",
             dict(receiver_differences),
         )
-        return receiver_differences != expected_output_differences or any(
-            scenario not in expected_output_differences for scenario, _ in differences
+        # F6 pauses the PI clock during update errors; pin the exact cycle-393
+        # fault-recovery diff without relaxing rounded receiver checks.
+        expected_fault_diffs = {
+            ("fault", "state"): 1,
+            ("fault", "pi_i"): 1,
+            ("fault", "calls"): 1,
+        }
+        return (
+            receiver_differences != expected_output_differences
+            or any(
+                scenario not in expected_output_differences
+                and differences[(scenario, key)]
+                != expected_fault_diffs.get((scenario, key))
+                for scenario, key in differences
+            )
+            or any(differences[k] != v for k, v in expected_fault_diffs.items())
         )
 
 
