@@ -1654,19 +1654,23 @@ class PumpSteerSensor(RestoreEntity):
 
     def _block_key(self, start, end):
         """Bind active minutes to continuous absolute slots, prices and units."""
-        slots = []
-        cursor = start
-        for iv in self._heps_intervals:
+        # Yesterday may disappear from the feed at midnight. Keep a digest
+        # of the remaining block at each reachable restart boundary.
+        cursor = end
+        digest = hashlib.sha256(json.dumps(self._current_price_unit).encode())
+        suffixes = {}
+        for iv in reversed(self._heps_intervals):
             left, right = iv.start.timestamp(), iv.end.timestamp()
-            if right <= start:
+            if left >= end:
                 continue
-            if left > cursor or (slots and left != cursor):
+            if right != cursor or left >= right:
                 return None
-            slots.append((left, right, iv.price))
-            cursor = right
-            if cursor >= end:
-                data = json.dumps([self._current_price_unit, slots]).encode()
-                return [end, hashlib.sha256(data).hexdigest()]
+            digest.update(json.dumps([left, right, iv.price]).encode())
+            if left <= start + SAFE_MODE_STATE_HOLD_SECONDS:
+                suffixes[str(left)] = digest.hexdigest()
+            if left <= start:
+                return [end, suffixes]
+            cursor = left
         return None
 
     def _resume_control(self, cfg, target, aggressiveness, now):
@@ -1709,13 +1713,18 @@ class PumpSteerSensor(RestoreEntity):
                 # a new qualifying plan but can never waive the start test.
                 block = saved.get("heps_block")
                 if isinstance(block, list) and len(block) == 2:
-                    end = block[0]
+                    end, proof = block
                     if (
                         type(end) in (float, int)
                         and now.timestamp() < end
-                        and block == self._block_key(since, end)
+                        and isinstance(proof, dict)
                     ):
-                        return brake, True
+                        current = self._block_key(now.timestamp(), end)
+                        if current:
+                            # Last insertion is the slot containing now.
+                            key = next(reversed(current[1]))
+                            if proof.get(key) == current[1][key]:
+                                return brake, True
                 return brake, False
         if self._control_strategy == STRATEGY_BASE:
             preheat = saved.get("preheat_ramp")

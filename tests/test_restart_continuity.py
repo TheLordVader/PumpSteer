@@ -169,3 +169,75 @@ def test_response_report_is_available_live_without_recording_the_whole_model(run
         "price_offset_c",
         "pi_i_term",
     } <= recorded
+
+
+def test_primary_keeps_identity_after_repeated_fallback_boot(run):
+    run.sensor._pi.restore_integral(-6)
+    run(0)
+    saved = run.save()
+    for i in [3, 10]:
+        run.restart()
+        assert run(i, primary="unavailable")["pi_i_term"] > -1
+        assert run.save()["last_control_t"] == saved["last_control_t"]
+    assert run(14)["pi_i_term"] > -1
+    assert run(15)["pi_i_term"] == -6
+
+
+def test_changed_target_during_backup_invalidates_prior_context(run):
+    run.sensor._pi.restore_integral(-6)
+    run(0)
+    run.restart()
+    opts = run.sensor._config_entry.options
+    opts["target_temperature"] = 19
+    assert run(2, primary="unavailable")["pi_i_term"] > 0
+    opts["target_temperature"] = 18
+    run(3)
+    assert run(4)["pi_i_term"] > -1
+
+
+@pytest.mark.parametrize("damage", ["missing", "corrupt", "expired"])
+def test_block_evidence_fails_closed_independently_of_pi(run, damage):
+    run.sensor._pi.restore_integral(-6)
+    for m in (0, 5, 10, 14):
+        run(m, HIGH)
+    if damage == "missing":
+        run.sensor._control_memory.pop("heps_block")
+    elif damage == "expired":
+        run.sensor._control_memory["heps_block"][0] = 0
+    else:
+        run.sensor._control_memory["heps_block"] = [[], {}]
+    run.restart()
+    a = run(16, HIGH)
+    assert a["heps_reason"] == "short_spike" and a["pi_i_term"] == -6
+
+
+def test_continuation_across_midnight_after_yesterday_leaves_feed(run):
+    # The first day still contains tomorrow. After midnight it disappears.
+    run.sensor._pi.restore_integral(-6)
+
+    def prices(day):
+        async def read(_cfg, now):
+            from custom_components.pumpsteer.price_planner import PriceInterval
+
+            start = datetime(2026, 12, 22, 23, 45, tzinfo=UTC)
+            run.sensor._current_price_unit = "SEK/kWh"
+            run.sensor._current_price = HIGH[day]
+            run.sensor._heps_intervals = [
+                PriceInterval(
+                    start + timedelta(minutes=15 * j),
+                    start + timedelta(minutes=15 * j + 15),
+                    v,
+                )
+                for j, v in enumerate(HIGH)
+                if j >= day
+            ]
+            return HIGH, ["normal"] * 96, 15, day
+
+        run.sensor._get_prices = read
+
+    prices(0)
+    for m in (1425, 1430, 1435, 1439):
+        assert run(m, HIGH)["mode"] == "braking"
+    run.restart()
+    prices(1)
+    assert run(1441, HIGH)["heps_reason"] == "economic_brake"
