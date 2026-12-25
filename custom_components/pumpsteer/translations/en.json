@@ -247,7 +247,7 @@
           "solar_radiation_entity": "Without a sensor, sunlight is estimated from location, time and forecast cloud cover. A snow-covered sensor may read low. Learning also checks forecast sunlight for possible solar heating.",
           "heatpump_power_entity": "Optional electrical power sensor for the main heat pump to reject active-compressor sessions.",
           "max_simulated_outdoor_temperature": "Active control only (0–25 °C in half degrees, default 25). Allow an individual margin below the heat pump’s automatic heating stop. PumpSteer’s summer threshold selects real outdoor passthrough. Summer and safety modes bypass this limit. A fixed limit cannot guarantee circulation.",
-          "adaptive_control_enabled": "Only applies when Base strategy is selected."
+          "adaptive_control_enabled": "Legacy Base learning is being phased out. Your choice and history are retained. HEPS ignores this setting."
         }
       },
       "external_heat_menu": {

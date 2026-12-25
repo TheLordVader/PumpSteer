@@ -613,6 +613,10 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         if user_input is not None:
             cfg = dict(old)
             for key in fields:
+                # Legacy Base learning is never implicitly toggled by a
+                # strategy change or an older client omitting its switch.
+                if key == "adaptive_control_enabled" and key not in user_input:
+                    continue
                 value = user_input.get(key)
                 if value is None or value == "":
                     cfg.pop(key, None)
@@ -652,6 +656,12 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         self._opened_advanced = deepcopy(old)
         items = {}
         for key, field in fields.items():
+            if (
+                key == "adaptive_control_enabled"
+                and key not in old
+                and key not in (user_input or {})
+            ):
+                continue
             value = (
                 user_input.get(key)
                 if user_input is not None

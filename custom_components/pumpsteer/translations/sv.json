@@ -247,7 +247,7 @@
           "solar_radiation_entity": "Utan givare uppskattas solinstrålningen från plats, tid och prognostiserad molnighet. En snötäckt givare kan visa för lite. Vid inlärning används även prognosen för att upptäcka solvärme.",
           "heatpump_power_entity": "Valfri effektgivare för huvudvärmepumpen för att sortera bort aktiva värmepumpspass.",
           "max_simulated_outdoor_temperature": "Gäller aktiv reglering (0–25 °C i halva grader, standard 25). Välj en individuell marginal under pumpens automatiska värmestopp. PumpSteers sommarlägesgräns styr när verklig utetemperatur skickas vidare. Sommar- och säkerhetsläge går förbi taket. Ett fast tak garanterar inte cirkulation.",
-          "adaptive_control_enabled": "Gäller endast när styrstrategin Base används."
+          "adaptive_control_enabled": "Äldre inlärning för Base fasas ut. Ditt val och din historik bevaras. HEPS använder inte inställningen."
         }
       },
       "external_heat_menu": {

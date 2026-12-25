@@ -119,6 +119,8 @@ def test_sections_and_all_translations(flow):
     ]
     basic = step(flow, "basic_settings")
     sections = getattr(basic["data_schema"], "schema", basic["data_schema"])
+    # Include the compatibility checkbox in the translation coverage check.
+    flow.entry.options["adaptive_control_enabled"] = True
     adv = step(flow, "advanced_optimization")
     adv_fields = {
         str(k) for k in getattr(adv["data_schema"], "schema", adv["data_schema"])
@@ -773,3 +775,12 @@ def test_optional_signal_limit(flow):
             assert key not in saved
         else:
             assert saved[key] == value
+
+
+def test_new_setup_hides_retiring_base_learning_and_preserves_old_choice(flow):
+    key = "adaptive_control_enabled"
+    assert key not in schema_keys(step(flow, "advanced_optimization"))
+    flow.entry.options.update({key: True, "control_strategy": "heps"})
+    assert key in schema_keys(step(flow, "advanced_optimization"))
+    result = step(flow, "advanced_optimization", {"control_strategy": "heps"})
+    assert result["data"][key] is True

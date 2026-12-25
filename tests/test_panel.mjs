@@ -904,3 +904,16 @@ test("hero heat stays compact for healthy uncertain spread but expands on unheal
     assert.match(broken, /Salon/);
   }
 });
+
+test("HEPS describes legacy Base only for opted-in users and labels modelled cost", () => {
+  for (const language of ["en", "sv"]) {
+    const {p} = panel(language);
+    const attrs = { control_strategy: "heps", heps_preheat_enabled: false };
+    const legacy = language === "sv" ? /Adaptiv reglering är passiv/ : /Adaptive control is passive/;
+    assert.doesNotMatch(p._learning(attrs, {}), legacy);
+    assert.match(p._learning(attrs, { adaptive_enabled: true }), legacy);
+    p._view = "history";
+    p._render();
+    assert.match(p.shadowRoot.innerHTML, language === "sv" ? /elmätare/ : /electricity meter/);
+  }
+});

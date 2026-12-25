@@ -139,7 +139,7 @@ const TEXT = {
     rangeName: { 7: "senaste 7 dagarna", 30: "senaste 30 dagarna", 365: "senaste året" },
     noStats: "Ingen statistik ännu. Home Assistant sammanställer den en gång i timmen.",
     collecting: "Samlar data – staplarna fylls på dag för dag. Besparing uppstår bara när PumpSteer bromsar eller förvärmer.",
-    estimateNote: "Indikator för uppskattad prisförskjutning baserad på styrsignal och schablon, inte verifierad energi- eller nettobesparing. Justera kWh per °C och timme under integrationens alternativ.",
+    estimateNote: "Modellen använder en schablon för kWh per °C och timme. Kontrollera verklig förbrukning med elmätare och inkludera återhämtningen.",
     settings: "Inställningar",
     aggressiveness: "Sparnivå",
     aggrNames: ["Av – bara komfort", "Mycket försiktig", "Försiktig", "Balanserad", "Sparsam", "Max besparing"],
@@ -335,7 +335,7 @@ const TEXT = {
     rangeName: { 7: "last 7 days", 30: "last 30 days", 365: "last year" },
     noStats: "No statistics yet. Home Assistant compiles them once per hour.",
     collecting: "Collecting data – bars fill in day by day. Savings only accrue while PumpSteer brakes or preheats.",
-    estimateNote: "Estimated price-shift indicator from control signal and assumed kWh/°C·h, not a verified energy or cost comparison. Tune kWh per °C and hour in integration options.",
+    estimateNote: "The model assumes a number of kWh per °C and hour. Check actual consumption with an electricity meter and include the recovery period.",
     settings: "Settings",
     aggressiveness: "Saving level",
     aggrNames: ["Off – comfort only", "Very gentle", "Gentle", "Balanced", "Saving", "Max saving"],
@@ -1970,7 +1970,7 @@ class PumpSteerPanel extends HTMLElement {
     const replacementTxt = extOn && num(a.heps_replacement_offset_c) !== null
       ? this._stat(t.replacementLabel, this._replacementTemperature(num(a.heps_replacement_offset_c))) : "";
     const hepsBlock = isHeps
-      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${t.hepsPassiveAdaptive} ${couplingTxt}</p>${this._stat(t.thermalStageLabel, esc(stageTxt))}${this._stat(t.hepsInfluenceLabel, esc(influencesTxt))}${replacementTxt}${extActiveTxt}`
+      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${enabled ? t.hepsPassiveAdaptive + " " : ""}${couplingTxt}</p>${this._stat(t.thermalStageLabel, esc(stageTxt))}${this._stat(t.hepsInfluenceLabel, esc(influencesTxt))}${replacementTxt}${extActiveTxt}`
       : "";
     const adaptation = !isHeps && enabled ? `<h3>${t.adaptive}</h3>${learned ?
       this._stat(t.piHours, this._fmt(learned.pi_hours, 0))
