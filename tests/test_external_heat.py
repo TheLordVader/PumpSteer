@@ -766,17 +766,17 @@ def test_unlimited_sources_afterheat_pi_clamp_solar_recorder_and_cache(
     )
 
     # 5. Hourly 24h plan cache avoids rebuilding across 15m slots while pruning expired slots
-    from custom_components.pumpsteer import sensor as sensor_mod
+    from custom_components.pumpsteer import strategy as strategy_mod
 
     calls = 0
-    orig_builder = sensor_mod.build_heps_price_plan
+    orig_builder = strategy_mod.build_heps_price_plan
 
     def _counting_builder(*args, **kwargs):
         nonlocal calls
         calls += 1
         return orig_builder(*args, **kwargs)
 
-    monkeypatch.setattr(sensor_mod, "build_heps_price_plan", _counting_builder)
+    monkeypatch.setattr(strategy_mod, "build_heps_price_plan", _counting_builder)
     sensor._heps_plan_cache = None
     for _ in range(3):
         clock[0] += timedelta(minutes=1)

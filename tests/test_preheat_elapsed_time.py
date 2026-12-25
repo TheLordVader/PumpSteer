@@ -161,7 +161,7 @@ def test_reset_starts_with_one_nominal_step(monkeypatch, reset):
     _cycle(sensor, monkeypatch, 2100 if reset == "safe" else 180)
     assert sensor._preheat_ramp == 0.0
     if reset == "safe":
-        assert sensor._preheat_last_t is None
+        assert sensor._memory.preheat_last_t is None
         return
     states["sensor.indoor"].state = "20.5"
     states["sensor.outdoor"].state = "5"

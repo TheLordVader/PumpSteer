@@ -266,7 +266,10 @@ def test_base_skips_outlook_if_boost_disabled(run, monkeypatch):
 
 
 def test_base_price_search_stops_at_lookahead(run):
-    from custom_components.pumpsteer.sensor import PRICE_EXPENSIVE, PRICE_NORMAL
+    from custom_components.pumpsteer.electricity_price import (
+        PRICE_EXPENSIVE,
+        PRICE_NORMAL,
+    )
 
     now = datetime(2026, 1, 1, 0, 2, tzinfo=UTC)
     for minutes in (15, 60):
