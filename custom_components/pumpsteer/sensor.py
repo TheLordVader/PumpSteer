@@ -78,11 +78,9 @@ from .price_planner import (
 from .electricity_price import (
     PRICE_EXPENSIVE,
     PRICE_NORMAL,
-    async_get_price_thresholds,
+    PriceThresholds,
     classify_price_list,
     filter_short_peaks,
-    price_cache_refresh_due,
-    price_cache_transition,
 )
 from .holiday import async_update_holiday
 from .notify import notification_action
@@ -142,8 +140,6 @@ from .utils import (
     TEMPERATURE_TIME,
     compute_price_slot_index,
     detect_price_interval_minutes,
-    get_attr,
-    get_state,
     get_version,
     safe_float,
 )
@@ -288,24 +284,12 @@ class PumpSteerSensor(RestoreEntity):
         self._resume_from = None
         self._controller_held = False
         self._restored_ramp_pending = False
-        self._p30: float = 0.0
-        self._p80: float = 0.0
+        self._thresholds = PriceThresholds()
         self._current_price: Optional[float] = None
         self._current_price_unit: Optional[str] = None
         # Display/estimation only; never read by control decisions.
         self._price_reference: Optional[float] = None
         self._price_plan: List[Dict[str, Any]] = []
-
-        # Cache price thresholds once per calendar day per entity.
-        # Recomputing every hour caused mid-slot reclassification: P80 could
-        # shift just enough to flip an ongoing expensive slot to normal,
-        # releasing the brake unexpectedly. Caching per day means thresholds
-        # are stable throughout the day and only refresh when new price data
-        # arrives at midnight.
-        self._price_thresholds_cached_date: Optional[str] = None  # "YYYY-MM-DD"
-        self._price_thresholds_entity_id: Optional[str] = None
-        self._cached_p30: float = 0.0
-        self._cached_p80: float = 0.0
 
         # Track previous aggressiveness to detect transition into aggressiveness=0.
         # The PI reset should happen once on entry, not on every cycle.
@@ -854,13 +838,6 @@ class PumpSteerSensor(RestoreEntity):
     def _cfg(self) -> Dict[str, Any]:
         return self._control_options(self._entry_options())
 
-    def _read_entity(
-        self,
-        entity_id: str,
-        default: Optional[float] = None,
-    ) -> Optional[float]:
-        return safe_float(get_state(self.hass, entity_id)) if entity_id else default
-
     def _number_entity_id(self, key: str) -> Optional[str]:
         """Look up entity_id for a PumpSteer NumberEntity by its unique_id."""
         from homeassistant.helpers import entity_registry as er
@@ -1238,8 +1215,8 @@ class PumpSteerSensor(RestoreEntity):
             "current_price": rounded(self._current_price, 4),
             "current_price_unit": self._current_price_unit,
             "aggressiveness": aggressiveness,
-            "p30": round(self._p30, 3),
-            "p80": round(self._p80, 3),
+            "p30": round(self._thresholds.p30, 3),
+            "p80": round(self._thresholds.p80, 3),
             "pi_error_c": (
                 round(self._last_pi_result.error, 3)
                 if self._last_pi_result is not None
@@ -3903,54 +3880,19 @@ class PumpSteerSensor(RestoreEntity):
         return measured if measured is not None else eff, max(evidence, default=None)
 
     @staticmethod
-    def _build_heps_intervals(
-        raw_today: List[Any],
-        today_prices: List[float],
-        raw_tomorrow: List[Any],
-        tomorrow_prices: List[float],
-        now: datetime,
-        interval_minutes: int,
-    ) -> List[PriceInterval]:
-        """Build UTC slots. Only the post-weather step enriches them."""
-        intervals: List[PriceInterval] = []
-        step = timedelta(minutes=max(1, interval_minutes))
-
-        def _append_day(
-            raw_items: List[Any], parsed_prices: List[float], day_ref: datetime
-        ) -> None:
-            if not parsed_prices:
-                return
-            has_ts = PumpSteerSensor._has_slot_timestamps(raw_items)
-            day_start = day_ref.replace(hour=0, minute=0, second=0, microsecond=0)
-            if day_start.utcoffset() is not None:
-                day_start_utc = day_start.astimezone(timezone.utc)
-            else:
-                day_start_utc = day_start.replace(tzinfo=timezone.utc)
-            for idx, price in enumerate(parsed_prices):
-                if has_ts and idx < len(raw_items) and isinstance(raw_items[idx], dict):
-                    item = raw_items[idx]
-                    try:
-                        s_dt = datetime.fromisoformat(str(item["start"]))
-                        e_dt = datetime.fromisoformat(str(item["end"]))
-                        if (
-                            s_dt.utcoffset() is not None
-                            and e_dt.utcoffset() is not None
-                        ):
-                            intervals.append(
-                                PriceInterval(
-                                    s_dt.astimezone(timezone.utc),
-                                    e_dt.astimezone(timezone.utc),
-                                    price,
-                                )
-                            )
-                            continue
-                    except (KeyError, TypeError, ValueError):
-                        pass
-                s_dt = day_start_utc + step * idx
-                intervals.append(PriceInterval(s_dt, s_dt + step, price))
-
-        _append_day(raw_today, today_prices, now)
-        _append_day(raw_tomorrow, tomorrow_prices, now + timedelta(days=1))
+    def _build_heps_intervals(prices, now, interval_minutes):
+        """Both days already match every elapsed slot, including DST folds."""
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        if start.utcoffset() is None:
+            start = start.replace(tzinfo=timezone.utc)
+        else:
+            start = start.astimezone(timezone.utc)
+        step = timedelta(minutes=interval_minutes)
+        intervals = []
+        for price in prices:
+            end = start + step
+            intervals.append(PriceInterval(start, end, price))
+            start = end
         return intervals
 
     @staticmethod
@@ -4003,18 +3945,24 @@ class PumpSteerSensor(RestoreEntity):
             )
             return [], [], 60, 0
 
-        today_attr = get_attr(self.hass, today_entity_id, "today")
-        today_raw_attr = get_attr(self.hass, today_entity_id, "raw_today")
-        # Prefer a timestamped source when both numeric and detailed data exist.
-        # A shortened numeric list can otherwise mimic a different valid interval.
-        raw_today = self._prefer_timestamped_prices(today_attr, today_raw_attr)
-
-        tomorrow_attr = get_attr(self.hass, tomorrow_entity_id, "tomorrow")
-        tomorrow_raw_attr = get_attr(self.hass, tomorrow_entity_id, "raw_tomorrow")
-        fallback_tomorrow_attr = get_attr(self.hass, today_entity_id, "tomorrow")
-        fallback_tomorrow_raw_attr = get_attr(
-            self.hass, today_entity_id, "raw_tomorrow"
+        # Sample each source once. Prices and unit belong to the same HA State.
+        today = getattr(self.hass.states.get(today_entity_id), "attributes", None) or {}
+        tomorrow = (
+            today
+            if today_entity_id == tomorrow_entity_id
+            else (
+                getattr(self.hass.states.get(tomorrow_entity_id), "attributes", None)
+                or {}
+            )
         )
+        today_attr, today_raw_attr = today.get("today"), today.get("raw_today")
+        tomorrow_attr, tomorrow_raw_attr = (
+            tomorrow.get("tomorrow"),
+            tomorrow.get("raw_tomorrow"),
+        )
+        fallback_tomorrow_attr = today.get("tomorrow")
+        fallback_tomorrow_raw_attr = today.get("raw_tomorrow")
+        raw_today = self._prefer_timestamped_prices(today_attr, today_raw_attr)
         if isinstance(tomorrow_attr, list) or isinstance(tomorrow_raw_attr, list):
             raw_tomorrow = self._prefer_timestamped_prices(
                 tomorrow_attr, tomorrow_raw_attr
@@ -4030,9 +3978,7 @@ class PumpSteerSensor(RestoreEntity):
         raw_today = self._sort_by_utc_start(raw_today)
         raw_tomorrow = self._sort_by_utc_start(raw_tomorrow)
 
-        prices_raw = [*raw_today, *raw_tomorrow]
-
-        if not prices_raw:
+        if not raw_today and not raw_tomorrow:
             if (
                 today_attr is None
                 and today_raw_attr is None
@@ -4131,81 +4077,19 @@ class PumpSteerSensor(RestoreEntity):
         self._price_reference = sum(today_prices) / len(today_prices)
         if self._control_strategy == STRATEGY_HEPS:
             self._heps_intervals = self._build_heps_intervals(
-                raw_today,
-                today_prices,
-                raw_tomorrow if tomorrow_prices is not None else [],
-                tomorrow_prices or [],
-                now,
-                interval_minutes,
+                prices, now, interval_minutes
             )
 
-        # Cache price thresholds once per calendar day per entity.
-        # Recomputing hourly caused mid-slot reclassification: P80 could shift
-        # just enough to flip an ongoing expensive slot to normal, releasing the
-        # brake unexpectedly. Daily caching keeps thresholds stable throughout
-        # the day; they refresh at midnight when new price data arrives.
-        today_date = now.strftime("%Y-%m-%d")
-        recalc_thresholds = (
-            self._price_thresholds_cached_date is None
-            or self._price_thresholds_entity_id != today_entity_id
-            or self._price_thresholds_cached_date != today_date
-        )
-
-        due = price_cache_refresh_due(
-            now=now,
-            entity_id=today_entity_id,
-            today_prices=today_prices,
-            cached_date=self._price_thresholds_cached_date,
-            cached_entity_id=self._price_thresholds_entity_id,
-        )
-        thresholds = await async_get_price_thresholds(today_prices) if due else None
-        transition = price_cache_transition(
-            now=now,
-            entity_id=today_entity_id,
-            today_prices=today_prices,
-            cached_date=self._price_thresholds_cached_date,
-            cached_entity_id=self._price_thresholds_entity_id,
-            cached_p30=self._cached_p30,
-            cached_p80=self._cached_p80,
-            thresholds=thresholds,
-        )
-        self._cached_p30, self._cached_p80 = transition.p30, transition.p80
-        self._price_thresholds_cached_date = transition.date
-        self._price_thresholds_entity_id = transition.entity_id
-        if recalc_thresholds:
-            midnight_grace = now.hour == 0 and now.minute < 15
-            if transition.refreshed:
-                _LOGGER.debug(
-                    "Recomputed price thresholds: p30=%.3f p80=%.3f for entity %s (date=%s)",
-                    self._cached_p30,
-                    self._cached_p80,
-                    today_entity_id,
-                    today_date,
-                )
-                log_event(
-                    "THRESHOLDS_SET",
-                    p30=round(self._cached_p30, 4),
-                    p80=round(self._cached_p80, 4),
-                    date=today_date,
-                )
-            else:
-                _LOGGER.debug(
-                    "Price thresholds not cached yet (today_prices=%s, midnight_grace=%s), "
-                    "keeping previous cached values: p30=%.3f p80=%.3f",
-                    bool(today_prices),
-                    midnight_grace,
-                    self._cached_p30,
-                    self._cached_p80,
-                )
-        self._p30 = self._cached_p30
-        self._p80 = self._cached_p80
-
-        if not math.isfinite(self._p30):
-            self._p30 = 0.0
-        if not math.isfinite(self._p80):
-            self._p80 = 0.0
-
-        categories = classify_price_list(prices, self._p30, self._p80)
+        thresholds = self._thresholds.updated(now, today_entity_id, today_prices)
+        if thresholds is not self._thresholds:
+            self._thresholds = thresholds
+            log_event(
+                "THRESHOLDS_SET",
+                p30=round(thresholds.p30, 4),
+                p80=round(thresholds.p80, 4),
+                date=thresholds.date,
+            )
+        categories = classify_price_list(prices, thresholds.p30, thresholds.p80)
         categories = filter_short_peaks(
             categories,
             interval_minutes,
@@ -4224,7 +4108,7 @@ class PumpSteerSensor(RestoreEntity):
             start = midnight.timestamp() + current_slot * interval_minutes * 60
             self._response_price_slot = (start, start + interval_minutes * 60)
 
-        unit = get_attr(self.hass, today_entity_id, "unit_of_measurement")
+        unit = today.get("unit_of_measurement")
         if isinstance(unit, str) and unit.strip():
             self._current_price_unit = unit.strip()
 
@@ -4457,8 +4341,8 @@ class PumpSteerSensor(RestoreEntity):
             indoor=extra.get("indoor_temperature"),
             outdoor=extra.get("outdoor_temperature"),
             price_cat=extra.get("price_category"),
-            p30=getattr(self, "_p30", None),
-            p80=getattr(self, "_p80", None),
+            p30=self._thresholds.p30,
+            p80=self._thresholds.p80,
             brake_factor=extra.get("brake_factor"),
             ramp_in=extra.get("ramp_in_minutes"),
             comfort_floor=extra.get("comfort_floor_c"),

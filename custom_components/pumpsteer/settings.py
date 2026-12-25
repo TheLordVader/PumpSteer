@@ -33,9 +33,6 @@ def signal_limit(cfg: dict) -> float:
 # === SUMMER / PRECOOL SETTINGS ===
 PRECOOL_LOOKAHEAD: Final[int] = 24
 PRECOOL_MARGIN: Final[float] = 3.0
-# These legacy constants are no longer used by sensor.py
-# WINTER_BRAKE_TEMP_OFFSET: Final[float] = 10.0
-# WINTER_BRAKE_THRESHOLD: Final[float] = 7.0
 
 # === PI CONTROLLER ===
 PID_KP: Final[float] = 2.4
@@ -45,7 +42,7 @@ PID_INTEGRAL_CLAMP: Final[float] = 6
 PID_OUTPUT_CLAMP: Final[float] = 12
 
 # === PRICE CLASSIFICATION ===
-# Default thresholds use P30/P80 and a 72-hour trailing history window.
+# Daily P30/P80 from the validated local price day.
 # cheap     = below P30
 # normal    = P30 to P80
 # expensive = above P80
@@ -55,13 +52,6 @@ MIN_SAMPLES_FOR_CLASSIFICATION: Final[int] = 5
 ABSOLUTE_CHEAP_LIMIT: Final[float] = (
     0.50  # SEK/kWh — always cheap regardless of history
 )
-MAX_PRICE_WARNING_THRESHOLD: Final[float] = 3.0
-
-# Hybrid threshold weights.
-# History gives stability across days.
-# Horizon gives better adaptation to today's / tomorrow's price profile.
-HISTORY_WEIGHT: Final[float] = 0.50
-HORIZON_WEIGHT: Final[float] = 0.50
 
 # === COMFORT FLOOR PER AGGRESSIVENESS ===
 # How many °C below target each level tolerates before releasing the brake
@@ -149,12 +139,6 @@ OHMIGO_DEFAULT_INTERVAL_MINUTES: Final[float] = 5.0
 
 # Hysteresis: treat values within this range as unchanged; due keepalive pushes are still sent.
 OHMIGO_HYSTERESIS_C: Final[float] = 0.2
-
-# === SANITY BOUNDS ===
-MIN_REASONABLE_TEMP: Final[float] = -30.0
-MAX_REASONABLE_TEMP: Final[float] = 30.0
-MIN_REASONABLE_PRICE: Final[float] = -2.0
-MAX_REASONABLE_PRICE: Final[float] = 15.0
 
 # === PUMP LOG ===
 PUMP_LOG_ENABLED: Final[bool] = True

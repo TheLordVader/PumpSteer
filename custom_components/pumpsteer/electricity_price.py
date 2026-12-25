@@ -1,4 +1,4 @@
-import logging
+import math
 from typing import List, NamedTuple
 
 from .settings import (
@@ -7,7 +7,6 @@ from .settings import (
     PRICE_PERCENTILE_EXPENSIVE,
 )
 
-_LOGGER = logging.getLogger(__name__)
 
 PRICE_CHEAP = "cheap"
 PRICE_NORMAL = "normal"
@@ -65,84 +64,29 @@ def compute_price_thresholds(
     return p30, p80
 
 
-class PriceCacheTransition(NamedTuple):
-    """A new cache snapshot, without changing the input snapshot."""
+class PriceThresholds(NamedTuple):
+    """Thresholds stay fixed per local day and source, including the midnight grace."""
 
-    p30: float
-    p80: float
-    date: str | None
-    entity_id: str | None
-    refreshed: bool
+    date: str | None = None
+    entity_id: str | None = None
+    p30: float = 0.0
+    p80: float = 0.0
 
-
-def price_cache_refresh_due(
-    *, now, entity_id, today_prices, cached_date, cached_entity_id
-) -> bool:
-    """Follow the same daily and midnight-grace rule as the live controller."""
-    date = now.strftime("%Y-%m-%d")
-    changed = (
-        cached_date is None or cached_entity_id != entity_id or cached_date != date
-    )
-    return bool(today_prices) and changed and not (now.hour == 0 and now.minute < 15)
-
-
-def price_cache_transition(
-    *,
-    now,
-    entity_id,
-    today_prices,
-    cached_date,
-    cached_entity_id,
-    cached_p30,
-    cached_p80,
-    thresholds=None,
-):
-    """Return daily thresholds without I/O; inputs must already be qualified.
-
-    ``thresholds`` lets live pass the result of the existing asynchronous
-    threshold entrypoint. Replay omits it and uses the same percentile core.
-    """
-    due = price_cache_refresh_due(
-        now=now,
-        entity_id=entity_id,
-        today_prices=today_prices,
-        cached_date=cached_date,
-        cached_entity_id=cached_entity_id,
-    )
-    if not due:
-        return PriceCacheTransition(
-            cached_p30, cached_p80, cached_date, cached_entity_id, False
+    def updated(self, now, entity_id, today_prices):
+        date = now.date().isoformat()
+        if (
+            not today_prices
+            or (self.date == date and self.entity_id == entity_id)
+            or (now.hour == 0 and now.minute < 15)
+        ):
+            return self
+        p30, p80 = compute_price_thresholds([], today_prices)
+        return PriceThresholds(
+            date,
+            entity_id,
+            p30 if math.isfinite(p30) else 0.0,
+            p80 if math.isfinite(p80) else 0.0,
         )
-    p30, p80 = (
-        compute_price_thresholds([], today_prices) if thresholds is None else thresholds
-    )
-    return PriceCacheTransition(p30, p80, now.strftime("%Y-%m-%d"), entity_id, True)
-
-
-async def async_get_price_thresholds(
-    current_prices: List[float],
-) -> tuple[float, float]:
-    """Compute P30/P80 thresholds from today's prices only.
-
-    Thresholds are relative to the current day's price spread, consistent with
-    how Ngenic/Tibber classify prices. Caching per calendar day in sensor.py
-    ensures they remain stable within the day and refresh at midnight.
-    """
-    if not current_prices:
-        return 0.0, 0.0
-    p30, p80 = compute_price_thresholds([], current_prices)
-    _LOGGER.debug(
-        "Price thresholds: P30=%.3f P80=%.3f (from %d today prices)",
-        p30,
-        p80,
-        len(current_prices),
-    )
-    return p30, p80
-
-
-def price_category_index(category: str) -> int:
-    """Return numeric index for a price category (higher = more expensive)."""
-    return {PRICE_CHEAP: 0, PRICE_NORMAL: 1, PRICE_EXPENSIVE: 2}.get(category, 1)
 
 
 def filter_short_peaks(
@@ -151,7 +95,6 @@ def filter_short_peaks(
     min_duration_minutes: int = 30,
 ) -> List[str]:
     """Replace expensive spikes shorter than min_duration with surrounding category."""
-    import math
 
     if not categories or interval_minutes <= 0:
         return list(categories)

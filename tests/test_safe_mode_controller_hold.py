@@ -364,3 +364,24 @@ def test_two_short_restarts_preserve_saturated_pi_in_pure_pi(monkeypatch):
         sensor, states = _restarted(monkeypatch, saved)
         sensor._config_entry.options["aggressiveness"] = 0
         states["sensor.indoor"].state = "22"
+
+
+@pytest.mark.parametrize(
+    ("day", "count"), [(datetime(2026, 3, 29), 92), (datetime(2026, 10, 25), 100)]
+)
+@pytest.mark.parametrize("timestamps", [False, True])
+def test_heps_uses_verified_absolute_slots_over_dst(day, count, timestamps):
+    today = _day(day, timestamps=timestamps)
+    tomorrow = _day(day + timedelta(days=1), offset=4, timestamps=timestamps)
+    sensor = _price_sensor(today, tomorrow)
+    sensor._control_strategy = "heps"
+    now = day.replace(hour=12, tzinfo=STOCKHOLM)
+    prices, _, _, slot = _prices(sensor, now)
+    assert len(prices) == count + 96
+    assert sensor._heps_intervals[slot].start == now
+    assert [i.price for i in sensor._heps_intervals] == prices
+    for iv, raw in zip(
+        sensor._heps_intervals, _day(day) + _day(day + timedelta(days=1)), strict=True
+    ):
+        assert iv.start == datetime.fromisoformat(raw["start"])
+        assert iv.end == datetime.fromisoformat(raw["end"])

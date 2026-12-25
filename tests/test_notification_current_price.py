@@ -68,10 +68,6 @@ def test_current_price_comes_from_same_snapshot_and_slot(monkeypatch):
     sensor = _make_sensor()
     now = datetime(2026, 9, 29, 10, 15, tzinfo=timezone.utc)
 
-    async def fake_thresholds(_prices):
-        return 0.50, 2.00
-
-    monkeypatch.setattr(sensor_module, "async_get_price_thresholds", fake_thresholds)
     monkeypatch.setattr(sensor_module, "detect_price_interval_minutes", lambda _: 15)
     monkeypatch.setattr(
         sensor_module,
@@ -157,3 +153,44 @@ def test_preheating_notification_without_price_keeps_useful_message():
     assert (
         _notification_content("preheating", state) == MODE_NOTIFICATIONS["preheating"]
     )
+
+
+def test_one_snapshot_per_source_even_with_unit_and_tomorrow(monkeypatch):
+    sensor = _make_sensor()
+    now = datetime(2026, 9, 29, 10, 15, tzinfo=timezone.utc)
+    get = sensor.hass.states.get
+    reads = []
+
+    def read(key):
+        reads.append(key)
+        return get(key)
+
+    monkeypatch.setattr(sensor.hass.states, "get", read)
+    cfg = sensor._cfg()
+    asyncio.run(sensor._get_prices(cfg, now))
+    assert reads == ["sensor.price", "sensor.price_tomorrow"]
+    reads.clear()
+    cfg.pop("price_tomorrow_entity")
+    asyncio.run(sensor._get_prices(cfg, now))
+    assert reads == ["sensor.price"]
+
+
+def test_thresholds_hold_while_current_slot_reprices_and_refresh_after_grace():
+    sensor = _make_sensor()
+    cfg = sensor._cfg()
+
+    def read(day, hour, minute, price):
+        now = datetime(2026, 9, day, hour, minute, tzinfo=timezone.utc)
+        sensor.hass.states._mapping[cfg["electricity_price_entity"]] = _DummyState(
+            str(price), {"today": [price] * 96}
+        )
+        asyncio.run(sensor._get_prices(cfg, now))
+        assert sensor._current_price == price
+        return sensor._base_attrs(20, 21, 5, "normal", 3)["p80"]
+
+    assert read(29, 12, 0, 1) == 1
+    assert read(29, 12, 1, 2) == 1
+    assert read(30, 0, 14, 3) == 1
+    assert read(30, 0, 15, 4) == 4
+    cfg["electricity_price_entity"] = "sensor.other"
+    assert read(30, 0, 16, 5) == 5

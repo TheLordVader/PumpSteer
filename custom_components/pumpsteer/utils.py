@@ -11,7 +11,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.typing import StateType
 from homeassistant.util import dt as dt_util
 
-from .settings import MAX_REASONABLE_TEMP, MIN_REASONABLE_TEMP
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -62,29 +61,6 @@ def safe_float(
         return f
     except (TypeError, ValueError, OverflowError):
         return None
-
-
-def get_state(
-    hass: HomeAssistant,
-    entity_id: str,
-    default: Optional[str] = None,
-) -> Optional[str]:
-    """Get entity state, returning default if unavailable/unknown."""
-    if not entity_id or not isinstance(entity_id, str):
-        return default
-    entity = hass.states.get(entity_id)
-    if not entity:
-        _LOGGER.debug("Entity not found: %s", entity_id)
-        return default
-    if entity.state in {
-        STATE_UNAVAILABLE,
-        STATE_UNKNOWN,
-        "unavailable",
-        "unknown",
-        None,
-    }:
-        return default
-    return entity.state
 
 
 TEMPERATURE_TIME = "temperature_reported_at"
@@ -166,48 +142,6 @@ def temperature_from_state(entity):
     if attrs.get("restored") or attrs.get("unit_of_measurement") not in CELSIUS_UNITS:
         return None
     return safe_float(getattr(entity, "state", None), -50, 60)
-
-
-def get_attr(
-    hass: HomeAssistant,
-    entity_id: str,
-    attribute: str,
-    default: Any = None,
-) -> Any:
-    """Get entity attribute."""
-    if not entity_id or not attribute:
-        return default
-    entity = hass.states.get(entity_id)
-    if not entity or not entity.attributes:
-        return default
-    return entity.attributes.get(attribute, default)
-
-
-def safe_parse_temperature_forecast(
-    csv: str,
-    max_hours: Optional[int] = None,
-) -> Optional[List[float]]:
-    """Parse comma-separated temperature forecast string."""
-    if not csv or not isinstance(csv, str):
-        return None
-    parts = [t.strip() for t in csv.split(",") if t.strip()]
-    if not parts:
-        return None
-    if max_hours and max_hours > 0:
-        parts = parts[:max_hours]
-    temps = []
-    for p in parts:
-        try:
-            t = float(p)
-            if not math.isfinite(t):
-                continue
-            if MIN_REASONABLE_TEMP <= t <= MAX_REASONABLE_TEMP:
-                temps.append(t)
-            else:
-                _LOGGER.debug("Ignoring out-of-range forecast temp: %s", t)
-        except (ValueError, TypeError):
-            continue
-    return temps if temps else None
 
 
 def detect_price_interval_minutes(prices: List[Any]) -> int:
