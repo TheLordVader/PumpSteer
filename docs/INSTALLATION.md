@@ -18,6 +18,27 @@ nav_order: 2
 
 ## Fork upgrades and rollback
 
+**Obligatoriskt vid installation och återgång.** Förvara både gamla och nya
+kopior utanför HA:s konfigurationskatalog. Även dolda kataloger och länkar
+under custom_components kan ge dubbla manifest. Kontrollera befintlig version
+före byte och målversion före varje start. Avbryt vid fel.
+
+**Required before switching and before starting Core in either direction.**
+Keep staging, rollback and backup trees outside the HA configuration directory.
+With Core stopped, replace the complete integration. Verify file hashes against
+the approved revision and run the read-only gate from the reviewed checkout
+using Python 3.12+ on the host that can see the full installation. Use the
+expected version for each step, including the previous version on rollback.
+
+```sh
+python3 -B scripts/check_installation.py /config/custom_components 3.5.0-beta.5
+```
+
+A nonzero exit blocks startup. Resolve the cause and repeat the check.
+Also run the regular Core configuration check. It can pass even when two
+directories declare the same integration domain. Confirm the loaded version,
+state, receiver and physical feedback after starting.
+
 **Svenska.** Spara hela den befintliga integrationsmappen och en HA-backup före ett godkänt byte. Ersätt hela mappen efter uppackning i separat katalog. Gamla Pythonmoduler kan annars ligga kvar. Behåll val av Base eller HEPS. Från 3.5.0-beta.1 får tidigare Adaptive Base vanlig Base. Se [övergång och återgång](review/3.5.0-beta.1/README.md). Kontrollera källor, temperaturer, styrsignal och mottagare. Vid återgång till avvecklad inlärning behövs även den tidigare säkerhetskopian.
 
 **English.** Back up Home Assistant and the installed directory before an approved change. Extract separately and replace the entire integration directory to avoid stale modules. Verify the selected strategy, sources, temperatures, output and receiver. For an exact rollback recover the previous directory and corresponding PumpSteer registry, restore state and Store records from the backup. Preserve unrelated integrations.
