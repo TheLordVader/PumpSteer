@@ -1,0 +1,101 @@
+"""Cross-cycle regressions with actual quarter prices, HA fixtures and JSON restore."""
+
+import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from homeassistant.helpers import restore_state
+from test_adaptive_storage import boot
+from test_safe_mode_output import setup_sensor  # noqa: F401
+
+from custom_components.pumpsteer.sensor import PumpSteerSensor
+
+HIGH = [1.33] * 2 + [1.0] * 94
+
+
+@pytest.fixture
+def run(request, monkeypatch):
+    base, states, clock = request.getfixturevalue("setup_sensor")
+    monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
+    entry = base._config_entry
+    entry.options.update(
+        control_strategy="heps",
+        aggressiveness=3,
+        house_inertia=2,
+        target_temperature=18.0,
+        summer_threshold=15.0,
+        max_simulated_outdoor_temperature=15.0,
+        ohmigo_interval_minutes=1,
+        outdoor_temp_entity_2="sensor.backup",
+        indoor_temp_entity_2="sensor.second",
+    )
+    entry.options.pop("modbus_service")
+    states["number.ohmigo_test"].attributes.update(
+        step=0.1, min=-40, max=40, unit_of_measurement="°C"
+    )
+    start = datetime(2026, 12, 22, tzinfo=UTC)
+    clock[0] = start
+
+    def cycle(m, prices=None, primary=2, second=18.4, indoor=18.4, unit="SEK/kWh"):
+        clock[0] = start + timedelta(minutes=m)
+        for k, v in {
+            "indoor": indoor,
+            "outdoor": primary,
+            "backup": 2,
+            "second": second,
+        }.items():
+            states["sensor." + k] = SimpleNamespace(
+                state=str(v), attributes={}, last_reported=clock[0]
+            )
+        states["sensor.price"] = SimpleNamespace(
+            state="1",
+            attributes={"today": prices or [1.0] * 96, "unit_of_measurement": unit},
+            last_reported=clock[0],
+        )
+        asyncio.run(cycle.sensor.async_update())
+        return cycle.sensor.extra_state_attributes
+
+    def save():
+        return json.loads(json.dumps(cycle.sensor.extra_restore_state_data.as_dict()))
+
+    def restart():
+        data = save()
+        cycle.sensor = PumpSteerSensor(base.hass, entry)
+        boot(cycle.sensor, monkeypatch, data)
+
+    cycle.sensor = PumpSteerSensor(base.hass, entry)
+    cycle.save = save
+    cycle.restart = restart
+    return cycle
+
+
+def test_transient_backup_does_not_consume_primary_memory(run):
+    run.sensor._pi.restore_integral(-6)
+    run(0)
+    run.restart()
+    assert (
+        run(1, primary="unavailable", indoor="unavailable", second="unavailable")[
+            "mode"
+        ]
+        == "safe_mode"
+    )
+    assert run(2)["pi_i_term"] > -1
+    assert run(3)["pi_i_term"] == -6
+    assert run.sensor.state == 9.0
+
+
+@pytest.mark.parametrize("elapsed,restore", [(30, True), (30.01, False)])
+def test_partial_before_stop_keeps_original_deadline(run, elapsed, restore):
+    run.sensor._pi.restore_integral(-6)
+    run(0)
+    saved = run.save()
+    run(2, second="unavailable")
+    assert run.save()["last_control_t"] == saved["last_control_t"]
+    run.restart()
+    run(10, second="unavailable")
+    run.restart()
+    result = run(elapsed, [2.5] * 8 + [1.0] * 88)
+    assert (result["pi_i_term"] == -6) == restore
+    assert result["heps_applied_strength"] > 0

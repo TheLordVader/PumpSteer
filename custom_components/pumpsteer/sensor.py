@@ -1738,9 +1738,19 @@ class PumpSteerSensor(RestoreEntity):
             return
         if not self._temperature_cycle.complete_indoor:
             return
-        self._resume_from = None
         saved = self._control_memory
         basis = self._control_basis(cfg, target, aggressiveness)
+        # A temporary fallback (including the primary's two-cycle return)
+        # cannot validate a primary snapshot. Run live, never import across
+        # sources, and let the original deadline expire without renewal.
+        if (
+            basis != saved.get("control_basis")
+            and self._temperature_cycle.outdoor_entity
+            == cfg.get("outdoor_temp_entity_2")
+            and saved.get("control_basis")
+        ):
+            return
+        self._resume_from = None
         raw = saved.get("pi_integral")
         clamp = float(cfg.get("pid_integral_clamp", PID_INTEGRAL_CLAMP))
         integral = safe_float(raw, -clamp, clamp) if type(raw) in (float, int) else None
@@ -4894,10 +4904,17 @@ class PumpSteerSensor(RestoreEntity):
             log_event("SAFE_MODE_EXIT", new_mode=mode)
             self._safe_mode_warned = False
         self._resume_brake = 0.0
-        if not self._resume_from:
+        # Live control can run with fewer rooms. The persisted PI tuple
+        # belongs to the last complete observation, including its timestamp.
+        if (
+            not self._resume_from
+            and self._temperature_cycle
+            and self._temperature_cycle.complete_indoor
+        ):
             self._control_memory = {
+                _RESTORE_LAST_CONTROL_T: now.isoformat(),
                 "control_basis": self._control_basis(
-                    self._cfg(),
+                    cfg,
                     extra.get("target_temperature"),
                     extra.get("aggressiveness"),
                 ),
