@@ -86,7 +86,7 @@ class SavingsEstimator:
         if previous is None:
             return 0.0
 
-        raw_dt_s = (sample.now - previous).total_seconds()
+        raw_dt_s = sample.now.timestamp() - previous.timestamp()
         if raw_dt_s <= 0:
             return 0.0
         wall_dt_hours = raw_dt_s / 3600.0

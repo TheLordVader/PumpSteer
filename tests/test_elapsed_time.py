@@ -121,3 +121,39 @@ def test_sensor_matches_same_absolute_prices(request, pivot, preheat):
         assert local[-5][1] > 0.8 and local[0][0] == 0
         assert local[45][1] == 0 and local[45][2] < 4
     assert local == reference
+
+
+@pytest.mark.parametrize("pivot", [SPRING, FALL])
+def test_reporting_and_savings_use_real_minutes(pivot):
+    from custom_components.pumpsteer.savings import SavingsEstimator, SavingsSample
+    from custom_components.pumpsteer.telemetry import read_state_timing
+    from custom_components.pumpsteer.temperature_inputs import report_cutoff
+
+    def at(m):
+        return (pivot + timedelta(minutes=m)).astimezone(ZONE)
+
+    now = at(0)
+    report = at(-1)
+    state = SimpleNamespace(
+        state="on", attributes={}, last_reported=report, last_changed=at(-3)
+    )
+    hass = SimpleNamespace(states={"sensor.test": state})
+    assert read_state_timing(hass, "sensor.test", now, at(-2))[1:] == (
+        60.0,
+        180.0,
+        True,
+    )
+    state.last_reported = now
+    assert not read_state_timing(hass, "sensor.test", report, None)[3]
+    assert (
+        report_cutoff({}, now, at(-4), outdoor=False).timestamp() == at(-4).timestamp()
+    )
+    assert report_cutoff({}, now, at(-5), outdoor=False) is None
+    est = SavingsEstimator()
+    for tick in (report, now):
+        est.update(
+            SavingsSample(
+                now=tick, offset_c=5, price=2, reference_price=1, kwh_per_c_hour=0.1
+            )
+        )
+    assert est.total == pytest.approx(0.5 / 60)

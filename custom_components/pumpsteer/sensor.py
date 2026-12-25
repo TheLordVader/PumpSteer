@@ -676,7 +676,7 @@ class PumpSteerSensor(RestoreEntity):
             fired
             if isinstance(fired, datetime)
             and fired.utcoffset() is not None
-            and fired <= now
+            and fired.timestamp() <= now.timestamp()
             else now
         )
         self._zone_controller.started_at = self._temperature_reported_after

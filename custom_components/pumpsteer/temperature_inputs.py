@@ -36,8 +36,9 @@ def uses_source_limits(cfg):
 
 def report_cutoff(cfg, now, started, *, outdoor, require_age=False):
     """Bound HA receipt age independently of the time of physical measurement."""
-    if started is not None and now - started >= timedelta(
-        minutes=STARTUP_REPORT_GRACE_MINUTES
+    if (
+        started is not None
+        and now.timestamp() - started.timestamp() >= STARTUP_REPORT_GRACE_MINUTES * 60
     ):
         started = None
     default = 360

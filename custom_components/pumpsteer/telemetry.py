@@ -44,17 +44,21 @@ def read_state_timing(
         or getattr(st, "last_updated", None)
         or getattr(st, "last_changed", None)
     )
+    now_ts = now.timestamp()
     if (
         not isinstance(last_rep, datetime)
         or last_rep.utcoffset() is None
-        or last_rep > now
-        or (reported_after is not None and last_rep <= reported_after)
+        or last_rep.timestamp() > now_ts
+        or (
+            reported_after is not None
+            and last_rep.timestamp() <= reported_after.timestamp()
+        )
     ):
         return st, 0.0, 0.0, False
-    age_s = (now - last_rep).total_seconds()
+    age_s = now_ts - last_rep.timestamp()
     last_chg = getattr(st, "last_changed", None)
     unch_s = (
-        max(0.0, (now - last_chg).total_seconds())
+        max(0.0, now_ts - last_chg.timestamp())
         if isinstance(last_chg, datetime) and last_chg.utcoffset() is not None
         else 0.0
     )
