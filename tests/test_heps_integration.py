@@ -332,7 +332,7 @@ def test_heps_resets_state_on_error_and_strategy_switch_preserving_base_restore(
     sensor._heps_preheat_used_minutes = 30.0
     sensor._heps_had_preheat = True
 
-    # Unexpected error during _do_update() must clear HEPS state
+    # Unexpected error during _do_update() clears transient HEPS state and orphaned budget.
     monkeypatch.setattr(
         sensor, "_do_update", AsyncMock(side_effect=RuntimeError("boom"))
     )
@@ -341,6 +341,19 @@ def test_heps_resets_state_on_error_and_strategy_switch_preserving_base_restore(
     assert sensor._heps_last_t is None
     assert sensor._heps_preheat_used_minutes == 0.0
     assert sensor._heps_had_preheat is False
+
+    # A valid future peak budget survives an internal update error while runtime state clears.
+    sensor._heps_applied = 0.65
+    sensor._heps_last_t = clock[0]
+    sensor._heps_preheat_block_start = clock[0] + timedelta(hours=2)
+    sensor._heps_preheat_block_end = clock[0] + timedelta(hours=3)
+    sensor._heps_preheat_used_minutes = 30.0
+    sensor._heps_had_preheat = True
+    asyncio.run(sensor.async_update())
+    assert sensor._heps_applied == 0.0
+    assert sensor._heps_last_t is None
+    assert sensor._heps_had_preheat is False
+    assert sensor._heps_preheat_used_minutes == 30.0
 
     # Switching heps -> base -> heps resets HEPS and Base ramp state cleanly
     sensor2, states2, clock2 = _setup_heps(request, monkeypatch, preheat_on=False)

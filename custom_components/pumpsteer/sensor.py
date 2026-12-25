@@ -57,6 +57,7 @@ from .const import (
     STRATEGY_HEPS,
 )
 from .control import PIController
+from .control_memory import SAFE_MODE_STATE_HOLD_SECONDS, ControlMemory
 from .control_ramps import (
     BRAKE_RAMP_MAX_DT_SECONDS as _BRAKE_RAMP_MAX_DT_SECONDS,
     HEPS_SLEW_MAX_DT_SECONDS as _HEPS_SLEW_MAX_DT_SECONDS,
@@ -69,7 +70,6 @@ from .price_planner import (
     HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2,
     HEPS_ETA_COP,
     PriceInterval,
-    blocks_overlap,
     build_heps_price_plan,
     effective_window_solar_wm2,
     estimate_solar_wm2,
@@ -147,7 +147,6 @@ from .utils import (
 _LOGGER = logging.getLogger(__name__)
 
 DOMAIN = "pumpsteer"
-SAFE_MODE_STATE_HOLD_SECONDS = 1800.0
 
 # Operating modes.
 MODE_SUMMER = "summer_mode"
@@ -160,12 +159,6 @@ MODE_PI = "normal"
 MODE_HOLIDAY = "holiday"
 MODE_ERROR = "error"
 MODE_SAFE = "safe_mode"
-
-_RESTORE_BRAKE_RAMP = "brake_ramp"
-_RESTORE_BRAKE_LAST_T = "brake_last_t"
-_RESTORE_BRAKE_LAST_EXPENSIVE_T = "brake_last_expensive_t"
-_RESTORE_WAS_BRAKING = "was_braking_last_cycle"
-_RESTORE_LAST_CONTROL_T = "last_control_t"
 
 
 class PumpSteerSensor(RestoreEntity):
@@ -253,35 +246,9 @@ class PumpSteerSensor(RestoreEntity):
         self._weather_cache = WeatherCache()
         self._last_forecast_points: List[Any] = []
         self._last_pi_result = None
-
-        self._brake_ramp: float = 0.0
-        self._preheat_ramp: float = 0.0
-        self._preheat_last_t: Optional[datetime] = None
-        self._brake_last_t: Optional[datetime] = None
-        self._brake_last_expensive_t: Optional[datetime] = None
-        self._heps_applied: float = 0.0
-        self._heps_actively_braking: bool = False
-        self._heps_last_t: Optional[datetime] = None
+        self._memory = ControlMemory()
         self._heps_intervals: List[PriceInterval] = []
-        self._heps_preheat_block_start: Optional[datetime] = None
-        self._heps_preheat_block_end: Optional[datetime] = None
-        self._heps_preheat_used_minutes: float = 0.0
-        self._heps_preheat_budget_last_t: Optional[datetime] = None
-        self._heps_had_preheat: bool = False
-        self._heps_savings_reference_price: Optional[float] = None
-        self._heps_savings_shift_efficiency: float = HEPS_ETA_COP
-        self._heps_last_preheat_block_price: Optional[float] = None
-        self._heps_last_preheat_shift_efficiency: float = HEPS_ETA_COP
         self._control_strategy: str = self._control_strategy_mode(self._cfg())
-
-        # Track whether the previous control cycle had active braking.
-        # Used to trigger a thermal-model fit only when a brake phase has ended.
-        self._was_braking_last_cycle: bool = False
-        self._last_control_t: Optional[datetime] = None
-        self._control_memory = {}
-        self._resume_from = None
-        self._controller_held = False
-        self._restored_ramp_pending = False
         self._thresholds = PriceThresholds()
         self._current_price: Optional[float] = None
         self._current_price_unit: Optional[str] = None
@@ -367,6 +334,175 @@ class PumpSteerSensor(RestoreEntity):
     def should_poll(self) -> bool:
         return True
 
+    # Compatibility accessors delegating to ControlMemory for existing tests.
+    @property
+    def _control_memory(self) -> Dict[str, Any]:
+        return self._memory.snapshot
+
+    @_control_memory.setter
+    def _control_memory(self, value: Dict[str, Any]) -> None:
+        self._memory.snapshot = value
+
+    @property
+    def _resume_from(self) -> Optional[datetime]:
+        return self._memory.resume_from
+
+    @_resume_from.setter
+    def _resume_from(self, value: Optional[datetime]) -> None:
+        self._memory.resume_from = value
+
+    @property
+    def _last_control_t(self) -> Optional[datetime]:
+        return self._memory.last_control_t
+
+    @_last_control_t.setter
+    def _last_control_t(self, value: Optional[datetime]) -> None:
+        self._memory.last_control_t = value
+
+    @property
+    def _controller_held(self) -> bool:
+        return self._memory.controller_held
+
+    @_controller_held.setter
+    def _controller_held(self, value: bool) -> None:
+        self._memory.controller_held = value
+
+    @property
+    def _restored_ramp_pending(self) -> bool:
+        return self._memory.restored_ramp_pending
+
+    @_restored_ramp_pending.setter
+    def _restored_ramp_pending(self, value: bool) -> None:
+        self._memory.restored_ramp_pending = value
+
+    @property
+    def _brake_ramp(self) -> float:
+        return self._memory.brake_ramp
+
+    @_brake_ramp.setter
+    def _brake_ramp(self, value: float) -> None:
+        self._memory.brake_ramp = value
+
+    @property
+    def _brake_last_t(self) -> Optional[datetime]:
+        return self._memory.brake_last_t
+
+    @_brake_last_t.setter
+    def _brake_last_t(self, value: Optional[datetime]) -> None:
+        self._memory.brake_last_t = value
+
+    @property
+    def _brake_last_expensive_t(self) -> Optional[datetime]:
+        return self._memory.brake_last_expensive_t
+
+    @_brake_last_expensive_t.setter
+    def _brake_last_expensive_t(self, value: Optional[datetime]) -> None:
+        self._memory.brake_last_expensive_t = value
+
+    @property
+    def _preheat_ramp(self) -> float:
+        return self._memory.preheat_ramp
+
+    @_preheat_ramp.setter
+    def _preheat_ramp(self, value: float) -> None:
+        self._memory.preheat_ramp = value
+
+    @property
+    def _was_braking_last_cycle(self) -> bool:
+        return self._memory.was_braking_last_cycle
+
+    @_was_braking_last_cycle.setter
+    def _was_braking_last_cycle(self, value: bool) -> None:
+        self._memory.was_braking_last_cycle = value
+
+    @property
+    def _heps_applied(self) -> float:
+        return self._memory.heps_applied
+
+    @_heps_applied.setter
+    def _heps_applied(self, value: float) -> None:
+        self._memory.heps_applied = value
+
+    @property
+    def _heps_actively_braking(self) -> bool:
+        return self._memory.heps_actively_braking
+
+    @_heps_actively_braking.setter
+    def _heps_actively_braking(self, value: bool) -> None:
+        self._memory.heps_actively_braking = value
+
+    @property
+    def _heps_last_t(self) -> Optional[datetime]:
+        return self._memory.heps_last_t
+
+    @_heps_last_t.setter
+    def _heps_last_t(self, value: Optional[datetime]) -> None:
+        self._memory.heps_last_t = value
+
+    @property
+    def _heps_had_preheat(self) -> bool:
+        return self._memory.heps_had_preheat
+
+    @_heps_had_preheat.setter
+    def _heps_had_preheat(self, value: bool) -> None:
+        self._memory.heps_had_preheat = value
+
+    @property
+    def _heps_preheat_block_start(self) -> Optional[datetime]:
+        return self._memory.preheat_budget.block_start
+
+    @_heps_preheat_block_start.setter
+    def _heps_preheat_block_start(self, value: Optional[datetime]) -> None:
+        self._memory.preheat_budget.block_start = value
+
+    @property
+    def _heps_preheat_block_end(self) -> Optional[datetime]:
+        return self._memory.preheat_budget.block_end
+
+    @_heps_preheat_block_end.setter
+    def _heps_preheat_block_end(self, value: Optional[datetime]) -> None:
+        self._memory.preheat_budget.block_end = value
+
+    @property
+    def _heps_preheat_used_minutes(self) -> float:
+        return self._memory.preheat_budget.used_minutes
+
+    @_heps_preheat_used_minutes.setter
+    def _heps_preheat_used_minutes(self, value: float) -> None:
+        self._memory.preheat_budget.used_minutes = value
+
+    @property
+    def _heps_savings_reference_price(self) -> Optional[float]:
+        return self._memory.heps_savings_reference_price
+
+    @_heps_savings_reference_price.setter
+    def _heps_savings_reference_price(self, value: Optional[float]) -> None:
+        self._memory.heps_savings_reference_price = value
+
+    @property
+    def _heps_savings_shift_efficiency(self) -> float:
+        return self._memory.heps_savings_shift_efficiency
+
+    @_heps_savings_shift_efficiency.setter
+    def _heps_savings_shift_efficiency(self, value: float) -> None:
+        self._memory.heps_savings_shift_efficiency = value
+
+    @property
+    def _heps_last_preheat_block_price(self) -> Optional[float]:
+        return self._memory.heps_last_preheat_block_price
+
+    @_heps_last_preheat_block_price.setter
+    def _heps_last_preheat_block_price(self, value: Optional[float]) -> None:
+        self._memory.heps_last_preheat_block_price = value
+
+    @property
+    def _heps_last_preheat_shift_efficiency(self) -> float:
+        return self._memory.heps_last_preheat_shift_efficiency
+
+    @_heps_last_preheat_shift_efficiency.setter
+    def _heps_last_preheat_shift_efficiency(self, value: float) -> None:
+        self._memory.heps_last_preheat_shift_efficiency = value
+
     def _thermal_restore_attributes(self):
         model = self._thermal_model
         return {
@@ -393,9 +529,6 @@ class PumpSteerSensor(RestoreEntity):
         """Snapshot controller memory and independent restore payloads."""
         from homeassistant.helpers.restore_state import ExtraStoredData
 
-        # A partial cycle advances the live clock, never the saved observation.
-        last_control = self._resume_from or self._last_control_t
-        memory = self._control_memory
         thermal = self._thermal_restore_attributes()
         thermal["thermal_clean_sessions_json"] = json.dumps(
             self._thermal_model.export_clean_sessions()
@@ -416,33 +549,10 @@ class PumpSteerSensor(RestoreEntity):
         zones = zone_restore_data(self._zone_diagnostics or self._zone_restore)
 
         receiver = declared_receiver(self.hass, self._config_entry)
-        budget = {}
-        if (
-            self._heps_preheat_used_minutes > 0
-            and self._heps_preheat_block_start
-            and self._heps_preheat_block_end
-        ):
-            budget = {
-                "heps_peak_start": self._heps_preheat_block_start.isoformat(),
-                "heps_peak_end": self._heps_preheat_block_end.isoformat(),
-                "heps_used_minutes": self._heps_preheat_used_minutes,
-            }
-
         snapshot = {
-            **memory,
-            _RESTORE_LAST_CONTROL_T: memory.get(_RESTORE_LAST_CONTROL_T)
-            or (last_control.isoformat() if last_control else None),
-            _RESTORE_WAS_BRAKING: self._was_braking_last_cycle,
-            _RESTORE_BRAKE_RAMP: self._brake_ramp,
-            _RESTORE_BRAKE_LAST_T: self._brake_last_t.isoformat()
-            if self._brake_last_t
-            else None,
-            _RESTORE_BRAKE_LAST_EXPENSIVE_T: self._brake_last_expensive_t.isoformat()
-            if self._brake_last_expensive_t
-            else None,
+            **self._memory.export_restore(),
             "thermal_shadow": shadow,
             "thermal_model": thermal,
-            **budget,
         }
         if receiver:
             snapshot["declared_receiver"] = receiver
@@ -525,56 +635,7 @@ class PumpSteerSensor(RestoreEntity):
             restore_receiver(
                 self.hass, self._config_entry, data.get("declared_receiver")
             )
-            # Older timestamps also record pre-brake/precool requests, so they
-            # cannot prove that an expensive braking phase actually occurred.
-            self._was_braking_last_cycle = data.get(_RESTORE_WAS_BRAKING) is True
-            self._brake_ramp = safe_float(data.get(_RESTORE_BRAKE_RAMP), 0, 1) or 0.0
-
-            def saved_time(key):
-                try:
-                    value = datetime.fromisoformat(data[key])
-                    return value if value.utcoffset() is not None else None
-                except (KeyError, ValueError, TypeError, OverflowError):
-                    return None
-
-            self._brake_last_t = saved_time(_RESTORE_BRAKE_LAST_T)
-            self._brake_last_expensive_t = saved_time(_RESTORE_BRAKE_LAST_EXPENSIVE_T)
-            self._last_control_t = (
-                saved_time(_RESTORE_LAST_CONTROL_T)
-                if _RESTORE_LAST_CONTROL_T in data
-                else self._brake_last_t
-            )
-            if (
-                "control_basis" in data
-                and _RESTORE_LAST_CONTROL_T in data
-                and self._last_control_t
-                and self._last_control_t.timestamp() <= now.timestamp()
-            ):
-                self._control_memory = {
-                    key: data.get(key)
-                    for key in (
-                        "control_basis",
-                        "pi_integral",
-                        "preheat_ramp",
-                        "heps_brake",
-                        "heps_block",
-                    )
-                }
-                self._resume_from = self._last_control_t
-            # Restore only spent time. A fresh price plan must qualify any new
-            # output. Never charge the downtime or resume a previous command.
-            if self._control_strategy == STRATEGY_HEPS:
-                start = saved_time("heps_peak_start")
-                end = saved_time("heps_peak_end")
-                used = safe_float(data.get("heps_used_minutes"), 0)
-                if start and end and start < end and now < end and used:
-                    self._heps_preheat_block_start = start
-                    self._heps_preheat_block_end = end
-                    self._heps_preheat_used_minutes = used
-            self._controller_held = True
-            self._restored_ramp_pending = self._control_strategy == STRATEGY_BASE and (
-                self._brake_ramp > 0 or self._was_braking_last_cycle
-            )
+            self._memory.restore_from_extra(data, now, self._control_strategy)
             thermal = data.get("thermal_model")
             if isinstance(thermal, dict):
                 self._attributes.update(
@@ -880,30 +941,15 @@ class PumpSteerSensor(RestoreEntity):
             self._was_braking_last_cycle = False
 
     def _clear_brake(self):
-        self._brake_ramp = 0.0
-        self._brake_last_t = None
-        self._brake_last_expensive_t = None
-        self._was_braking_last_cycle = False
+        self._memory.clear_brake()
 
     def _clear_base_ramps(self):
-        self._clear_brake()
-        self._preheat_ramp = 0.0
-        self._preheat_last_t = None
+        self._memory.clear_base_ramps()
 
-    def _clear_heps_state(self, *, clear_budget: bool = False) -> None:
-        self._heps_applied = 0.0
-        self._heps_actively_braking = False
-        self._heps_last_t = None
-        self._heps_preheat_budget_last_t = None
-        self._heps_savings_reference_price = None
-        self._heps_savings_shift_efficiency = HEPS_ETA_COP
-        self._heps_last_preheat_block_price = None
-        self._heps_last_preheat_shift_efficiency = HEPS_ETA_COP
-        if clear_budget:
-            self._heps_preheat_block_start = None
-            self._heps_preheat_block_end = None
-            self._heps_preheat_used_minutes = 0.0
-            self._heps_had_preheat = False
+    def _clear_heps_state(
+        self, *, clear_budget: bool = False, now: Optional[datetime] = None
+    ) -> None:
+        self._memory.clear_heps_runtime(clear_had_preheat=clear_budget, now=now)
 
     def _handle_strategy_transition(self, strategy: str, now: datetime) -> None:
         """Reset ramp/slew state cleanly when switching between Base and HEPS."""
@@ -911,14 +957,11 @@ class PumpSteerSensor(RestoreEntity):
             return
         self._external_heat.interrupt_replacement()
         self._control_strategy = strategy
-        self._clear_heps_state(clear_budget=True)
+        self._memory.on_strategy_change(now, self._pi)
         self._heps_plan_cache = None
         self._heps_plan_computed_at = None
         self._heps_plan_cached = False
-        self._clear_base_ramps()
         self._bridge_short_dip_active = False
-        self._restored_ramp_pending = False
-        self._pi.restart_clock(now)
 
     def _aggressiveness(self, cfg: Dict[str, Any]) -> int:
         value = self._helper_value_with_fallback(
@@ -1396,7 +1439,7 @@ class PumpSteerSensor(RestoreEntity):
         )
         self._external_heat.observe_composition(None)
         self._thermal_learning_reason = "safe_mode"
-        self._clear_heps_state()
+        self._memory.clear_heps_runtime(now=now)
         if not self._safe_mode_warned:
             _LOGGER.warning(
                 "PumpSteer entered SAFE MODE: %s — optimization paused",
@@ -1407,16 +1450,11 @@ class PumpSteerSensor(RestoreEntity):
         else:
             _LOGGER.debug("PumpSteer safe mode still active: %s", reason)
 
-        if self._controller_state_expired(now):
-            self._reset_controller_state(now)
-            controller_state = "reset"
-        else:
-            # Short outage: freeze controller memory without integrating the
-            # paused interval. Ramps keep their factor; their own dt caps keep
-            # the first step after recovery small.
-            self._pi.restart_clock(now)
-            self._controller_held = True
-            controller_state = "held"
+        controller_state = self._memory.hold_or_reset(
+            now,
+            self._pi,
+            on_discard=self._external_heat.discard_pending_references,
+        )
         self._last_pi_result = None
 
         if outdoor is not None:
@@ -1490,87 +1528,58 @@ class PumpSteerSensor(RestoreEntity):
 
     def _resume_control(self, cfg, target, aggressiveness, now):
         """Consume once, after normal input validation and before any PI preview."""
-        # Partial coverage can run live PI, but cannot establish a changed
-        # composition. Never refresh the original hold from those live cycles.
-        since = self._resume_from.timestamp()
-        elapsed = now.timestamp() - since
-        if not 0 <= elapsed <= SAFE_MODE_STATE_HOLD_SECONDS:
-            self._discard_memory()
-            return
-        if not self._temperature_cycle.complete_indoor:
-            return
-        saved = self._control_memory
-        basis = self._control_basis(cfg, target, aggressiveness)
-        # A temporary fallback (including the primary's two-cycle return)
-        # cannot validate a primary snapshot. Run live, never import across
-        # sources, and let the original deadline expire without renewal.
+        if self._memory.resume_from is None:
+            return None
+
+        def match_heps_block(end, proof):
+            current = self._block_key(now.timestamp(), end)
+            if not current:
+                return False
+            # Last insertion is the slot containing now.
+            key = next(reversed(current[1]))
+            return proof.get(key) == current[1][key]
+
+        previous_snapshot = self._memory.snapshot
+        basis = (
+            self._control_basis(cfg, target, aggressiveness)
+            if self._temperature_cycle.complete_indoor
+            else None
+        )
+        result = self._memory.try_resume(
+            now,
+            complete_indoor=self._temperature_cycle.complete_indoor,
+            is_backup_outdoor=(
+                self._temperature_cycle.outdoor_entity
+                == cfg.get("outdoor_temp_entity_2")
+            ),
+            basis=basis,
+            integral_clamp=float(cfg.get("pid_integral_clamp", PID_INTEGRAL_CLAMP)),
+            strategy=self._control_strategy,
+            pi=self._pi,
+            match_heps_block=match_heps_block,
+            on_discard=self._external_heat.discard_pending_references,
+        )
         if (
-            basis != saved.get("control_basis")
-            and self._temperature_cycle.outdoor_entity
-            == cfg.get("outdoor_temp_entity_2")
-            and saved.get("control_basis")
+            self._memory.resume_from is None
+            and self._memory.snapshot is previous_snapshot
+            and basis
+            and basis == previous_snapshot.get("control_basis")
         ):
-            return
-        self._resume_from = None
-        raw = saved.get("pi_integral")
-        clamp = float(cfg.get("pid_integral_clamp", PID_INTEGRAL_CLAMP))
-        integral = safe_float(raw, -clamp, clamp) if type(raw) in (float, int) else None
-        if not basis or basis != saved.get("control_basis") or integral is None:
-            self._discard_memory()
-            self._clear_brake()
-            return
-        self._pi.restore_integral(integral)
-        self._prev_aggressiveness = aggressiveness
-        if self._control_strategy == STRATEGY_HEPS:
-            brake = saved.get("heps_brake")
-            if type(brake) in (float, int) and 0 < brake <= 1:
-                # Earlier versions only recorded ramp progress. It may follow
-                # a new qualifying plan but can never waive the start test.
-                block = saved.get("heps_block")
-                if isinstance(block, list) and len(block) == 2:
-                    end, proof = block
-                    if (
-                        type(end) in (float, int)
-                        and now.timestamp() < end
-                        and isinstance(proof, dict)
-                    ):
-                        current = self._block_key(now.timestamp(), end)
-                        if current:
-                            # Last insertion is the slot containing now.
-                            key = next(reversed(current[1]))
-                            if proof.get(key) == current[1][key]:
-                                return brake, True
-                return brake, False
-        if self._control_strategy == STRATEGY_BASE:
-            preheat = saved.get("preheat_ramp")
-            if type(preheat) in (float, int):
-                self._preheat_ramp = safe_float(preheat, 0, 1) or 0.0
+            self._prev_aggressiveness = aggressiveness
+        return result
 
     def _discard_memory(self):
-        self._control_memory = {}
-        self._resume_from = None
-        self._external_heat.discard_pending_references()
+        self._memory.discard_pending(self._external_heat.discard_pending_references)
 
     def _reset_controller_state(self, now: datetime) -> None:
         """Clear PI memory and brake/preheat ramps (clean controller start)."""
-        self._discard_memory()
-        self._restored_ramp_pending = False
-        self._pi.reset(now)
-        self._pi_precool_paused = False
-        self._clear_base_ramps()
-        self._controller_held = False
-        self._clear_heps_state(clear_budget=True)
+        self._memory.reset(
+            now, self._pi, on_discard=self._external_heat.discard_pending_references
+        )
 
     def _controller_state_expired(self, now: datetime) -> bool:
         """Return True when safe mode has lasted too long to keep controller memory."""
-        if self._last_control_t is None:
-            return True
-        try:
-            elapsed = now.timestamp() - self._last_control_t.timestamp()
-        except (AttributeError, OverflowError, OSError, ValueError):
-            return True
-        # A large clock jump in either direction cannot prove a short outage.
-        return abs(elapsed) > SAFE_MODE_STATE_HOLD_SECONDS
+        return self._memory.is_expired(now)
 
     def _read_temperature_inputs(self, cfg, *, prefer_backup):
         return read_inputs(
@@ -1858,7 +1867,9 @@ class PumpSteerSensor(RestoreEntity):
                     self._thermal_model.cancel_validation_session()
                     self._thermal_learning_active = False
                     self._thermal_learning_reason = "update_error"
-                    self._clear_heps_state(clear_budget=True)
+                    self._memory.clear_heps_runtime(
+                        clear_had_preheat=True, now=dt_util.now()
+                    )
                     _LOGGER.exception("PumpSteer update failed: %s", err)
                     self._last_pi_result = None
                     self._state = None
@@ -2102,32 +2113,13 @@ class PumpSteerSensor(RestoreEntity):
         """Run the main control state machine."""
         now = dt_util.now()
         cfg = self._cfg()
-        if self._controller_held and self._controller_state_expired(now):
-            self._reset_controller_state(now)
-        if self._restored_ramp_pending:
-            self._restored_ramp_pending = False
-            # Base resumes a dated brake ramp by one capped step.
-            current_time = now.timestamp()
-            clocks = (
-                self._last_control_t,
-                self._brake_last_t,
-                self._brake_last_expensive_t,
+        if self._memory.controller_held and self._memory.is_expired(now):
+            self._memory.reset(
+                now, self._pi, on_discard=self._external_heat.discard_pending_references
             )
-            invalid_clock = any(
-                stamp is None or stamp.timestamp() > current_time for stamp in clocks
-            )
-            if invalid_clock or self._brake_ramp <= 0:
-                self._clear_brake()
-                self._pi.reset(now)
-        # Advance the clock on every control cycle, including branches that
-        # pause the preheat ramp. Never count a backwards clock interval twice.
-        preheat_dt_seconds = 60.0
-        if self._preheat_last_t is not None:
-            preheat_dt_seconds = max(
-                0.0, now.timestamp() - self._preheat_last_t.timestamp()
-            )
-        if self._preheat_last_t is None or preheat_dt_seconds > 0.0:
-            self._preheat_last_t = now
+            self._pi_precool_paused = False
+        self._memory.validate_restored_base_ramp(now, self._pi)
+        preheat_dt_seconds = self._memory.advance_preheat_clock(now)
 
         inputs = self._select_temperature_inputs(cfg, now)
         indoor, outdoor = inputs.indoor, inputs.outdoor
@@ -2311,7 +2303,7 @@ class PumpSteerSensor(RestoreEntity):
             self._pi_precool_paused = False
             self._last_pi_result = None
             self._clear_base_ramps()
-            self._clear_heps_state(clear_budget=True)
+            self._clear_heps_state(clear_budget=True, now=now)
 
             fake_temp = outdoor
             await self._set_state(
@@ -2399,7 +2391,7 @@ class PumpSteerSensor(RestoreEntity):
                 self._pi_precool_paused = False
                 self._last_pi_result = None
                 self._clear_base_ramps()
-            self._clear_heps_state(clear_budget=True)
+            self._clear_heps_state(clear_budget=True, now=now)
 
             self._prev_aggressiveness = 0
 
@@ -2865,37 +2857,8 @@ class PumpSteerSensor(RestoreEntity):
         price_scale = price_scale_to_currency(self._current_price_unit)
         preheat_enabled = self._preheat_enabled(cfg)
 
-        if (
-            self._heps_preheat_block_end is not None
-            and now >= self._heps_preheat_block_end
-        ):
-            self._heps_preheat_block_start = None
-            self._heps_preheat_block_end = None
-            self._heps_preheat_used_minutes = 0.0
-            self._heps_preheat_budget_last_t = None
-        elif (
-            self._heps_preheat_budget_last_t is not None
-            and self._heps_preheat_block_start is not None
-        ):
-            dt_min = min(
-                max(
-                    0.0,
-                    (now - self._heps_preheat_budget_last_t).total_seconds() / 60.0,
-                ),
-                15.0,
-            )
-            self._heps_preheat_used_minutes += dt_min
-
-        preheat_used = (
-            (
-                self._heps_preheat_block_start,
-                self._heps_preheat_block_end,
-                self._heps_preheat_used_minutes,
-            )
-            if self._heps_preheat_block_start is not None
-            and self._heps_preheat_block_end is not None
-            else None
-        )
+        self._memory.preheat_budget.advance(now)
+        preheat_used = self._memory.preheat_budget.active_usage(now)
 
         tau_prior = max(15.0, min(100.0, 20.0 * float(house_inertia)))
         model = self._thermal_model
@@ -3258,23 +3221,13 @@ class PumpSteerSensor(RestoreEntity):
 
         if mode == MODE_PREHEAT:
             self._heps_had_preheat = True
-            if (
-                decision.preheat_block_start is not None
-                and decision.preheat_block_end is not None
-            ):
-                if preheat_used is None or not blocks_overlap(
-                    preheat_used[0],
-                    preheat_used[1],
-                    decision.preheat_block_start,
-                    decision.preheat_block_end,
-                ):
-                    self._heps_preheat_used_minutes = 0.0
-                # Preserve elapsed minutes, not obsolete price boundaries.
-                self._heps_preheat_block_start = decision.preheat_block_start
-                self._heps_preheat_block_end = decision.preheat_block_end
-            self._heps_preheat_budget_last_t = now
+            self._memory.preheat_budget.record_preheat(
+                now,
+                decision.preheat_block_start,
+                decision.preheat_block_end,
+            )
         else:
-            self._heps_preheat_budget_last_t = None
+            self._memory.preheat_budget.pause(now)
             if (
                 self._heps_had_preheat
                 and mode == MODE_PI
@@ -4254,29 +4207,19 @@ class PumpSteerSensor(RestoreEntity):
         return fake_temp
 
     def _remember_control(self, now, cfg, extra, block):
-        # Live control can run with fewer rooms. The persisted PI tuple
-        # belongs to the last complete observation, including its timestamp.
-        if (
-            not self._resume_from
-            and self._temperature_cycle
-            and self._temperature_cycle.complete_indoor
-        ):
-            self._control_memory = {
-                _RESTORE_LAST_CONTROL_T: now.isoformat(),
-                "control_basis": self._control_basis(
-                    cfg,
-                    extra.get("target_temperature"),
-                    extra.get("aggressiveness"),
-                ),
-                "pi_integral": self._pi.integral,
-                "preheat_ramp": self._preheat_ramp,
-                "heps_brake": max(0.0, self._heps_applied),
-                **({"heps_block": block} if block else {}),
-            }
-        elif not self._resume_from and not block:
-            self._control_memory.pop("heps_block", None)
-        self._last_control_t = now
-        self._controller_held = False
+        self._memory.record_cycle(
+            now,
+            complete_indoor=bool(
+                self._temperature_cycle and self._temperature_cycle.complete_indoor
+            ),
+            basis=self._control_basis(
+                cfg,
+                extra.get("target_temperature"),
+                extra.get("aggressiveness"),
+            ),
+            pi_integral=self._pi.integral,
+            block=block,
+        )
 
     def _output_accounting(self, cfg, destinations, before):
         """Distinguish a valid route receipt from physical energy savings."""
