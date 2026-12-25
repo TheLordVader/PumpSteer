@@ -79,8 +79,10 @@ from .electricity_price import (
     PRICE_EXPENSIVE,
     PRICE_NORMAL,
     PriceThresholds,
-    classify_price_list,
-    filter_short_peaks,
+    build_price_plan,
+    compute_block_key,
+    minutes_until_expensive,
+    resolve_price_snapshot,
 )
 from .holiday import async_update_holiday
 from .notify import notification_action
@@ -119,7 +121,6 @@ from .settings import (
     MAX_FAKE_TEMP,
     signal_limit,
     MIN_FAKE_TEMP,
-    PEAK_FILTER_MIN_DURATION_MINUTES,
     PID_INTEGRAL_CLAMP,
     PID_KD,
     PID_KI,
@@ -139,8 +140,6 @@ from .settings import (
 from .utils import (
     temperature_report_time,
     TEMPERATURE_TIME,
-    compute_price_slot_index,
-    detect_price_interval_minutes,
     safe_float,
 )
 
@@ -1131,22 +1130,8 @@ class PumpSteerSensor(RestoreEntity):
         ramp = house_inertia * RAMP_SCALE
         return max(RAMP_MIN_MINUTES, min(RAMP_MAX_MINUTES, ramp))
 
-    def _minutes_until_expensive(
-        self,
-        categories: List[str],
-        current_slot: int,
-        interval_minutes: int,
-        now: datetime,
-    ) -> Optional[float]:
-        lookahead_slots = max(
-            1,
-            math.ceil((PRICE_LOOKAHEAD_HOURS * 60) / max(interval_minutes, 1)),
-        )
-
-        for index in range(1, min(len(categories) - current_slot, lookahead_slots + 1)):
-            if categories[current_slot + index] == PRICE_EXPENSIVE:
-                return float(index * interval_minutes - now.minute % interval_minutes)
-        return None
+    _build_price_plan = staticmethod(build_price_plan)
+    _minutes_until_expensive = staticmethod(minutes_until_expensive)
 
     async def _forecast_temps(self) -> Optional[List[float]]:
         self._last_forecast_points = []
@@ -1506,25 +1491,13 @@ class PumpSteerSensor(RestoreEntity):
         return hashlib.sha256(encoded.encode()).hexdigest()
 
     def _block_key(self, start, end):
-        """Bind active minutes to continuous absolute slots, prices and units."""
-        # Yesterday may disappear from the feed at midnight. Keep a digest
-        # of the remaining block at each reachable restart boundary.
-        cursor = end
-        digest = hashlib.sha256(json.dumps(self._current_price_unit).encode())
-        suffixes = {}
-        for iv in reversed(self._heps_intervals):
-            left, right = iv.start.timestamp(), iv.end.timestamp()
-            if left >= end:
-                continue
-            if right != cursor or left >= right:
-                return None
-            digest.update(json.dumps([left, right, iv.price]).encode())
-            if left <= start + SAFE_MODE_STATE_HOLD_SECONDS:
-                suffixes[str(left)] = digest.hexdigest()
-            if left <= start:
-                return [end, suffixes]
-            cursor = left
-        return None
+        return compute_block_key(
+            self._heps_intervals,
+            self._current_price_unit,
+            start,
+            end,
+            SAFE_MODE_STATE_HOLD_SECONDS,
+        )
 
     def _resume_control(self, cfg, target, aggressiveness, now):
         """Consume once, after normal input validation and before any PI preview."""
@@ -3802,51 +3775,6 @@ class PumpSteerSensor(RestoreEntity):
         ]
         return measured if measured is not None else eff, max(evidence, default=None)
 
-    @staticmethod
-    def _build_heps_intervals(prices, now, interval_minutes):
-        """Both days already match every elapsed slot, including DST folds."""
-        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        if start.utcoffset() is None:
-            start = start.replace(tzinfo=timezone.utc)
-        else:
-            start = start.astimezone(timezone.utc)
-        step = timedelta(minutes=interval_minutes)
-        intervals = []
-        for price in prices:
-            end = start + step
-            intervals.append(PriceInterval(start, end, price))
-            start = end
-        return intervals
-
-    @staticmethod
-    def _build_price_plan(
-        prices: List[float],
-        categories: List[str],
-        interval_minutes: int,
-        current_slot: int,
-        now: datetime,
-        hours: int = 24,
-    ) -> List[Dict[str, Any]]:
-        """Upcoming price slots for display. Not used by control logic."""
-        if not prices or len(categories) != len(prices):
-            return []
-        interval = max(1, interval_minutes)
-        midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        end = min(len(prices), current_slot + math.ceil(hours * 60 / interval))
-        plan = []
-        for i in range(max(0, current_slot), end):
-            start = datetime.fromtimestamp(
-                midnight.timestamp() + i * interval * 60, tz=timezone.utc
-            )
-            plan.append(
-                {
-                    "start": start.isoformat(),
-                    "price": round(prices[i], 4),
-                    "category": categories[i],
-                }
-            )
-        return plan
-
     async def _get_prices(
         self,
         cfg: Dict[str, Any],
@@ -3860,7 +3788,6 @@ class PumpSteerSensor(RestoreEntity):
 
         today_entity_id = cfg.get("electricity_price_entity")
         tomorrow_entity_id = cfg.get("price_tomorrow_entity") or today_entity_id
-
         if not today_entity_id:
             self._set_price_issue(
                 "missing_today_entity",
@@ -3878,280 +3805,42 @@ class PumpSteerSensor(RestoreEntity):
                 or {}
             )
         )
-        today_attr, today_raw_attr = today.get("today"), today.get("raw_today")
-        tomorrow_attr, tomorrow_raw_attr = (
-            tomorrow.get("tomorrow"),
-            tomorrow.get("raw_tomorrow"),
+        snap = resolve_price_snapshot(
+            today,
+            tomorrow,
+            today_entity_id,
+            tomorrow_entity_id,
+            now,
+            self._thresholds,
+            build_intervals=self._control_strategy == STRATEGY_HEPS,
         )
-        fallback_tomorrow_attr = today.get("tomorrow")
-        fallback_tomorrow_raw_attr = today.get("raw_tomorrow")
-        raw_today = self._prefer_timestamped_prices(today_attr, today_raw_attr)
-        if isinstance(tomorrow_attr, list) or isinstance(tomorrow_raw_attr, list):
-            raw_tomorrow = self._prefer_timestamped_prices(
-                tomorrow_attr, tomorrow_raw_attr
+        if snap.rollover_used:
+            _LOGGER.debug(
+                "Price sensor not rolled over yet; using its 'tomorrow' slots "
+                "as today (today='%s')",
+                today_entity_id,
             )
-        else:
-            raw_tomorrow = self._prefer_timestamped_prices(
-                fallback_tomorrow_attr, fallback_tomorrow_raw_attr
-            )
-
-        # Nord Pool sorts the repeated DST hour by local wall-clock time, which
-        # interleaves +02:00 and +01:00 slots. Order by real (UTC) start so a
-        # correct 25-hour day validates; gaps and duplicates are still rejected.
-        raw_today = self._sort_by_utc_start(raw_today)
-        raw_tomorrow = self._sort_by_utc_start(raw_tomorrow)
-
-        if not raw_today and not raw_tomorrow:
-            if (
-                today_attr is None
-                and today_raw_attr is None
-                and tomorrow_attr is None
-                and tomorrow_raw_attr is None
-                and fallback_tomorrow_attr is None
-                and fallback_tomorrow_raw_attr is None
-            ):
-                self._set_price_issue(
-                    "missing_price_attributes",
-                    (
-                        "PumpSteer price fetch failed: no price list attributes found "
-                        f"(today='{today_entity_id}', tomorrow='{tomorrow_entity_id}', "
-                        "checked today/raw_today/tomorrow/raw_tomorrow)"
-                    ),
-                )
-            else:
-                unsupported_types = []
-                for label, value in (
-                    ("today", today_attr),
-                    ("raw_today", today_raw_attr),
-                    ("tomorrow", tomorrow_attr),
-                    ("raw_tomorrow", tomorrow_raw_attr),
-                    ("fallback_tomorrow", fallback_tomorrow_attr),
-                    ("fallback_raw_tomorrow", fallback_tomorrow_raw_attr),
-                ):
-                    if value is not None and not isinstance(value, list):
-                        unsupported_types.append(f"{label}={type(value).__name__}")
-                self._set_price_issue(
-                    "unsupported_price_format",
-                    (
-                        "PumpSteer price fetch failed: unsupported price sensor format "
-                        f"(today='{today_entity_id}', tomorrow='{tomorrow_entity_id}', "
-                        f"details={unsupported_types or ['no list entries']})"
-                    ),
-                )
-            return [], [], 60, 0
-
-        # A list position is a time slot. Dropping a malformed entry would
-        # silently move every later price to an earlier time (or even day).
-        interval_minutes = detect_price_interval_minutes(raw_today)
-        today_prices = self._parse_price_day(raw_today)
-        if (
-            today_prices
-            and self._has_slot_timestamps(raw_today)
-            and self._has_slot_timestamps(raw_tomorrow)
-            and not self._price_day_matches_slots(raw_today, now, interval_minutes)
-        ):
-            # Just after midnight the price sensor may still expose yesterday as
-            # "today" while "tomorrow" already holds today's timestamped slots.
-            # Use those slots instead of entering safe mode until it rolls over.
-            rollover_interval = detect_price_interval_minutes(raw_tomorrow)
-            rollover_prices = self._parse_price_day(raw_tomorrow)
-            if rollover_prices and self._price_day_matches_slots(
-                raw_tomorrow, now, rollover_interval
-            ):
-                _LOGGER.debug(
-                    "Price sensor not rolled over yet; using its 'tomorrow' slots "
-                    "as today (today='%s')",
-                    today_entity_id,
-                )
-                raw_today, raw_tomorrow = raw_tomorrow, []
-                interval_minutes = rollover_interval
-                today_prices = rollover_prices
-        if not today_prices or not self._price_day_matches_slots(
-            raw_today, now, interval_minutes
-        ):
-            self._set_price_issue(
-                "invalid_today_prices",
-                (
-                    "PumpSteer price parsing failed: today's price list has missing, "
-                    f"invalid or misaligned slots (today='{today_entity_id}'); "
-                    "cannot safely map prices to time slots"
-                ),
-            )
-            return [], [], 60, 0
-
-        tomorrow_prices = self._parse_price_day(raw_tomorrow)
-        if tomorrow_prices and not self._price_day_matches_slots(
-            raw_tomorrow, now + timedelta(days=1), interval_minutes
-        ):
-            tomorrow_prices = None
-        if tomorrow_prices is None:
-            self._set_price_issue(
-                "invalid_tomorrow_prices",
-                (
-                    "PumpSteer ignoring tomorrow's price list because it has missing, "
-                    f"invalid or misaligned slots (tomorrow='{tomorrow_entity_id}'); "
-                    "using today's prices only"
-                ),
-            )
+        if snap.issue:
+            self._set_price_issue(snap.issue, snap.issue_message or snap.issue)
         else:
             self._clear_price_issue(today_entity_id, tomorrow_entity_id)
+        if not snap.prices:
+            return [], [], 60, 0
 
-        prices = today_prices + (tomorrow_prices or [])
-        self._price_reference = sum(today_prices) / len(today_prices)
-        if self._control_strategy == STRATEGY_HEPS:
-            self._heps_intervals = self._build_heps_intervals(
-                prices, now, interval_minutes
-            )
-
-        thresholds = self._thresholds.updated(now, today_entity_id, today_prices)
-        if thresholds is not self._thresholds:
-            self._thresholds = thresholds
+        if snap.thresholds_changed:
+            self._thresholds = snap.thresholds
             log_event(
                 "THRESHOLDS_SET",
-                p30=round(thresholds.p30, 4),
-                p80=round(thresholds.p80, 4),
-                date=thresholds.date,
+                p30=round(snap.thresholds.p30, 4),
+                p80=round(snap.thresholds.p80, 4),
+                date=snap.thresholds.date,
             )
-        categories = classify_price_list(prices, thresholds.p30, thresholds.p80)
-        categories = filter_short_peaks(
-            categories,
-            interval_minutes,
-            PEAK_FILTER_MIN_DURATION_MINUTES,
-        )
-        current_slot = compute_price_slot_index(now, interval_minutes, len(prices))
-
-        # Capture the exact price value from the same parsed price snapshot and
-        # slot index used for this control cycle's price classification. This
-        # lets notifications and diagnostics report the price that actually
-        # drove the mode decision, without re-reading a separate entity later.
-        if 0 <= current_slot < len(prices):
-            self._current_price = prices[current_slot]
-            # Use elapsed time from local midnight, including repeated DST hours.
-            midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            start = midnight.timestamp() + current_slot * interval_minutes * 60
-            self._response_price_slot = (start, start + interval_minutes * 60)
-
-        unit = today.get("unit_of_measurement")
-        if isinstance(unit, str) and unit.strip():
-            self._current_price_unit = unit.strip()
-
-        return prices, categories, interval_minutes, current_slot
-
-    @staticmethod
-    def _sort_by_utc_start(items: List[Any]) -> List[Any]:
-        """Sort fully timestamped, timezone-aware slots by their UTC start.
-
-        Anything else is returned unchanged so the slot validator can reject it.
-        Each price keeps its own timestamp, so sorting never moves a price
-        to another slot.
-        """
-        keyed = []
-        for item in items:
-            if not isinstance(item, dict) or "start" not in item:
-                return items
-            try:
-                start = datetime.fromisoformat(str(item["start"]))
-            except (TypeError, ValueError):
-                return items
-            if start.utcoffset() is None:
-                return items
-            keyed.append((start.astimezone(timezone.utc), item))
-        keyed.sort(key=lambda pair: pair[0])
-        return [item for _, item in keyed]
-
-    @staticmethod
-    def _has_slot_timestamps(items: Any) -> bool:
-        """True when every entry carries an explicit slot start time."""
-        return (
-            isinstance(items, list)
-            and bool(items)
-            and all(isinstance(item, dict) and "start" in item for item in items)
-        )
-
-    @staticmethod
-    def _prefer_timestamped_prices(values: Any, detailed: Any) -> List[Any]:
-        """Prefer explicit slot identity without rejecting numeric-only sensors."""
-        if isinstance(detailed, list) and any(
-            isinstance(item, dict) and ("start" in item or "end" in item)
-            for item in detailed
-        ):
-            return detailed
-        if isinstance(values, list):
-            return values
-        return detailed if isinstance(detailed, list) else []
-
-    @staticmethod
-    def _price_day_matches_slots(
-        items: List[Any], day: datetime, interval_minutes: int
-    ) -> bool:
-        """Require a complete day and check explicit timestamps when supplied."""
-        start = day.replace(hour=0, minute=0, second=0, microsecond=0)
-        end = start + timedelta(days=1)
-        if start.utcoffset() is not None:
-            # Count elapsed slots, including 23/25-hour DST days.
-            start = start.astimezone(timezone.utc)
-            end = end.astimezone(timezone.utc)
-        interval = timedelta(minutes=interval_minutes)
-        if interval * len(items) != end - start:
-            return False
-        # Mixed timestamped and timestamp-free entries cannot be verified safely.
-        has_timestamps = any(
-            isinstance(item, dict) and ("start" in item or "end" in item)
-            for item in items
-        )
-        for index, item in enumerate(items):
-            if not has_timestamps:
-                continue
-            if not isinstance(item, dict) or "start" not in item or "end" not in item:
-                return False
-            try:
-                slot_start = datetime.fromisoformat(str(item.get("start")))
-                slot_end = datetime.fromisoformat(str(item.get("end")))
-            except (TypeError, ValueError):
-                return False
-            if (
-                slot_start != start + interval * index
-                or slot_end != start + interval * (index + 1)
-            ):
-                return False
-        return True
-
-    @staticmethod
-    def _parse_price_day(items: List[Any]) -> Optional[List[float]]:
-        """Parse a day atomically so invalid slots cannot shift later prices."""
-        prices: List[float] = []
-        for item in items:
-            value = PumpSteerSensor._extract_price(item)
-            if value is None or not math.isfinite(value):
-                return None
-            prices.append(value)
-        return prices
-
-    @staticmethod
-    def _extract_price(item: Any) -> Optional[float]:
-        # bool is an int subclass, but never a valid electricity price.
-        if item is None or isinstance(item, bool):
-            return None
-
-        if isinstance(item, dict):
-            for key in ("value", "price"):
-                if key in item:
-                    return PumpSteerSensor._extract_price(item[key])
-            return None
-
-        if isinstance(item, (float, int)):
-            return float(item)
-
-        if isinstance(item, str):
-            stripped = item.strip()
-            if not stripped or stripped.lower() in ("unknown", "unavailable"):
-                return None
-            try:
-                return float(stripped)
-            except ValueError:
-                return None
-
-        return None
+        self._price_reference = snap.price_reference
+        self._heps_intervals = snap.heps_intervals
+        self._current_price = snap.current_price
+        self._response_price_slot = snap.response_price_slot
+        self._current_price_unit = snap.current_price_unit
+        return snap.prices, snap.categories, snap.interval_minutes, snap.current_slot
 
     def _limit_output(self, fake_temp, mode, extra, cfg, paths, reference):
         """Apply the final ceiling and account for receiver precision once."""

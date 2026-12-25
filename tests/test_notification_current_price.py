@@ -11,7 +11,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import ha_test_stubs  # noqa: F401
 
-from custom_components.pumpsteer import sensor as sensor_module
 from custom_components.pumpsteer.notify import (
     MODE_NOTIFICATIONS,
     _notification_content,
@@ -68,14 +67,16 @@ def test_current_price_comes_from_same_snapshot_and_slot(monkeypatch):
     sensor = _make_sensor()
     now = datetime(2026, 9, 29, 10, 15, tzinfo=timezone.utc)
 
-    monkeypatch.setattr(sensor_module, "detect_price_interval_minutes", lambda _: 15)
+    from custom_components.pumpsteer import electricity_price as price_module
+
+    monkeypatch.setattr(price_module, "detect_price_interval_minutes", lambda _: 15)
     monkeypatch.setattr(
-        sensor_module,
+        price_module,
         "compute_price_slot_index",
         lambda _now, _interval, _count: 1,
     )
     monkeypatch.setattr(
-        sensor_module,
+        price_module,
         "filter_short_peaks",
         lambda categories, _interval, _minimum: categories,
     )
