@@ -25,7 +25,6 @@ WATER_PAIR_SKEW_SECONDS = 300
 
 
 class PumpInputs(NamedTuple):
-    water_delta: float | None = None
     auxiliary_active: bool = False
     heat_deficit: float = 0.0
 
@@ -213,9 +212,6 @@ def read_observations(now, since, cfg, states):
         if ts > since.timestamp() and ts >= run_start
     }
     details["space_heat_basis"] = mode_roles
-    water = None
-    if {"supply", "return"} <= in_run and "supply_minus_return_c" in values:
-        water = values["supply"] - values["return"]
     aux = "auxiliary" in in_run and values.get("auxiliary") == "on"
     debt = 0.0
     start, full = number(cfg.get("deficit_start")), number(cfg.get("deficit_full"))
@@ -227,7 +223,7 @@ def read_observations(now, since, cfg, states):
         and valid_limits(start, full)
     ):
         debt = max(0.0, min(1.0, (values["balance"] - start) / (full - start)))
-    return details, PumpInputs(water, aux, debt)
+    return details, PumpInputs(aux, debt)
 
 
 def advice(now, since, base, cfg, states):

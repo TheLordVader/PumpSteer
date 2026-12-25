@@ -201,7 +201,7 @@ def test_heat_interval_qualification_for_passive_advice(
     from custom_components.pumpsteer.heatpump_advice import read_observations
 
     _, inputs = read_observations(T, sensor._advice_since, cfg, states)
-    assert inputs == ((4, True, 1) if expected else (None, False, 0))
+    assert inputs == ((True, 1) if expected else (False, 0))
     for base, decision in ((BRAKE, "ease_price_brake"), (BOOST, "omit_extra_preheat")):
         assert evaluate(base, **states)["decision"] == (
             decision if expected else "base"
@@ -266,25 +266,23 @@ def test_held_valve_survives_compressor_start_or_modulation(request, running, un
         "valve": "sensor.valve",
         "valve_heat_state": "heat",
         "compressor": "sensor.compressor",
-        "supply": "sensor.supply",
-        "return": "sensor.return",
+        "auxiliary": "sensor.auxiliary",
     }
     states.update(
         {
             "sensor.valve": state("heat", age=2400),
             "sensor.compressor": state(running, unit, age=1200),
-            "sensor.supply": state("33", "°C", age=900),
-            "sensor.return": state("29", "°C", age=890),
+            "sensor.auxiliary": state("on", age=900),
         }
     )
-    for name in ("valve", "compressor", "supply", "return"):
+    for name in ("valve", "compressor", "auxiliary"):
         del states[roles[name]].attributes["measurement_time"]
     compressor = states["sensor.compressor"]
     compressor.last_changed = compressor.last_reported
     sensor._advice_config = roles
     sensor._advice_since = T - timedelta(hours=2)
 
-    def water():
+    def auxiliary():
         from custom_components.pumpsteer.heatpump_advice import read_observations
 
         return read_observations(
@@ -292,17 +290,17 @@ def test_held_valve_survives_compressor_start_or_modulation(request, running, un
             sensor._advice_since,
             roles,
             {k: states[v] for k, v in roles.items() if v in states},
-        )[1].water_delta
+        )[1].auxiliary_active
 
-    assert water() == 4
-    # New speed or observed restart. Old pipe samples belonged to the previous
+    assert auxiliary() is True
+    # New speed or observed restart. Old auxiliary reports belonged to the previous
     # interval, but the valve can remain in the same position throughout.
     compressor.last_changed = compressor.last_reported = T - timedelta(minutes=2)
-    assert water() is None
-    states["sensor.supply"].last_reported = states["sensor.return"].last_reported = T
-    assert water() == 4
+    assert auxiliary() is False
+    states["sensor.auxiliary"].last_reported = T
+    assert auxiliary() is True
     states["sensor.valve"].last_reported = T - timedelta(minutes=61)
-    assert water() is None
+    assert auxiliary() is False
 
 
 def test_new_valve_position_can_pair_with_held_running_compressor():
