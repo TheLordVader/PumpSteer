@@ -502,6 +502,9 @@ class PumpSteerSensor(RestoreEntity):
                     not in (
                         "ohmigo_resolution",
                         "thermal_shadow",
+                        "thermal_tau_ci_low_hours",
+                        "thermal_tau_ci_high_hours",
+                        "heps_adaptive_active",
                         "power_response",
                         "temperature_sources",
                         "friendly_name",

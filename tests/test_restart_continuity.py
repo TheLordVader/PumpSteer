@@ -302,7 +302,25 @@ def test_removed_overlay_cannot_intercept_or_restore(run, monkeypatch, strategy)
     saved = run.save()
     saved.update(adaptive_recovery_json="{}", adaptive_experience_json="{}")
     run.sensor = PumpSteerSensor(run.sensor.hass, run.sensor._config_entry)
+    from unittest.mock import AsyncMock
+
+    retired = {
+        "adaptive_active",
+        "experience_hours",
+        "thermal_tau_ci_low_hours",
+        "thermal_tau_ci_high_hours",
+        "heps_adaptive_active",
+    }
+    last = SimpleNamespace(
+        state="3",
+        attributes={**dict.fromkeys(retired, True), "thermal_tau_iqr_low_hours": 20},
+    )
+    monkeypatch.setattr(
+        run.sensor, "async_get_last_state", AsyncMock(return_value=last), raising=False
+    )
     boot(run.sensor, monkeypatch, saved)
+    assert run.sensor.extra_state_attributes["thermal_tau_iqr_low_hours"] == 20
+    assert retired.isdisjoint(run.sensor.extra_state_attributes)
     output = run(61, HIGH)
     assert option in opts
     assert not any(
