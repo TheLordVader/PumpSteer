@@ -190,6 +190,7 @@ def clip_intervals_from_now(
     """Clip intervals to ``[now, now + max_horizon_minutes]`` in real time."""
     if not intervals:
         return []
+    now = now.astimezone(timezone.utc)
     horizon_end = now + timedelta(minutes=max_horizon_minutes)
     clipped: list[PriceInterval] = []
     for iv in intervals:
@@ -678,6 +679,9 @@ def plan_heps_step(
     heat_curves: HeatCurves = (),
 ) -> HEPSDecision:
     """Compute one HEPS-v4 economic intent from qualified future intervals."""
+    # Intervals are already UTC. A local day can span 23 or 25 hours,
+    # but every economic horizon is a duration in elapsed minutes.
+    now = now.astimezone(timezone.utc)
     clipped = clip_intervals_from_now(intervals, now)
     if not clipped:
         return HEPSDecision("normal", 0.0, "no_prices", 0.0, None, 0.0)
@@ -881,6 +885,7 @@ def build_heps_price_plan(
     heat_curves: HeatCurves = (),
 ) -> list[dict[str, Any]]:
     """Build the 24h planned price/heat schedule directly from ``plan_heps_step``."""
+    now = now.astimezone(timezone.utc)
     future_all = [iv for iv in intervals if iv.end > now]
     clipped = clip_intervals_from_now(future_all, now, max_horizon_minutes=hours * 60.0)
     if not clipped:

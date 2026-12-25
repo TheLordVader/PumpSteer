@@ -1,0 +1,123 @@
+"""Exercise elapsed time with real folds and gaps, never wall-clock timedelta ticks."""
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
+import pytest
+from test_safe_mode_output import setup_sensor  # noqa: F401
+from custom_components.pumpsteer.control_ramps import slew_rate_step, brake_ramp_step
+from custom_components.pumpsteer.control_memory import PreheatBudget
+from custom_components.pumpsteer.sensor import PumpSteerSensor
+from custom_components.pumpsteer.price_planner import (
+    PriceInterval,
+    clip_intervals_from_now,
+)
+
+ZONE = ZoneInfo("Europe/Stockholm")
+SPRING = datetime(2026, 3, 29, 1, tzinfo=UTC)
+FALL = datetime(2026, 10, 25, 1, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("pivot", [SPRING, FALL])
+def test_elapsed_ramps_and_budget(pivot):
+    before = (pivot - timedelta(seconds=30)).astimezone(ZONE)
+    now = pivot.astimezone(ZONE)
+    y, last = slew_rate_step(0.85, 0, before, now, 10, 10)
+    assert y == pytest.approx(0.8) and last is now
+    assert slew_rate_step(y, 0, last, before, 10, 10) == (y, last)
+    assert slew_rate_step(y, 0, last, now, 10, 10) == (y, last)
+    for hold in (0, 1):
+        value, *_ = brake_ramp_step(0.85, before, before, False, now, 10, 10, hold)
+        assert value == pytest.approx(0.85 if hold else 0.8)
+    budget = PreheatBudget()
+    budget.record_preheat(
+        before, pivot + timedelta(hours=1), pivot + timedelta(hours=2)
+    )
+    budget.advance(now)
+    assert budget.used_minutes == 0.5
+
+
+@pytest.mark.parametrize("pivot", [SPRING, FALL])
+def test_exact_elapsed_horizon(pivot):
+    start = pivot - timedelta(minutes=15)
+    iv = PriceInterval(start, start + timedelta(hours=4), 1)
+    clipped = clip_intervals_from_now(
+        [iv], start.astimezone(ZONE), max_horizon_minutes=60
+    )
+    assert len(clipped) == 1
+    assert clipped[0].duration_minutes == 60
+
+
+@pytest.mark.parametrize("pivot", [SPRING, FALL])
+@pytest.mark.parametrize("preheat", [False, True])
+def test_sensor_matches_same_absolute_prices(request, pivot, preheat):
+    base, states, clock = request.getfixturevalue("setup_sensor")
+    entry = base._config_entry
+    entry.options.update(
+        control_strategy="heps",
+        aggressiveness=3,
+        house_inertia=2,
+        target_temperature=18.0,
+        summer_threshold=15.0,
+        max_simulated_outdoor_temperature=15.0,
+        ohmigo_interval_minutes=1,
+        preheat_boost_enabled=preheat,
+    )
+    entry.options.pop("modbus_service", None)
+    states["number.ohmigo_test"].attributes.update(
+        step=0.1, min=-40, max=40, unit_of_measurement="°C"
+    )
+    states["switch.preheat"] = SimpleNamespace(
+        state="on" if preheat else "off", attributes={}
+    )
+
+    def run(zone):
+        clock[0] = pivot.astimezone(zone)
+        sensor = PumpSteerSensor(base.hass, entry)
+        sensor._forecast_temps = AsyncMock(return_value=[2.0] * 24)
+        day = clock[0].replace(hour=0, fold=0)
+        length = int(((day + timedelta(days=1)).timestamp() - day.timestamp()) / 900)
+        slot = int((pivot.timestamp() - day.timestamp()) / 900)
+        prices = [1.0] * length
+        if preheat:
+            prices[slot - 1 : slot + 11] = [0.4 + i / 10 for i in range(8)] + [5.0] * 4
+        else:
+            prices[slot - 4 : slot] = [5.0] * 4
+        states["sensor.price"] = SimpleNamespace(
+            state="1",
+            attributes=dict(
+                today=prices, tomorrow=[1.0] * 96, unit_of_measurement="SEK/kWh"
+            ),
+        )
+        rows = {}
+        for minute in range(-5 if preheat else -60, 46, 5):
+            clock[0] = (pivot + timedelta(minutes=minute)).astimezone(zone)
+            for name, value in (("indoor", 18 if preheat else 18.38), ("outdoor", 2)):
+                states["sensor." + name] = SimpleNamespace(
+                    state=str(value), attributes={}, last_reported=clock[0]
+                )
+            base.hass.services.calls.clear()
+            asyncio.run(sensor.async_update())
+            a = sensor.extra_state_attributes
+            assert a["status"] == "ok"
+            rows[minute] = (
+                a["heps_desired_strength"],
+                a["heps_applied_strength"],
+                sensor.state,
+                sensor._heps_preheat_used_minutes,
+                a["price_reference"],
+                a["pi_i_term"],
+                [x[2]["value"] for x in base.hass.services.calls if x[0] == "number"],
+            )
+        return rows
+
+    local = run(ZONE)
+    reference = run(UTC)
+    if preheat:
+        assert local[0][3] == 5
+    else:
+        assert local[-5][1] > 0.8 and local[0][0] == 0
+        assert local[45][1] == 0 and local[45][2] < 4
+    assert local == reference
