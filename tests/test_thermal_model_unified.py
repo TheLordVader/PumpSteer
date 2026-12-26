@@ -175,14 +175,16 @@ def test_rejects_solar_and_external_heat_and_caps_sessions():
 
 def test_beta6_restore_state_compatibility():
     t0 = datetime(2026, 12, 1, 22, 0, tzinfo=UTC).timestamp()
-    # Legacy beta.6 3+ element rows mixed with 1 invalid short row
+    # Exact legacy beta.6 format: [k_session, duration_min, weight, drop_c, verified, at_bound]
+    # mixed with one 3.6 row, one too-short row, and one bound-censored row.
     legacy_payload = {
         "thermal_clean_sessions_json": json.dumps(
             [
-                [t0, 60.0, 0.025, 18.0, 0.45],
-                [t0 + 86400, 30.0, 0.025, 18.0, 0.22],  # too short for 3.6 -> ignored
-                [t0 + 172800, 75.0, 0.030],  # 3-element legacy format
-                [t0 + 259200, 90.0, 0.028],
+                [0.025, 60.0, 0.5, 0.45, 0, 0],
+                [0.025, 30.0, 0.5, 0.22, 0, 0],  # too short for 3.6 -> ignored
+                [0.005, 60.0, 0.5, 0.10, 0, 1],  # at_bound=1 -> ignored
+                [0.030, 75.0, 1.0, 0.65, 1, 0],
+                [t0 + 259200, 90.0, 0.028, 18.0, 0.75],  # new 3.6 5-element format
             ]
         ),
         "thermal_k_restore": 0.027,

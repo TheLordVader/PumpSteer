@@ -105,40 +105,37 @@ class CleanSession:
     def from_row(cls, row: Any) -> Optional["CleanSession"]:
         if not isinstance(row, (list, tuple)):
             return None
-        # New 5-element format: [ended_ts, duration_min, k, delta_t_mean, drop_c]
-        if len(row) >= 5:
+        # New 3.6 5-element format: [ended_ts, duration_min, k, delta_t_mean, drop_c]
+        if len(row) == 5:
             vals = [_finite(row[i]) for i in range(5)]
             if all(v is not None for v in vals):
                 ts, dur, k, dt_mean, drop = vals  # type: ignore[misc]
                 if (
-                    dur >= MIN_CLEAN_DURATION_MINUTES
+                    ts > 1_000_000.0
+                    and dur >= MIN_CLEAN_DURATION_MINUTES
                     and K_MIN <= k <= K_MAX
                     and dt_mean >= MIN_DELTA_T_C
                 ):
                     return cls(ts, dur, k, dt_mean, drop)
-        # Legacy beta.6 format: [ended_ts, duration_min, k, ...] or longer list
-        if len(row) >= 3:
-            ts = _finite(row[0])
+        # Legacy beta.6 6-element format:
+        # [k_session, duration_min, weight, drop_c, telemetry_verified, at_bound]
+        if len(row) >= 4:
+            k = _finite(row[0])
             dur = _finite(row[1])
-            k = _finite(row[2])
+            drop = _finite(row[3])
+            at_bound = bool(row[5]) if len(row) >= 6 else False
             if (
-                ts is not None
-                and dur is not None
+                not at_bound
                 and k is not None
+                and dur is not None
+                and drop is not None
                 and dur >= MIN_CLEAN_DURATION_MINUTES
                 and K_MIN <= k <= K_MAX
+                and drop >= 0.0
             ):
-                dt_mean = (
-                    _finite(row[3])
-                    if len(row) > 3 and (_finite(row[3]) or 0) >= MIN_DELTA_T_C
-                    else 10.0
-                )
-                drop = (
-                    _finite(row[4])
-                    if len(row) > 4
-                    else k * (dt_mean or 10.0) * (dur / 60.0)
-                )
-                return cls(ts, dur, k, dt_mean or 10.0, drop or 0.0)
+                dt_mean = drop / (k * (dur / 60.0)) if drop > 0.0 else 10.0
+                dt_mean = max(MIN_DELTA_T_C, dt_mean)
+                return cls(0.0, dur, k, dt_mean, drop)
         return None
 
 
