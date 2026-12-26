@@ -683,6 +683,8 @@ def main():
             "grace_extended_sources": 1,
             "safe_fallback": 10,
             "composed_sources": 5,
+            # Cold baseline at 0/5 min and integral recovery at 100 min.
+            "pi_limits": 3,
             "dst_fold": 5,
         }
         receiver_differences = Counter()
