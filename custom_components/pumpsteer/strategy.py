@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -41,6 +42,7 @@ from .settings import (
     RAMP_OUT_FACTOR,
     RAMP_SCALE,
 )
+from .thermal_model import MAX_SAMPLE_GAP_SECONDS
 from .utils import safe_float
 
 _LOGGER = logging.getLogger(__name__)
@@ -408,7 +410,7 @@ def _evaluate_precool_mode(host: Any, ctx: CycleContext) -> StepResult:
 
 
 def _evaluate_plain_pi_mode(host: Any, ctx: CycleContext) -> StepResult:
-    cold = ctx.outdoor <= MIN_FAKE_TEMP
+    cold = host._cold_limit
     if not cold:
         _ensure_display_plan(host, ctx)
     host._update_thermal_learning(
@@ -496,11 +498,24 @@ def evaluate_control_step(
     resumed: Any,
 ) -> StepResult:
     """Dispatch all six PumpSteer control branches uniformly."""
+    # Enter immediately. Allow one coarse receiver step of recovery before
+    # restarting price ramps or restoring full curve compensation.
+    host._cold_limit = ctx.outdoor <= MIN_FAKE_TEMP or (
+        host._cold_limit and ctx.outdoor < MIN_FAKE_TEMP + 0.5
+    )
+    if (
+        strategy != STRATEGY_HEPS
+        or host._cold_limit
+        or not ctx.aggressiveness
+        or ctx.outdoor >= ctx.summer_threshold
+    ):
+        host._comfort_sample = None
     if ctx.outdoor >= ctx.summer_threshold:
         return _evaluate_summer_mode(host, ctx)
-    if ctx.outdoor <= MIN_FAKE_TEMP:
+    if host._cold_limit:
         return _evaluate_plain_pi_mode(host, ctx)
     if should_precool(ctx.summer_threshold, ctx.forecast_temps):
+        host._comfort_sample = None
         return _evaluate_precool_mode(host, ctx)
     if ctx.aggressiveness == 0:
         return _evaluate_plain_pi_mode(host, ctx)
@@ -1423,6 +1438,24 @@ def _update_heps_mode_memory(
         mem.heps_had_preheat = False
 
 
+def _braking_temperature(host: Any, ctx: CycleContext) -> float:
+    """Reserve the recent drop over one release ramp, never credit warming."""
+    inputs = host._temperature_cycle
+    current = ctx.indoor
+    if not inputs or not inputs.complete_indoor:
+        host._comfort_sample = None
+        return current
+    key = (inputs.indoor_composition, ctx.target)
+    previous = host._comfort_sample
+    mean = current
+    if previous and previous[0] == key:
+        seconds = elapsed_seconds(ctx.now, previous[1])
+        if 0 < seconds <= MAX_SAMPLE_GAP_SECONDS:
+            mean += (previous[2] - current) * math.exp(-seconds / (60 * ctx.ramp_out))
+    host._comfort_sample = (key, ctx.now, mean)
+    return current - max(0.0, mean - current)
+
+
 def evaluate_heps_step(
     host: Any, ctx: CycleContext, *, resumed: Any = None
 ) -> StepResult:
@@ -1435,13 +1468,14 @@ def evaluate_heps_step(
     # Reserve the gap to the lower limit for delayed physical response.
     active_floor = hc.eco_floor
     floor_reason = "comfort_floor" if ctx.indoor <= ctx.comfort_floor else "eco_floor"
+    braking_temp = _braking_temperature(host, ctx)
     # Do not brake harder than the original continuous comfort taper.
     band = min(0.4, max(0.1, ctx.target - active_floor))
     comfort_factor = max(
         0.0,
         min(
             1.0,
-            (ctx.indoor - active_floor) / band,
+            (braking_temp - active_floor) / band,
             (ctx.indoor - ctx.comfort_floor) / max(0.1, ctx.target - ctx.comfort_floor),
         ),
     )
@@ -1452,7 +1486,7 @@ def evaluate_heps_step(
     ):
         # Keep a reserve for lag. With half the economic margin left,
         # request at most one quarter of full braking. Never increase it.
-        left = max(0.0, (ctx.indoor - active_floor) / (ctx.target - active_floor))
+        left = max(0.0, (braking_temp - active_floor) / (ctx.target - active_floor))
         comfort_factor = min(comfort_factor, left * left)
     if decision.desired_strength > 0 and hc.progress:
         mem.heps_applied = min(decision.desired_strength * comfort_factor, hc.progress)
@@ -1467,6 +1501,9 @@ def evaluate_heps_step(
         floor_reason=floor_reason,
         fallback_preheat_start=mem.preheat_budget.block_start,
     )
+    # A slow release must not keep braking above the cooling reserve.
+    if applied > 0 and braking_temp < ctx.indoor:
+        applied = min(applied, comfort_factor)
     if cleared:
         mem.clear_heps_runtime(now=ctx.now)
     else:

@@ -212,6 +212,8 @@ class PumpSteerSensor(RestoreEntity):
         self._temperature_reported_after: Optional[datetime] = None
         self._remove_start_listener = None
         self._temperature_unloaded = False
+        self._cold_limit = False
+        self._comfort_sample = None
         self._temperature_cycle = None
         self._recovering_primary: Optional[str] = None
         self._update_in_progress = False
@@ -367,6 +369,8 @@ class PumpSteerSensor(RestoreEntity):
             "thermal_model": thermal,
             "cooling_v1": self._thermal_model.export_state(),
         }
+        if self._cold_limit:
+            snapshot["cold_limit"] = True
         if self._legacy_shadow is not None:
             snapshot["thermal_shadow"] = self._legacy_shadow
         if receiver:
@@ -447,6 +451,7 @@ class PumpSteerSensor(RestoreEntity):
             _LOGGER.warning("Base starting without saved ramp data", exc_info=True)
             data = {}
         if isinstance(data, dict) and data:
+            self._cold_limit = data.get("cold_limit") is True
             restore_receiver(
                 self.hass, self._config_entry, data.get("declared_receiver")
             )
@@ -1069,6 +1074,7 @@ class PumpSteerSensor(RestoreEntity):
         *,
         reason_code: str | None = None,
     ) -> None:
+        self._comfort_sample = None
         self._thermal_model.cancel_segment(reason_code or "safe_mode")
         self._thermal_learning_active = False
         self._external_heat.observe_composition(None)
@@ -1235,6 +1241,7 @@ class PumpSteerSensor(RestoreEntity):
         self._input_temperature_attributes = {}
 
     async def _temperature_interrupted(self, cfg) -> None:
+        self._comfort_sample = None
         self._clear_input_temperatures()
         # Options invalidation is retried; it must not reset PI/ramp history.
         if self._cfg() != cfg:

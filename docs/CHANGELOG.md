@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.6.0-beta.7] — Winter stability and comfort during braking
+
+- Pause economic overlays at −20 °C and resume eligibility at −19.5 °C. Remember the cold state across restarts.
+- Reduce HEPS braking earlier when the same indoor sensors show cooling. Keep PI, the hard comfort limit and preheat independent of the estimate.
+- Verify direct W/kW power measurements alongside existing aggregate safeguards. No new configuration.
+
 ## [3.6.0-beta.6] — Winter output and receiver validation
 
 - Preserve the real outdoor baseline below the simulated heating limit. Keep economic overlays paused and continue passive heat observation.
