@@ -443,11 +443,17 @@ def _evaluate_plain_pi_mode(host: Any, ctx: CycleContext) -> StepResult:
     )
     # Limit simulated cold, never the measured winter baseline. Preserve
     # PI relief for an overheated room without inventing extra heating capacity.
-    output = (
-        min(MAX_FAKE_TEMP, ctx.outdoor - min(0.0, demand))
-        if cold
-        else _clamp_fake(ctx.outdoor - demand)
-    )
+    if cold:
+        reduction = max(0.0, -demand)
+        # A previous curve correction can outlive a change of weather.
+        # Release it as the available comfort margin is consumed.
+        if ctx.eco_floor < ctx.target and ctx.indoor < ctx.target:
+            reduction *= max(
+                0.0, (ctx.indoor - ctx.eco_floor) / (ctx.target - ctx.eco_floor)
+            )
+        output = min(MAX_FAKE_TEMP, ctx.outdoor + reduction)
+    else:
+        output = _clamp_fake(ctx.outdoor - demand)
     extra = host._base_attrs(
         ctx.indoor,
         ctx.target,

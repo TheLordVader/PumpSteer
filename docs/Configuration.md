@@ -391,6 +391,11 @@ a validated −25 °C reading requests −25 °C. PumpSteer does not invent a
 colder temperature. Further heat demand cannot build up positive integral
 while this lower limit binds.
 
+With a nonzero economic comfort margin, an existing PI reduction fades
+progressively below target in this cold mode. It reaches zero at the economic
+threshold. The stored integral is retained. Without a positive margin,
+ordinary PI reduction remains available.
+
 The output uses a compatible declared Ohmigo minimum when the measurement
 is below it. An incompatible receiver can refuse a command. Legacy numbers
 without bounds and generic templates have no machine-verifiable physical

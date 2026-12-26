@@ -18,6 +18,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ## [3.6.0-beta.6] — Winter output and receiver validation
 
 - Preserve the real outdoor baseline below the simulated heating limit. Keep economic overlays paused and continue passive heat observation.
+- Ease an inherited PI reduction during severe cold as the configured comfort margin runs out, without erasing curve compensation.
 - Carry interrupted temperature validation through relay checks and retry once even on the same receiver step.
 - Account for receiver precision during braking without a price floor. Check live power channels independently of aggregate timestamps.
 
