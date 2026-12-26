@@ -1413,9 +1413,9 @@ class PumpSteerSensor(RestoreEntity):
         )
         self._attributes["temperature_input_status"] = "interrupted"
 
-    async def _push_validated_temperature(self, fake_temp, cfg, expected) -> None:
+    async def _push_validated_temperature(self, fake_temp, cfg, expected) -> bool:
         if not cfg.get("ohmigo_entity") and not cfg.get("modbus_service"):
-            return
+            return True
         interrupted = False
 
         def check():
@@ -1466,6 +1466,8 @@ class PumpSteerSensor(RestoreEntity):
             self._ohmigo_last_push = pushed
         if not check():
             await self._temperature_interrupted(cfg)
+            return False
+        return True
 
     def _update_brake_ramp(
         self,
@@ -2091,19 +2093,6 @@ class PumpSteerSensor(RestoreEntity):
             )
             log_event("SAFE_MODE_EXIT", new_mode=mode)
             self._safe_mode_warned = False
-        self._memory.record_cycle(
-            now,
-            complete_indoor=bool(
-                self._temperature_cycle and self._temperature_cycle.complete_indoor
-            ),
-            basis=self._control_basis(
-                cfg,
-                extra.get("target_temperature"),
-                extra.get("aggressiveness"),
-            ),
-            pi_integral=self._pi.integral,
-            block=block,
-        )
         self._state = round(fake_temp, 1)
         log_mode_change(
             old_mode=self._prev_mode,
@@ -2145,7 +2134,7 @@ class PumpSteerSensor(RestoreEntity):
         before = output_receipts(
             self._config_entry.entry_id, cfg, self._ohmigo_last_push
         )
-        await self._push_validated_temperature(
+        validated = await self._push_validated_temperature(
             fake_temp,
             cfg,
             {
@@ -2153,6 +2142,23 @@ class PumpSteerSensor(RestoreEntity):
                 "real_outdoor_entity": extra.get("outdoor_temperature", inputs.outdoor),
             },
         )
+
+        # Only a validated cycle can renew live and restart memory.
+        # An interval-limited output still counts as a valid control cycle.
+        if validated:
+            self._memory.record_cycle(
+                now,
+                complete_indoor=bool(
+                    self._temperature_cycle and self._temperature_cycle.complete_indoor
+                ),
+                basis=self._control_basis(
+                    cfg,
+                    extra.get("target_temperature"),
+                    extra.get("aggressiveness"),
+                ),
+                pi_integral=self._pi.integral,
+                block=block,
+            )
 
         action_confirmed, accounting_basis = self._output_accounting(
             cfg, destinations, before

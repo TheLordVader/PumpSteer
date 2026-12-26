@@ -411,3 +411,33 @@ def test_deferred_restart_preserves_heps_block_until_sensors_recover(run, dropou
         expected_strength, abs=0.001
     )
     assert run.sensor.state == 6.7
+
+
+@pytest.mark.parametrize("strategy", ["base", "heps"])
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize("restart", [False, True])
+def test_interrupted_output_does_not_renew_control_time(
+    run, strategy, partial, restart
+):
+    run.sensor._config_entry.options["control_strategy"] = strategy
+    run.sensor._pi.restore_integral(-6)
+    run(0)
+    previous = run.sensor._memory.last_control_t
+    saved = run.save()
+    services = run.sensor.hass.services
+    original = services.async_call
+
+    async def interrupt(*args, **kwargs):
+        run.sensor.hass.states.get("sensor.outdoor").state = "unavailable"
+
+    services.async_call = interrupt
+    result = run(29, second="unavailable" if partial else 18.4)
+    services.async_call = original
+    assert result["temperature_input_status"] == "interrupted"
+    stamp = run.sensor._memory.last_control_t
+    interrupted = run.save()
+    if restart:
+        run.restart()
+    assert run(31)["pi_i_term"] > -1
+    assert stamp == previous
+    assert interrupted["last_control_t"] == saved["last_control_t"]

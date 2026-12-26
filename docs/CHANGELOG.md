@@ -15,6 +15,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.5.0-beta.6] — Control memory validity
+
+- Base and HEPS now renew PI memory only after final temperature validation. An interrupted cycle cannot extend the hold period, including during partial sensor recovery or across another restart.
+- Valid cycles still count when the output interval suppresses a write. No settings or storage migration required.
+
+---
+
 ## [3.5.0-beta.5] — Extra zone event safety
 
 - Run temperature and timer callbacks on the Home Assistant event loop. Verify alarm delivery, recovery and unloading in real Core.

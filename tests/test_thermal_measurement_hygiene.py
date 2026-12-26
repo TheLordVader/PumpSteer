@@ -171,6 +171,7 @@ def test_shadow_diagnostics_cannot_change_controller_or_output(monkeypatch):
 
         async def capture(value, cfg, expected):
             outputs.append(value)
+            return True
 
         def fail(*args):
             raise RuntimeError("Injected diagnostic failure")
