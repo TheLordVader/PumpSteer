@@ -2,7 +2,7 @@
 
 PumpSteer is a Home Assistant custom integration that optimizes your heat pump by dynamically adjusting the **virtual outdoor temperature**.
 
-It reduces energy costs during peak price hours while maintaining indoor comfort through intelligent PI-control.
+It uses PI control to manage comfort and can shift heating away from expensive hours. The cost outcome depends on the system and its recovery.
 
 <a href="https://www.buymeacoffee.com/alvjo" target="_blank">
   <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" style="height: 40px !important;width: 200px !important;">
@@ -17,6 +17,8 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 [Choosing an active output ceiling and summer threshold](docs/Configuration.md#maximum-simulated-outdoor-temperature)
 
 ### Fork candidate review
+
+[3.6.0-beta.3 · Upgrade continuity, thermal inputs and economic audit](docs/review/3.6.0-beta.3/README.md)
 
 [3.6.0-beta.1 · Comfort bands, economic preheat and cleanup](docs/review/3.6.0-beta.1/README.md)
 

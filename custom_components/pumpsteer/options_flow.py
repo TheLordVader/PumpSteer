@@ -26,6 +26,8 @@ from .const import (
     EXTERNAL_HEAT_KINDS,
     HEATPUMP_POWER_ENTITY,
     HEPS_EXTERNAL_HEAT_CONTROL_OPTION,
+    HEPS_SOLAR_PLANNING_OPTION,
+    HEPS_THERMAL_COUPLING_OPTION,
     NAME_KEYS,
     NAME_OPTIONS,
     NOTIFICATION_COOLDOWN_CHOICES,
@@ -518,7 +520,9 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         defaults = {
             SIGNAL_LIMIT: MAX_FAKE_TEMP,
             CONTROL_STRATEGY_OPTION: DEFAULT_CONTROL_STRATEGY,
-            HEPS_EXTERNAL_HEAT_CONTROL_OPTION: True,
+            HEPS_EXTERNAL_HEAT_CONTROL_OPTION: False,
+            HEPS_THERMAL_COUPLING_OPTION: False,
+            HEPS_SOLAR_PLANNING_OPTION: False,
         }
         fields = {
             SIGNAL_LIMIT: number(
@@ -537,6 +541,8 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                 min=0.0, max=MAX_PREHEAT_RISE_C, step=0.1, unit_of_measurement="°C"
             ),
             HEPS_EXTERNAL_HEAT_CONTROL_OPTION: BOOLEAN,
+            HEPS_THERMAL_COUPLING_OPTION: BOOLEAN,
+            HEPS_SOLAR_PLANNING_OPTION: BOOLEAN,
             SOLAR_RADIATION_ENTITY: SENSOR,
             HEATPUMP_POWER_ENTITY: SENSOR,
         }

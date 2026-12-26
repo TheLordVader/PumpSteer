@@ -36,9 +36,7 @@ def previous_run():
             "stove", stove, 0, 0, source_kind="fireplace", entity_id="sensor.stove"
         )
         state = tracker.update(now, indoor, [reading])
-        offset = tracker.replacement_offset(state, now, indoor, 21, 2, 0, 2, 10)
-        if step == 2:
-            assert offset > 0
+        tracker.observe_recovery(state, now, indoor, 21, 1.0 if step == 2 else 0.0)
     rooms = tracker.export_observations()
     assert rooms["stove"]["peak"] == 0 and rooms["stove"]["recovery"]
     return {
@@ -103,7 +101,7 @@ async def main(config):
             == watch
         )
         assert not sensor._external_heat._replacement_recovery
-        assert not sensor.extra_state_attributes.get("heps_replacement_offset_c")
+        assert not sensor.extra_state_attributes.get("external_heat_relief_c")
 
     def report(key, value):
         hass.states.async_set(
@@ -138,7 +136,7 @@ async def main(config):
         await sensor.async_update()
         assert not sensor._external_heat.awaiting_observations
         assert sensor._external_heat._replacement_recovery
-        assert sensor.extra_state_attributes["heps_replacement_offset_c"] == 0
+        assert sensor.extra_state_attributes["external_heat_relief_c"] == 0
         # Exercise HA's real RestoreEntity serialization on a second load.
         sensor._pi.restore_integral(-4)
         await sensor.async_update()

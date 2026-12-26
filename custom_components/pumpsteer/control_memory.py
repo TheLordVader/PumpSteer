@@ -174,6 +174,12 @@ class ControlMemory:
 
     preheat_budget: PreheatBudget = field(default_factory=PreheatBudget)
 
+    @property
+    def learned_offset(self) -> float:
+        if self.resume_from is not None or self.steady_i_samples < 12:
+            return 0.0
+        return max(-4.5, min(0.0, self.steady_i))
+
     def update_steady_baseline(self, integral: float, error: float) -> None:
         """Slowly track steady-state PI integral during undisturbed normal operation."""
         if abs(error) > 0.35 or not (-6.0 <= integral <= 6.0):
@@ -199,6 +205,8 @@ class ControlMemory:
 
     def discard_pending(self, on_discard: Optional[Callable[[], None]] = None) -> None:
         self.snapshot = {}
+        self.steady_i = 0.0
+        self.steady_i_samples = 0
         self.resume_from = None
         if on_discard is not None:
             on_discard()
@@ -491,7 +499,13 @@ class ControlMemory:
         self.preheat_budget.restore(data, now)
         saved_si = safe_float(data.get("steady_i_baseline"), -6.0, 6.0)
         saved_cnt = data.get("steady_i_samples")
-        if saved_si is not None and type(saved_cnt) is int and saved_cnt > 0:
+        if (
+            self.resume_from
+            and self.snapshot.get("control_basis")
+            and saved_si is not None
+            and type(saved_cnt) is int
+            and saved_cnt > 0
+        ):
             self.steady_i = saved_si
             self.steady_i_samples = saved_cnt
         self.controller_held = True

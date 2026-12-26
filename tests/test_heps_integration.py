@@ -201,7 +201,7 @@ def test_heps_cross_sign_guards_always_precede_applied_state(request, monkeypatc
     attrs = sensor.extra_state_attributes
     assert attrs["heps_applied_strength"] <= 0.0
     assert attrs["mode"] != MODE_BRAKING
-    assert attrs["heps_reason"] == "eco_floor"
+    assert attrs["heps_reason"] == "comfort_floor"
 
     # 2. Active preheat (-0.8) + preheat_ceiling + expensive brake desired -> never keep negative preheat
     sensor2, states2, clock2 = _setup_heps(request, monkeypatch, preheat_on=True)
@@ -568,7 +568,8 @@ def test_restore_hygiene_keeps_profiles_and_sessions_out_of_attributes(request):
     dumped = sensor.extra_restore_state_data.as_dict()
     thermal_dump = dumped["thermal_model"]
     assert "external_heat_profiles_json" in thermal_dump
-    assert "thermal_clean_sessions_json" in thermal_dump
+    assert len(dumped["cooling_v1"]["sessions"]) == 1
+    assert "thermal_clean_sessions_json" not in thermal_dump
 
     reloaded = PumpSteerSensor(base.hass, base._config_entry)
     reloaded._config_entry.add_update_listener = lambda f: lambda: None
@@ -580,9 +581,7 @@ def test_restore_hygiene_keeps_profiles_and_sessions_out_of_attributes(request):
                 "external_heat_profiles_json": thermal_dump[
                     "external_heat_profiles_json"
                 ],
-                "thermal_clean_sessions_json": thermal_dump[
-                    "thermal_clean_sessions_json"
-                ],
+                "thermal_clean_sessions_json": "[]",
                 "thermal_k_valid": True,
             },
         )
@@ -707,7 +706,7 @@ def test_upgrade_parity_default_optins_preserve_beta2_behavior(request, monkeypa
         )
     assert upg._thermal_model.tau_valid is True
 
-    # Run identical overheating / preheat scenario on both (legacy retired flags ignored)
+    # Run identical overheating / preheat scenario on both (both flags explicitly off)
     upg._config_entry.options.update(
         heps_thermal_coupling_enabled=False, heps_solar_planning_enabled=False
     )
@@ -722,11 +721,11 @@ def test_upgrade_parity_default_optins_preserve_beta2_behavior(request, monkeypa
     au = upg.extra_state_attributes
     ar = ref.extra_state_attributes
     assert au["mode"] == ar["mode"]
-    assert au["heps_tau_active_hours"] > ar["heps_tau_prior_hours"]
-    assert au["heps_thermal_active"] is True
-    assert au["heps_solar_gain_c_now"] >= 0.0
-    assert au["heps_external_heat_control_enabled"] is True
-    assert au["heps_thermal_stage"] == "influencing"
+    assert au["heps_tau_active_hours"] == ar["heps_tau_prior_hours"]
+    assert au["heps_thermal_active"] is False
+    assert au["heps_solar_gain_c_now"] == 0.0
+    assert au["heps_external_heat_control_enabled"] is False
+    assert au["heps_thermal_stage"] == "learning"
 
 
 def test_implicit_heps_is_restored_before_first_control_cycle(request):

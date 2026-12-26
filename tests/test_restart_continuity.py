@@ -374,10 +374,7 @@ def test_restart_retains_only_completed_braking_samples(request, monkeypatch):
     new = fresh._thermal_model
     assert new.clean_session_count == qualified == 1
     assert new.segment_active is False
-    assert (
-        new.export_state()["thermal_clean_sessions_json"]
-        == model.export_state()["thermal_clean_sessions_json"]
-    )
+    assert new.export_state()["sessions"] == model.export_state()["sessions"]
 
 
 @pytest.mark.parametrize("dropout", ["partial_indoor", "backup_outdoor"])

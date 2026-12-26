@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.6.0-beta.3] — Safe upgrades and independent heating decisions
+
+- Keep the 3.5 rollback snapshot separate from versioned cooling sessions. Preserve real duration and solar weight across restarts.
+- Restore opt-in control of thermal, solar and observed heat inputs. Reject contradictory compressor evidence. Train the PI baseline only after validated, complete cycles.
+- Reserve the margin below the economic floor for thermal lag. Show external heat relief separately from estimated price shifting.
+
 ## [3.6.0-beta.2] — Curve-bias PI recovery, strict comfort buffer, and thermal hygiene
 
 - Reinstated spatial sensor divergence (`localized_heat`), intra-segment warming (`disturbed_warming`), non-finite/duplicate timestamp, minimum resolution drop, solar 150–250 W/m² downweighting vs >= 250 W/m² rejection, and uncertainty/bound-saturation `tau_valid` gating inside unified `ThermalModel`, plus passive `heatpump_observations.compressor` telemetry fallback.

@@ -871,3 +871,15 @@ test("HEPS ignores legacy Base and labels modelled cost", () => {
     assert.match(p.shadowRoot.innerHTML, language === "sv" ? /elmätare/ : /electricity meter/);
   }
 });
+
+test("HEPS shows applied external relief in receiver units in both languages", () => {
+  for (const language of ["sv", "en"]) {
+    const {p} = panel(language);
+    const html = p._heroHeat({
+      heps_external_heat_control_enabled: true, external_heat_source_activity: {hp:"active"},
+      external_heat_relief_c: 1, external_heat_cost_kind: "purchased"
+    }, {external_heat_sources: [{id:"hp", name:"Aux", kind:"aux_heatpump"}]});
+    assert.ok(html.includes(language === "sv" ? "Minskad värmebegäran" : "Reduced heating request"));
+    assert.ok(html.includes(language === "sv" ? "+1,0 °C" : "+1.0 °C"));
+  }
+});

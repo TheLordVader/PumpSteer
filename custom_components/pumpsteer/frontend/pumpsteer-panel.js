@@ -49,15 +49,15 @@ const TEXT = {
     primary: "Ordinarie", backup: "Reserv", used: "Används", standby: "Används inte", unconfirmed: "Urval okänt",
     weightedIndoor: "Viktad inomhustemperatur",
     heroHeat: {idle: "Inaktiv", fire: "Eldning detekterad", observe: "Endast observation", pending: "Ingen värmeersättning just nu",
-      applied: "PumpSteer begär mindre värme", rounding: "Styrtemperatur före avrundning"},
+      applied: "Minskad värmebegäran", rounding: "Styrtemperatur före avrundning"},
     usedIndoor: "innegivare används", noSources: "Uppgifter om valda källor saknas.", weight: "Vikt", weightHelp: "Rumstemperaturen är ett viktat medelvärde av de innegivare som används. Om en givare faller bort fördelas vikten mellan de övriga.",
     pumpInputs: "Signaler från värmepumpen", thermalModel: "Husets avsvalning", confidence: "Modellens interna kvalitetsmått",
-    sessions: "Verifierade perioder",
+    sessions: "Avsvalningsperioder",
     waitingEvidence: "Väntar på inlärningsunderlag",
     thermalHelp: "Modellen lär sig hur snabbt huset svalnar under prisbromsning.",
     maeLabel: "Prediktionsfel (MAE)",
     hepsLabel: "Ekonomisk styrning (HEPS & Thermal Intelligence)",
-    thermalTau: "Inlärd tidskonstant",
+    thermalTau: "Skattad tidskonstant",
     thermalStageLabel: "Termisk modell",
     thermalStages: {
       observing: "Observerar passivt",
@@ -246,12 +246,12 @@ const TEXT = {
       applied: "Reduced heating request", rounding: "Control temperature before rounding"},
     usedIndoor: "indoor sensors in use", noSources: "No source selection details available.", weight: "Weight", weightHelp: "Indoor temperature is the weighted average of the sensors in use. If one drops out, the remaining sensors share its weight.",
     pumpInputs: "Heat pump signals", thermalModel: "House cooling", confidence: "Model quality score",
-    sessions: "Validated periods",
+    sessions: "Cooling periods",
     waitingEvidence: "Waiting for learning data",
     thermalHelp: "The model learns how quickly the house cools during price braking.",
     maeLabel: "Prediction error (MAE)",
     hepsLabel: "Economic control (HEPS & Thermal Intelligence)",
-    thermalTau: "Learned time constant",
+    thermalTau: "Estimated time constant",
     thermalStageLabel: "Thermal model stage",
     thermalStages: {
       observing: "Observing passively",
@@ -1732,8 +1732,11 @@ class PumpSteerPanel extends HTMLElement {
     if (!rows) {
       return `<div class="hero-heat idle">${this._icon("fire")}<span>${t.optExtHeat} · ${t.heroHeat.idle}</span></div>`;
     }
-    const impact = `<span>${enabled ? t.heroHeat.pending : t.heroHeat.observe}</span>`;
-    return `<div class="hero-heat${present.length ? " has-heat" : ""}">
+    const relief = enabled ? num(a.external_heat_relief_c) : null;
+    const impact = relief > 0
+      ? `<strong>${t.heroHeat.applied} · ${this._replacementTemperature(relief)}</strong>`
+      : `<span>${enabled ? t.heroHeat.pending : t.heroHeat.observe}</span>`;
+    return `<div class="hero-heat${present.length ? " has-heat" : ""}${relief > 0 ? " is-applied" : ""}">
       ${this._icon("fire")}
       <div>
         <h3>${t.optExtHeat}</h3>

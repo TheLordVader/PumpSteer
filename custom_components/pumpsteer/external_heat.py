@@ -223,6 +223,7 @@ class ExternalSourceProfile:
     source_id: str
     source_kind: str
     episodes: int = 0
+    recovery_shortfall_c: float = 0.0
     typical_peak_c: float = 0.0
     typical_peak_kw: float = 0.0
     typical_duration_min: float = 60.0
@@ -235,6 +236,7 @@ class ExternalSourceProfile:
             "source_id": self.source_id,
             "source_kind": self.source_kind,
             "episodes": int(self.episodes),
+            "recovery_shortfall_c": round(self.recovery_shortfall_c, 3),
             "typical_peak_c": round(self.typical_peak_c, 3),
             "typical_peak_kw": round(self.typical_peak_kw, 3),
             "typical_duration_min": round(self.typical_duration_min, 1),
@@ -274,6 +276,9 @@ class ExternalSourceProfile:
                 source_id=sid,
                 source_kind=kind,
                 episodes=episodes,
+                recovery_shortfall_c=max(
+                    0.0, float(data.get("recovery_shortfall_c", 0))
+                ),
                 typical_peak_c=max(0.0, float(data.get("typical_peak_c", 0.0) or 0.0)),
                 typical_peak_kw=max(
                     0.0, float(data.get("typical_peak_kw", 0.0) or 0.0)
@@ -383,6 +388,7 @@ class ExternalHeatTracker:
 
     def __init__(self) -> None:
         self._pending_rooms = {}
+        self._replacement_recovery: dict[str, tuple[float, float, float]] = {}
         self._restart_ts = 0.0
         self._indoor_identity = None
         self._profiles: dict[str, ExternalSourceProfile] = {}
@@ -401,6 +407,7 @@ class ExternalHeatTracker:
             )[0]
             self._profiles.pop(victim, None)
             self._rooms.pop(victim, None)
+            self._replacement_recovery.pop(victim, None)
             self._aux.pop(victim, None)
 
     def _get_profile(self, source_id: str, source_kind: str) -> ExternalSourceProfile:
@@ -451,13 +458,43 @@ class ExternalHeatTracker:
             # Differences, slopes and episode peaks require the same indoor basis.
             if self._indoor_identity is not None:
                 self._rooms.clear()
+                self._replacement_recovery.clear()
             self._indoor_identity = identity
+
+    def observe_recovery(self, state, now, indoor, target, relief):
+        """Track the observed comfort outcome, without assigning causal credit."""
+        ts = now.timestamp()
+        for sid, room in self._rooms.items():
+            prof = self._profiles[sid]
+            if prof.source_kind != EXTERNAL_HEAT_KIND_FIREPLACE:
+                continue
+            if state.sensor_health.get(sid) != "ok":
+                self._replacement_recovery.pop(sid, None)
+                continue
+            end, old_target, drop = self._replacement_recovery.get(sid, (0, target, 0))
+            if old_target != target or ts > end:
+                self._replacement_recovery.pop(sid, None)
+                drop = 0
+            active = state.source_activity.get(sid) == "active"
+            if relief and active and room.episode is not None:
+                end = ts + prof.afterheat_half_life_min * 60
+            elif sid not in self._replacement_recovery:
+                continue
+            drop = max(drop, target - indoor)
+            if drop > 0 or not active:
+                prof.recovery_shortfall_c = drop
+            self._replacement_recovery[sid] = (end, target, drop)
 
     def export_observations(self):
         rows = {sid: dict(row) for sid, row in self._pending_rooms.items()}
         for sid, room in self._rooms.items():
             ep = room.episode
-            if (ep or room.competing_peak > 0) and room.history and room.entity_id:
+            recovery = self._replacement_recovery.get(sid)
+            if (
+                (ep or recovery or room.competing_peak > 0)
+                and room.history
+                and room.entity_id
+            ):
                 rows[sid] = {
                     "entity": room.entity_id,
                     "kind": self._profiles[sid].source_kind,
@@ -468,6 +505,8 @@ class ExternalHeatTracker:
                     "peak_ts": ep.peak_ts if ep else room.history[-1][0],
                     "firing": bool(ep and ep.firing),
                 }
+                if recovery:
+                    rows[sid]["recovery"] = list(recovery)
                 if room.competing_peak > 0:
                     rows[sid]["competing_peak"] = room.competing_peak
                     if room.competing_until_ts > 0:
@@ -559,6 +598,21 @@ class ExternalHeatTracker:
                 afterheat_min_local=None if is_firing else r.temp_c,
             )
 
+        # Requalify a 3.5 watch only on the same live, complete temperature basis.
+        recovery = row.get("recovery")
+        if (
+            isinstance(recovery, list)
+            and len(recovery) == 3
+            and all(type(v) in (float, int) and math.isfinite(v) for v in recovery)
+        ):
+            end, target, deficit = recovery
+            if (
+                now <= end <= last + 480 * 60
+                and -50 <= target <= 60
+                and 0 <= deficit <= 110
+                and indoor >= target - deficit
+            ):
+                self._replacement_recovery[r.source_id] = (end, target, deficit)
         return True
 
     def export_profiles(self) -> dict[str, Any]:
@@ -1257,10 +1311,12 @@ class ExternalHeatTracker:
         learning_inhibited = uncertain_heat or control_guard
         reason = "external_heat_active" if any_active else "external_afterheat"
 
-        has_free = any(c[6] != EXTERNAL_HEAT_KIND_AUX_HEATPUMP for c in candidates)
+        has_free = any(c[6] == EXTERNAL_HEAT_KIND_FIREPLACE for c in candidates)
         has_purchased = any(c[6] == EXTERNAL_HEAT_KIND_AUX_HEATPUMP for c in candidates)
         cost_kind = (
-            "mixed"
+            "unknown"
+            if any(c[6] == EXTERNAL_HEAT_KIND_OTHER for c in candidates)
+            else "mixed"
             if (has_free and has_purchased)
             else "purchased"
             if has_purchased

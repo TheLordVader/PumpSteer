@@ -52,7 +52,11 @@ jobs:
       - name: Replay Base against official v2.3.0
         if: matrix.python-version == '3.14'
         run: |
-          git clone --quiet --depth 1 --branch v2.3.0 https://github.com/JohanAlvedal/PumpSteer.git "$RUNNER_TEMP/pumpsteer-upstream"
+          # Immutable official v2.3.0 ancestor, fetched only from this fork.
+          ref=1011e5de6ab737f8c0832af501b4ddf1b157635b
+          git fetch --quiet --depth=1 origin "$ref"
+          mkdir "$RUNNER_TEMP/pumpsteer-upstream"
+          git archive "$ref" custom_components | tar -x -C "$RUNNER_TEMP/pumpsteer-upstream"
           python -B tests/probes/base_output_parity.py --reference "$RUNNER_TEMP/pumpsteer-upstream"
 
       - name: Panel tests

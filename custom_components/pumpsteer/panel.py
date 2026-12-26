@@ -130,7 +130,7 @@ def _panel_sources(hass, entry, can_read):
         result["solar_radiation_entity"] = solar_entity
     if control_strategy == STRATEGY_HEPS:
         result["heps_external_heat_control_enabled"] = (
-            cfg.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION, bool(ext_sources)) is True
+            cfg.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION, False) is True
         )
     return result
 

@@ -70,10 +70,9 @@ class PIController:
         """
         self._last_time = now
 
-    def clear_negative_integral(self) -> None:
-        """Clear a negative integral (e.g. from preheat overshoot) when braking below target."""
-        if self._integral < 0.0:
-            self._integral = 0.0
+    def clear_negative_integral(self, baseline: float = 0.0) -> None:
+        """Release excess negative correction without erasing a learned curve bias."""
+        self._integral = max(self._integral, min(0.0, baseline))
 
     def _dt_minutes(self, update_time: datetime) -> float:
         if self._last_time is None:

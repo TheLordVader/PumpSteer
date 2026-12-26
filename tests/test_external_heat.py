@@ -357,12 +357,13 @@ def test_quantized_short_session_guard_and_decoupled_tau_coupling(request, monke
     assert model.last_session_status == "external_heat"
     assert model.clean_session_count == 1
 
-    # Sensor integration: tau_valid automatically activates heps_thermal_active
-    # and external_heat_sources defaults heps_external_heat_control_enabled to True.
+    # Both kinds of control require opt-in. The idle signal agrees with low power.
     sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=True)
     sensor._config_entry.options.update(
         {
             "house_inertia": 4.0,  # prior 80h
+            "heps_thermal_coupling_enabled": True,
+            "heps_external_heat_control_enabled": True,
             "aux_temp_entity_1": "sensor.kok",
             "heatpump_power_entity": "sensor.hp_pwr",
             "heatpump_compressor_entity": "binary_sensor.comp",
@@ -395,7 +396,7 @@ def test_quantized_short_session_guard_and_decoupled_tau_coupling(request, monke
                 indoor=val,
                 outdoor=0.0,
                 sh_power_kw=0.11,
-                compressor_on=True,
+                compressor_on=False,
             )
         sensor._thermal_model.observe(
             active=False,
@@ -403,7 +404,7 @@ def test_quantized_short_session_guard_and_decoupled_tau_coupling(request, monke
             indoor=17.0,
             outdoor=0.0,
             sh_power_kw=0.11,
-            compressor_on=True,
+            compressor_on=False,
         )
 
     assert sensor._thermal_model.tau_valid is True
@@ -570,8 +571,8 @@ def test_sparse_trv_quiescent_llvp_restore_and_base_invariance(request, monkeypa
     monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
     extra_data = sensor1.extra_restore_state_data.as_dict()
     thermal_dump = extra_data["thermal_model"]
-    assert thermal_dump["thermal_k_valid"] is False
-    assert len(json.loads(thermal_dump["thermal_clean_sessions_json"])) == 1
+    assert extra_data["cooling_v1"]["thermal_k_valid"] is False
+    assert len(extra_data["cooling_v1"]["sessions"]) == 1
     assert "sensor.kok" in json.loads(thermal_dump["external_heat_profiles_json"])
 
     # Simulate HA restart restoring onto fresh sensor2
@@ -1113,7 +1114,7 @@ def test_afterheat_with_and_without_residual_pi_demand(
     assert active["external_heat_active"]
     assert active["external_heat_relief_c"] > 0
     assert active["external_heat_cost_kind"] == "free"
-    assert active["price_offset_c"] == pytest.approx(active["external_heat_relief_c"])
+    assert active["price_offset_c"] == 0
     s._pi._integral = integral
     tail = run(70, 21.2, local)
     assert tail["external_heat_afterheat"] and 0 < tail["external_heat_gain_c"] < 1.5

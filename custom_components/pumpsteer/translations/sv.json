@@ -195,6 +195,8 @@
         "description": "Grundstyrning (Base) är standard. Du kan alltid återgå till Base utan att förlora inställningar, värmekällor eller inlärda data.",
         "data": {
           "control_strategy": "Styrstrategi",
+          "heps_thermal_coupling_enabled": "Valfritt · Använd inlärd värmetröghet i HEPS-styrning",
+          "heps_solar_planning_enabled": "Valfritt · Använd solprognos och solvärme i HEPS-planering",
           "heps_external_heat_control_enabled": "Valfritt · Anpassa ordinarie värme efter observerade värmetillskott",
           "solar_radiation_entity": "Solinstrålningsgivare (valfri)",
           "heatpump_power_entity": "Huvudvärmepumpens el-effekt (valfri)",
@@ -205,12 +207,14 @@
         },
         "data_description": {
           "control_strategy": "Base bromsar när priset är högt i förhållande till övriga priser. HEPS väger även in priset när värmen behöver tas igen. Båda använder samma komfortmål.",
-          "heps_external_heat_control_enabled": "När valet är på kan eldstadsvärme som når komfortgivarna minska ordinarie värme. Andra källor kan påverka planeringen. PumpSteer observerar enbart själva källorna.",
+          "heps_thermal_coupling_enabled": "När detta är av observerar Thermal Intelligence passivt medan HEPS använder inställd tröghet.",
+          "heps_solar_planning_enabled": "Aktivera för att väga in väntad solvärme vid planering. Annars används solinformationen endast vid bedömning av avsvalningen.",
+          "heps_external_heat_control_enabled": "Tillåt HEPS att minska ordinarie värme vid tillskott och ta hänsyn till eftervärme vid planering. Källorna observeras bara. Avstängt innebär enbart observation.",
           "solar_radiation_entity": "Utan givare uppskattas solinstrålningen från plats, tid och prognostiserad molnighet. En snötäckt givare kan visa för lite. Vid inlärning används även prognosen för att upptäcka solvärme.",
-          "heatpump_power_entity": "Valfri effektgivare för huvudvärmepumpen för att sortera bort aktiva värmepumpspass.",
+          "heatpump_power_entity": "Frivillig elmätning för värmepumpen. Hjälper modellen att skilja avsvalning från pågående värmeproduktion.",
           "max_simulated_outdoor_temperature": "Gäller aktiv reglering (0–25 °C i halva grader, standard 25). Välj en individuell marginal under pumpens automatiska värmestopp. PumpSteers sommarlägesgräns styr när verklig utetemperatur skickas vidare. Sommar- och säkerhetsläge går förbi taket. Ett fast tak garanterar inte cirkulation.",
-          "eco_setback_c": "Valfri tillfällig sänkning under normaltemperatur vid vanlig ekonomisk nytta. Lämna tomt för att följa sparnivåns standard.",
-          "max_comfort_drop_c": "Valfri yttersta komfortgräns under normaltemperatur, används endast vid extrema pristoppar. Lämna tomt för att följa sparnivåns standard.",
+          "eco_setback_c": "HEPS släpper prisbromsen när temperaturen sjunkit så här mycket under målet, även vid pristoppar. Lämna tomt för sparnivåns standard.",
+          "max_comfort_drop_c": "Största accepterade underskott under målet. HEPS släpper prisbromsen vid den ekonomiska gränsen. Återstående marginal är reserv för tröghet och osäkerhet.",
           "max_preheat_rise_c": "Valfri högsta höjning över normaltemperatur vid ekonomisk förvärmning. Lämna tomt för att följa sparnivåns standard."
         }
       },

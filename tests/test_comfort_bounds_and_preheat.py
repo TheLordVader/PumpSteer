@@ -65,8 +65,9 @@ def test_two_tier_braking_eco_floor_vs_extreme_spike(request, monkeypatch):
     _set_intervals(s2, [3.50] * 8 + [1.00] * 24, clk2[0])
     asyncio.run(s2.async_update())
     a2 = s2.extra_state_attributes
-    assert a2["active_comfort_floor_c"] == 17.0
-    assert a2["mode"] == MODE_BRAKING
+    assert a2["active_comfort_floor_c"] == 17.5
+    assert a2["mode"] != MODE_BRAKING
+    assert a2["heps_reason"] == "eco_floor"
 
     # At hard floor 17.0, even extreme spike releases with comfort_floor
     clk2[0] += timedelta(minutes=5)

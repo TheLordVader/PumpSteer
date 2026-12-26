@@ -97,6 +97,13 @@ def _estimated_effective_solar(
     )
 
 
+def compressor_entity(cfg: Dict[str, Any]) -> Optional[str]:
+    obs = cfg.get("heatpump_observations")
+    return cfg.get("heatpump_compressor_entity") or (
+        obs.get("compressor") if isinstance(obs, dict) else None
+    )
+
+
 def read_heatpump_power_and_compressor(
     hass: Any, cfg: Dict[str, Any]
 ) -> Tuple[Optional[float], Optional[bool]]:
@@ -112,16 +119,14 @@ def read_heatpump_power_and_compressor(
             if watts is not None:
                 sh_power_kw = watts / 1000.0
 
-    obs = cfg.get("heatpump_observations")
-    comp_eid = cfg.get("heatpump_compressor_entity") or (
-        obs.get("compressor") if isinstance(obs, dict) else None
-    )
+    comp_eid = compressor_entity(cfg)
     comp_state = (
         hass.states.get(comp_eid) if comp_eid and hass and hass.states else None
     )
     compressor_on = (
         (comp_state.state == "on")
         if comp_state is not None
+        and not (getattr(comp_state, "attributes", None) or {}).get("restored")
         and getattr(comp_state, "state", None) in ("on", "off")
         else None
     )

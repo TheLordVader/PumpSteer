@@ -102,50 +102,60 @@ class CleanSession:
     delta_t_mean: float
     drop_c: float
 
+    weight: float = 1.0
+
+    @property
+    def effective_hours(self) -> float:
+        return self.duration_minutes * self.weight / 60.0
+
     def to_row(self) -> list[float]:
+        # Zero is the explicit unknown end time of an imported 3.5 observation.
         return [
-            round(self.ended_ts, 1),
-            round(self.duration_minutes, 1),
-            round(self.k, 6),
-            round(self.delta_t_mean, 2),
-            round(self.drop_c, 3),
+            self.ended_ts,
+            self.duration_minutes,
+            self.k,
+            self.delta_t_mean,
+            self.drop_c,
+            self.weight,
         ]
 
     @classmethod
-    def from_row(cls, row: Any) -> Optional["CleanSession"]:
+    def from_row(cls, row: Any, *, versioned: bool = False) -> Optional["CleanSession"]:
         if not isinstance(row, (list, tuple)):
             return None
-        # New 3.6 5-element format: [ended_ts, duration_min, k, delta_t_mean, drop_c]
-        if len(row) == 5:
-            vals = [_finite(row[i]) for i in range(5)]
-            if all(v is not None for v in vals):
-                ts, dur, k, dt_mean, drop = vals  # type: ignore[misc]
-                if (
-                    ts > 1_000_000.0
-                    and dur >= MIN_CLEAN_DURATION_MINUTES
-                    and K_MIN <= k <= K_MAX
-                    and dt_mean >= MIN_DELTA_T_C
-                ):
-                    return cls(ts, dur, k, dt_mean, drop)
-        # Legacy beta.6 6-element format:
-        # [k_session, duration_min, weight, drop_c, telemetry_verified, at_bound]
-        if len(row) >= 4:
-            k = _finite(row[0])
-            dur = _finite(row[1])
-            drop = _finite(row[3])
-            at_bound = bool(row[5]) if len(row) >= 6 else False
+        if versioned or len(row) == 5:
+            # Early 3.6 candidates used five fields, including zero for imports.
+            if len(row) != (6 if versioned else 5):
+                return None
+            if any(_finite(v) is None for v in row):
+                return None
+            ts, dur, k, delta, drop = row[:5]
+            weight = row[5] if versioned else 1.0
             if (
-                not at_bound
-                and k is not None
-                and dur is not None
-                and drop is not None
+                ts >= 0
                 and dur >= MIN_CLEAN_DURATION_MINUTES
                 and K_MIN <= k <= K_MAX
-                and drop >= 0.0
+                and delta >= MIN_DELTA_T_C
+                and drop > 0
+                and 0 < weight <= 1
             ):
-                dt_mean = drop / (k * (dur / 60.0)) if drop > 0.0 else 10.0
-                dt_mean = max(MIN_DELTA_T_C, dt_mean)
-                return cls(0.0, dur, k, dt_mean, drop)
+                return cls(ts, dur, k, delta, drop, weight)
+            return None
+        # 3.5: k, minutes, weight, drop, telemetry flag, bound flag.
+        if len(row) not in (4, 6) or (len(row) == 6 and row[5]):
+            return None
+        if any(_finite(v) is None for v in row[:4]):
+            return None
+        k, dur, weight, drop = row[:4]
+        if (
+            K_MIN <= k <= K_MAX
+            and dur >= MIN_CLEAN_DURATION_MINUTES
+            and weight > 0
+            and drop > 0
+        ):
+            delta = drop / (k * (dur / 60))
+            if delta >= MIN_DELTA_T_C:
+                return cls(0.0, dur, k, delta, drop, min(weight, 1.0))
         return None
 
 
@@ -180,9 +190,7 @@ class ThermalModel:
     def tau_learned_hours(self) -> Optional[float]:
         if len(self._sessions) < 1:
             return None
-        w_k = _weighted_median(
-            [(s.k, max(0.5, s.duration_minutes / 60.0)) for s in self._sessions]
-        )
+        w_k = _weighted_median([(s.k, s.effective_hours) for s in self._sessions])
         return max(TAU_MIN_HOURS, min(TAU_MAX_HOURS, 1.0 / max(w_k, 1e-6)))
 
     @property
@@ -221,9 +229,7 @@ class ThermalModel:
         if n < 2:
             return round(0.35 * count_score, 3)
         ks = [s.k for s in self._sessions]
-        med = _weighted_median(
-            [(s.k, s.duration_minutes / 60.0) for s in self._sessions]
-        )
+        med = _weighted_median([(s.k, s.effective_hours) for s in self._sessions])
         # Upper-quartile absolute deviation ignores 1 extreme outlier in >=4 sessions
         # while still catching genuinely noisy 3-session sets.
         devs = sorted(abs(v - med) for v in ks)
@@ -254,7 +260,7 @@ class ThermalModel:
         if not self._sessions:
             self._k_cached = self._k_seeded if self._k_seeded is not None else k_prior
             return
-        items = [(s.k, max(0.5, s.duration_minutes / 60.0)) for s in self._sessions]
+        items = [(s.k, s.effective_hours) for s in self._sessions]
         learned_k = _weighted_median(items)
         total_hours = sum(w for _, w in items)
         weight_learned = total_hours / (total_hours + _PRIOR_WEIGHT_HOURS)
@@ -295,10 +301,8 @@ class ThermalModel:
             self._last_status = "below_resolution"
             return
         # Mild diffuse solar irradiance (150-250 W/m2) reduces effective weight cleanly.
-        eff_dur_min = (
-            dur_min * 0.4
-            if seg.solar_downweight_samples > max(1, seg.sample_count // 3)
-            else dur_min
+        weight = (
+            0.4 if seg.solar_downweight_samples > max(1, seg.sample_count // 3) else 1.0
         )
         k_obs = drop_c / ((dur_min / 60.0) * dt_mean)
         if not (K_MIN <= k_obs <= K_MAX):
@@ -307,7 +311,8 @@ class ThermalModel:
         self._sessions.append(
             CleanSession(
                 ended_ts=seg.last_ts,
-                duration_minutes=eff_dur_min,
+                duration_minutes=dur_min,
+                weight=weight,
                 k=k_obs,
                 delta_t_mean=dt_mean,
                 drop_c=drop_c,
@@ -373,7 +378,7 @@ class ThermalModel:
             sh_power_kw is not None
             and math.isfinite(sh_power_kw)
             and sh_power_kw >= ACTIVE_HEATPUMP_POWER_KW
-        ) or (sh_power_kw is None and compressor_on is True)
+        ) or compressor_on is True
         if hp_active:
             # Finalize if already long enough; otherwise restart cleanly next idle cycle.
             had_seg = self._segment is not None
@@ -401,6 +406,9 @@ class ThermalModel:
         )
 
         seg = self._segment
+        if seg is not None and finite_sensors.keys() != seg.sensor_starts.keys():
+            self.cancel_segment("temperature_sources_changed")
+            seg = None
         if seg is not None and now_ts == seg.last_ts:
             # Duplicate report timestamp: ignore without corrupting duration or means.
             return
@@ -470,35 +478,33 @@ class ThermalModel:
             "thermal_k_valid": self.tau_valid or self._k_seeded is not None,
             "thermal_external_heat_rejections": self._external_heat_rejections,
             "thermal_last_session_status": self._last_status,
-            "thermal_clean_sessions_json": json.dumps(
-                [s.to_row() for s in self._sessions]
-            ),
+            "sessions": [s.to_row() for s in self._sessions],
         }
 
     def restore_state(
         self, data: Any, fallback_attrs: Optional[dict[str, Any]] = None
     ) -> None:
-        """Restore from 3.6 or legacy 3.5.0-beta.6 payload cleanly."""
+        """Read cooling_v1, or import old observations once without rewriting them."""
         src = data if isinstance(data, dict) else {}
         attrs = fallback_attrs if isinstance(fallback_attrs, dict) else {}
-
-        raw_sessions = src.get("thermal_clean_sessions_json") or attrs.get(
-            "thermal_clean_sessions_json"
-        )
-        sessions: list[CleanSession] = []
-        if isinstance(raw_sessions, str) and raw_sessions:
+        self._segment = None
+        self._k_seeded = None
+        versioned = "sessions" in src
+        rows = src.get("sessions")
+        if not versioned:
             try:
-                parsed = json.loads(raw_sessions)
-                if isinstance(parsed, list):
-                    for row in parsed:
-                        s = CleanSession.from_row(row)
-                        if s is not None:
-                            sessions.append(s)
-            except (ValueError, TypeError):
-                sessions = []
-        if len(sessions) > MAX_CLEAN_SESSIONS:
-            sessions = sessions[-MAX_CLEAN_SESSIONS:]
-        self._sessions = sessions
+                rows = json.loads(
+                    src.get("thermal_clean_sessions_json")
+                    or attrs.get("thermal_clean_sessions_json")
+                    or "[]"
+                )
+            except (TypeError, ValueError):
+                rows = []
+        self._sessions = [
+            session
+            for row in (rows if isinstance(rows, list) else [])
+            if (session := CleanSession.from_row(row, versioned=versioned)) is not None
+        ][-MAX_CLEAN_SESSIONS:]
 
         rej = src.get(
             "thermal_external_heat_rejections",

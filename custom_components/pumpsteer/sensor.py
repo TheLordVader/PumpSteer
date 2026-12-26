@@ -31,13 +31,14 @@ from .temperature_inputs import (
     read_inputs,
     report_cutoff,
 )
-from .thermal_model import ThermalModel
+from .thermal_model import MAX_SAMPLE_GAP_SECONDS, ThermalModel
 
 from .const import (
     CONF_EXTERNAL_HEAT_SOURCES,
     CONTROL_STRATEGY_OPTION,
     DEFAULT_CONTROL_STRATEGY,
     EXTERNAL_HEAT_KEYS,
+    HEATPUMP_POWER_ENTITY,
     NAME_OPTIONS,
     NOTIFICATION_COOLDOWN_OPTION,
     NOTIFICATION_LEVEL_OPTION,
@@ -46,6 +47,7 @@ from .const import (
     SHOW_PANEL_OPTION,
     STRATEGY_BASE,
     STRATEGY_HEPS,
+    HEPS_SOLAR_PLANNING_OPTION,
 )
 from .control import PIController
 from .control_memory import SAFE_MODE_STATE_HOLD_SECONDS, ControlMemory
@@ -213,6 +215,9 @@ class PumpSteerSensor(RestoreEntity):
 
         self._pi = PIController()
         self._pi_precool_paused: bool = False
+        # Keep the 3.5 rollback payload separate from current learning.
+        self._legacy_thermal = {}
+        self._legacy_shadow = None
         self._thermal_model = ThermalModel()
         self._external_heat = ExternalHeatTracker()
         self._last_external_heat_state: Optional[ExternalHeatState] = None
@@ -345,7 +350,7 @@ class PumpSteerSensor(RestoreEntity):
         """Snapshot controller memory and independent restore payloads."""
         from homeassistant.helpers.restore_state import ExtraStoredData
 
-        thermal = self._thermal_model.export_state()
+        thermal = self._legacy_thermal.copy()
         thermal["external_heat_profiles_json"] = json.dumps(
             self._external_heat.export_profiles()
         )
@@ -356,7 +361,10 @@ class PumpSteerSensor(RestoreEntity):
         snapshot = {
             **self._memory.export_restore(),
             "thermal_model": thermal,
+            "cooling_v1": self._thermal_model.export_state(),
         }
+        if self._legacy_shadow is not None:
+            snapshot["thermal_shadow"] = self._legacy_shadow
         if receiver:
             snapshot["declared_receiver"] = receiver
         if zones:
@@ -484,7 +492,19 @@ class PumpSteerSensor(RestoreEntity):
             thermal_data.get("room_observations_v1"), now
         )
         try:
-            self._thermal_model.restore_state(thermal_data, self._attributes)
+            current = data.get("cooling_v1") if isinstance(data, dict) else None
+            if isinstance(data, dict):
+                self._legacy_shadow = data.get("thermal_shadow")
+            # Early 3.6 used the 3.5 key for incompatible five-field rows.
+            # Only pass genuine legacy data back to the legacy reader.
+            if (
+                "thermal_k_samples" in thermal_data
+                or "thermal_learning_sessions" in thermal_data
+            ):
+                self._legacy_thermal = dict(thermal_data)
+            self._thermal_model.restore_state(
+                current if isinstance(current, dict) else thermal_data, self._attributes
+            )
         except Exception:
             self._thermal_model = ThermalModel()
             _LOGGER.warning("Discarded unreadable thermal history", exc_info=True)
@@ -961,15 +981,52 @@ class PumpSteerSensor(RestoreEntity):
         target_temp: Optional[float] = None,
         fake_temp: Optional[float] = None,
         solar_wm2: Optional[float] = None,
-        sh_power_kw: Optional[float] = None,
-        compressor_on: Optional[bool] = None,
         external_heat_observed: bool = False,
         external_afterheat_observed: bool = False,
     ) -> None:
         """Observe uninterrupted idle cooling segments during braking."""
         del target_temp, fake_temp
-        self._thermal_learning_active = active
-        self._thermal_learning_reason = reason
+        # Observations are intentionally excluded from the PI fingerprint.
+        # Read the original entry here, not the filtered control options.
+        cfg = self._entry_options()
+        sh_power_kw, compressor_on = telemetry.read_heatpump_power_and_compressor(
+            self.hass, cfg
+        )
+        # A missing configured witness is different from an installation
+        # without telemetry. A frozen low wattage cannot certify a longer
+        # cooling segment than the model permits between observations.
+        if active and compressor_on is None:
+            meter = cfg.get(HEATPUMP_POWER_ENTITY)
+            if meter:
+                _, age, _, valid = telemetry.read_state_timing(
+                    self.hass, meter, now, None
+                )
+                if not valid or age > MAX_SAMPLE_GAP_SECONDS:
+                    sh_power_kw = None
+            if sh_power_kw is None and (meter or telemetry.compressor_entity(cfg)):
+                self._thermal_model.cancel_segment("heatpump_unknown")
+                active, reason = False, "heatpump_unknown"
+        cycle = self._temperature_cycle
+        if active and cycle is not None:
+            if not cycle.complete_indoor:
+                self._thermal_model.cancel_segment("temperature_sources_changed")
+                active, reason = False, "temperature_sources_changed"
+            if sensor_temps is None:
+                sensor_temps = {
+                    eid: temp for eid, _, temp in cycle.rows if temp is not None
+                }
+        if active and self._control_strategy == STRATEGY_BASE:
+            _, solar_wm2 = self._current_solar_wm2(cfg, now)
+            if self._get_external_heat_sources(cfg):
+                observed = self._read_external_heat_state(cfg, now, indoor)
+                external_heat_observed = (
+                    observed.active
+                    or observed.uncertain_heat
+                    or self._external_heat.awaiting_observations
+                )
+                external_afterheat_observed = (
+                    observed.afterheat and observed.control_guard
+                )
         self._thermal_model.observe(
             active=active,
             now=now,
@@ -981,6 +1038,13 @@ class PumpSteerSensor(RestoreEntity):
             compressor_on=compressor_on,
             external_heat_observed=external_heat_observed,
             external_afterheat_observed=external_afterheat_observed,
+        )
+
+        self._thermal_learning_active = self._thermal_model.segment_active
+        self._thermal_learning_reason = (
+            self._thermal_model.last_session_status
+            if active and not self._thermal_learning_active
+            else reason
         )
 
     async def _enter_safe_mode(
@@ -1458,7 +1522,11 @@ class PumpSteerSensor(RestoreEntity):
         forecast_temps = await self._forecast_temps()
         _outlook_points = self._last_forecast_points
         if strategy == STRATEGY_HEPS and _outlook_points and self._heps_intervals:
-            ha_cfg = getattr(self.hass, "config", None) if self.hass else None
+            ha_cfg = (
+                getattr(self.hass, "config", None)
+                if cfg.get(HEPS_SOLAR_PLANNING_OPTION) is True
+                else None
+            )
             self._heps_intervals = telemetry.enrich_heps_intervals_with_weather(
                 self._heps_intervals,
                 _outlook_points,
@@ -1716,6 +1784,16 @@ class PumpSteerSensor(RestoreEntity):
                 )
             if pi is not None:
                 reference = pi
+        # Show relief after the signal cap and the same rounding as the output.
+        if extra.get("external_heat_relief_c") and reference is not None:
+            if "ohmigo" in paths:
+                tenths = uses_tenths(self.hass, self._config_entry, cfg)
+                diff = ohmigo_setpoint(fake_temp, tenths) - ohmigo_setpoint(
+                    reference, tenths
+                )
+            else:
+                diff = round(fake_temp, 1) - round(reference, 1)
+            extra["external_heat_relief_c"] = round(max(0.0, diff), 2)
         # Do not credit a price shift smaller than receiver resolution.
         if (
             extra.get("signal_limited")
@@ -1860,16 +1938,44 @@ class PumpSteerSensor(RestoreEntity):
         # Only a validated cycle can renew live and restart memory.
         # An interval-limited output still counts as a valid control cycle.
         if validated:
+            basis = self._control_basis(
+                cfg, extra.get("target_temperature"), extra.get("aggressiveness")
+            )
+            mem = self._memory
+            if (
+                basis
+                and extra.get("heps_external_heat_control_enabled")
+                and self._last_external_heat_state is not None
+            ):
+                self._external_heat.observe_recovery(
+                    self._last_external_heat_state,
+                    now,
+                    inputs.indoor,
+                    extra["target_temperature"],
+                    extra.get("external_heat_relief_c", 0),
+                )
+            if (
+                basis
+                and mem.resume_from is None
+                and self._control_strategy == STRATEGY_HEPS
+                and mode == MODE_PI
+                and mem.heps_applied == 0
+                and not extra.get("signal_limited")
+                and not (
+                    self._last_external_heat_state
+                    and self._last_external_heat_state.learning_inhibited
+                )
+                and extra.get("target_temperature") is not None
+            ):
+                mem.update_steady_baseline(
+                    self._pi.integral, extra["target_temperature"] - inputs.indoor
+                )
             self._memory.record_cycle(
                 now,
                 complete_indoor=bool(
                     self._temperature_cycle and self._temperature_cycle.complete_indoor
                 ),
-                basis=self._control_basis(
-                    cfg,
-                    extra.get("target_temperature"),
-                    extra.get("aggressiveness"),
-                ),
+                basis=basis,
                 pi_integral=self._pi.integral,
                 block=block,
             )

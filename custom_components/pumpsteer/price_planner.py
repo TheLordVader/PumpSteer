@@ -31,9 +31,6 @@ HEPS_PREHEAT_HORIZON_MIN_MINUTES: float = 360.0
 HEPS_PREHEAT_HORIZON_MAX_MINUTES: float = 720.0
 HEPS_BASE_CURRENCY_FLOOR: float = 0.30
 HEPS_SPIKE_OVERRIDE_RATIO: float = 0.25
-HEPS_EXTREME_SPIKE_GAIN_RATIO: float = 0.45
-HEPS_EXTREME_SPIKE_REF_MULT: float = 2.00
-HEPS_EXTREME_SPIKE_ABS_FLOOR: float = 1.50
 HEPS_BRAKE_SPAN: float = 0.45
 HEPS_PREHEAT_SPAN: float = 0.35
 HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2: float = 0.8
@@ -165,7 +162,6 @@ class HEPSDecision:
     preheat_block_start: Optional[datetime] = None
     preheat_block_end: Optional[datetime] = None
     preheat_shift_efficiency: Optional[float] = None
-    extreme_spike: bool = False
 
 
 def blocks_overlap(
@@ -778,12 +774,6 @@ def plan_heps_step(
             if can_start or can_continue:
                 strength = min(1.0, (gain_ratio / HEPS_BRAKE_SPAN) * agg_gain)
                 reason = "recovery_hold" if c0 <= c_ref_future else "economic_brake"
-                extreme_spike = (
-                    gain_ratio >= HEPS_EXTREME_SPIKE_GAIN_RATIO
-                    and c0 >= HEPS_EXTREME_SPIKE_REF_MULT * max(c_ref_future, 0.01)
-                    and brake_save
-                    >= HEPS_EXTREME_SPIKE_ABS_FLOOR / max(price_scale, 1e-6)
-                )
                 return HEPSDecision(
                     action="braking",
                     desired_strength=strength,
@@ -792,7 +782,6 @@ def plan_heps_step(
                     recovery_window=recovery,
                     profitable_minutes=round(remaining_prof_min, 2),
                     scheduled_block_minutes=round(scheduled_prof_min, 2),
-                    extreme_spike=extreme_spike,
                 )
             reason_if_normal = "short_spike"
             prof_min_if_normal = round(remaining_prof_min, 2)
