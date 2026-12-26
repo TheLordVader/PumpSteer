@@ -385,6 +385,8 @@ def test_quantized_short_session_guard_and_decoupled_tau_coupling(request, monke
     )
     states["binary_sensor.comp"] = SimpleNamespace(state="on", attributes={})
 
+    # Validate against the same prior used in the control cycle.
+    sensor._thermal_model.set_prior_tau_hours(80)
     # Seed 3 clean sessions with tau_learned ~ 15h
     for d in range(3):
         ts = datetime(2026, 12, 1 + d, 22, 0, tzinfo=timezone.utc)

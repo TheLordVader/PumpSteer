@@ -1006,7 +1006,13 @@ class PumpSteerSensor(RestoreEntity):
                 meter
                 and (
                     sh_power_kw is None
-                    or not telemetry.recent_witness(self.hass, meter, now, power=True)
+                    or not telemetry.recent_witness(
+                        self.hass,
+                        meter,
+                        now,
+                        power=True,
+                        confirmed_idle=compressor_on is False,
+                    )
                 )
             ) or (not meter and comp and compressor_on is None):
                 self._thermal_model.cancel_segment("heatpump_unknown")
@@ -1269,7 +1275,10 @@ class PumpSteerSensor(RestoreEntity):
             release = (
                 not provisional
                 and self._sent_brake is not None
-                and self._attributes.get("brake_price_blocked")
+                and (
+                    self._attributes.get("brake_price_blocked")
+                    or self._attributes.get("cold_limit")
+                )
                 and self._sent_brake
                 != ohmigo_setpoint(
                     fake_temp, uses_tenths(self.hass, self._config_entry, cfg)
@@ -1305,7 +1314,7 @@ class PumpSteerSensor(RestoreEntity):
                     ohmigo_setpoint(
                         fake_temp, uses_tenths(self.hass, self._config_entry, cfg)
                     )
-                    if provisional
+                    if provisional or not check()
                     else None
                 )
             self._ohmigo_last_push = pushed
@@ -1821,7 +1830,13 @@ class PumpSteerSensor(RestoreEntity):
             extra["external_heat_relief_c"] = round(max(0.0, diff), 2)
         # Do not credit a price shift smaller than receiver resolution.
         if (
-            extra.get("signal_limited")
+            (
+                extra.get("signal_limited")
+                or (
+                    extra.get("min_brake_price") is not None
+                    and extra.get("price_offset_c", 0) > 0
+                )
+            )
             and reference is not None
             and extra.get("price_offset_c")
         ):
@@ -1835,6 +1850,10 @@ class PumpSteerSensor(RestoreEntity):
                 extra["price_offset_c"] = round(
                     round(fake_temp, 1) - round(reference, 1), 2
                 )
+            if extra["price_offset_c"] == 0 and extra.get("brake_factor", 0) > 0:
+                extra["brake_factor"] = 0.0
+                if "heps_applied_strength" in extra:
+                    extra["heps_applied_strength"] = 0.0
         return fake_temp
 
     def _output_accounting(self, cfg, destinations, before):
@@ -1988,6 +2007,7 @@ class PumpSteerSensor(RestoreEntity):
                 and mode == MODE_PI
                 and mem.heps_applied == 0
                 and not extra.get("signal_limited")
+                and not extra.get("cold_limit")
                 and not (
                     self._last_external_heat_state
                     and self._last_external_heat_state.learning_inhibited

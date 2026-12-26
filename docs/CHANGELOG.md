@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.6.0-beta.5] — Check thermal skill and protect recovery
+
+- Compare forecasts with both the configured inertia and persistence before coupling. Retain historical cooling observations across upgrades.
+- Accept silent zero channels only with a fresh idle compressor witness and live consistent metering.
+- Suspend economic overlays at the minimum output temperature. Correct taper diagnostics and promptly revalidate an interrupted receiver write.
+
 ## [3.6.0-beta.4] — Qualify cooling estimates and stabilize price transitions
 
 - Require forward cooling checks before model activation. Check power channels, including unchanged sums, independently of compressor status.

@@ -83,6 +83,7 @@ class _CleanSegment:
     last_outdoor: float
     min_indoor: float
     forecast_k: Optional[float]
+    forecast_prior_hours: float
     start_outdoor: float
     outdoor_area_h: float = 0.0
     indoor_area_h: float = 0.0
@@ -167,7 +168,7 @@ class ThermalModel:
     def __init__(self) -> None:
         self._prior_tau_hours: float = DEFAULT_TAU_HOURS
         self._sessions: list[CleanSession] = []
-        self._scores: list[tuple[float, float]] = []
+        self._scores: list[tuple[float, float, float]] = []
         self._segment: Optional[_CleanSegment] = None
         self._external_heat_rejections: int = 0
         self._last_status: str = "observing"
@@ -209,8 +210,14 @@ class ThermalModel:
         return (
             self.confidence >= MIN_VALID_CONFIDENCE
             and len(self._scores) >= MIN_VALID_SESSIONS - 1
-            and sum(error for error, _ in self._scores)
-            < sum(base for _, base in self._scores)
+            # A change in the building must not hide behind earlier wins.
+            and all(
+                sum(learned) < min(sum(persistent), sum(prior))
+                for learned, persistent, prior in (
+                    zip(*self._scores),
+                    zip(*self._scores[-(MIN_VALID_SESSIONS - 1) :]),
+                )
+            )
         )
 
     @property
@@ -259,6 +266,7 @@ class ThermalModel:
             return
         clamped = max(TAU_MIN_HOURS, min(TAU_MAX_HOURS, val))
         if abs(clamped - self._prior_tau_hours) > 1e-4:
+            self._scores.clear()
             self._prior_tau_hours = clamped
             self._recompute()
 
@@ -320,13 +328,19 @@ class ThermalModel:
         if self._sessions and seg.start_ts < self._sessions[-1].ended_ts:
             self._last_status = "overlap"
             return
-        if seg.forecast_k is not None:
+        if (
+            seg.forecast_k is not None
+            and seg.forecast_prior_hours == self._prior_tau_hours
+        ):
             # Freeze both inputs at entry. Evaluate idle decay at the last
             # observed instant before incorporating this session into k.
             expected = (seg.start_indoor - seg.start_outdoor) * (
                 -math.expm1(-seg.forecast_k * dur_min / 60)
             )
-            self._scores.append((abs(expected - drop_c), drop_c))
+            prior = (seg.start_indoor - seg.start_outdoor) * (
+                -math.expm1(-dur_min / (60 * seg.forecast_prior_hours))
+            )
+            self._scores.append((abs(expected - drop_c), drop_c, abs(prior - drop_c)))
             self._scores = self._scores[-MAX_CLEAN_SESSIONS:]
         self._sessions.append(
             CleanSession(
@@ -446,6 +460,7 @@ class ThermalModel:
                 last_indoor=indoor,
                 last_outdoor=outdoor,
                 min_indoor=indoor,
+                forecast_prior_hours=self._prior_tau_hours,
                 forecast_k=1.0 / tau if (tau := self.tau_learned_hours) else None,
                 start_outdoor=outdoor,
                 solar_downweight_samples=1 if solar_mild else 0,
@@ -499,6 +514,7 @@ class ThermalModel:
             "thermal_k_restore": round(self._k_cached, 6),
             "thermal_k_valid": self.tau_valid,
             "seeded": self._k_seeded is not None,
+            "validation_prior_hours": self._prior_tau_hours,
             "forward_errors": [list(pair) for pair in self._scores],
             "thermal_external_heat_rejections": self._external_heat_rejections,
             "thermal_last_session_status": self._last_status,
@@ -552,14 +568,23 @@ class ThermalModel:
         k_valid = src.get("thermal_k_valid", attrs.get("thermal_k_valid"))
         self._scores = []
         scores = src.get("forward_errors")
-        if versioned and self._sessions and isinstance(scores, list):
+        prior = _finite(src.get("validation_prior_hours"))
+        if (
+            versioned
+            and self._sessions
+            and isinstance(scores, list)
+            and prior is not None
+            and TAU_MIN_HOURS <= prior <= TAU_MAX_HOURS
+        ):
+            self._prior_tau_hours = prior
             for row in scores[-len(self._sessions) :]:
                 if (
                     isinstance(row, list)
-                    and len(row) == 2
+                    and len(row) == 3
                     and all(_finite(v) is not None for v in row)
                     and row[0] >= 0
                     and row[1] > 0
+                    and row[2] >= 0
                 ):
                     self._scores.append(tuple(row))
         if (

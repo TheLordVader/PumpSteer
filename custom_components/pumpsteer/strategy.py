@@ -408,15 +408,21 @@ def _evaluate_precool_mode(host: Any, ctx: CycleContext) -> StepResult:
 
 
 def _evaluate_plain_pi_mode(host: Any, ctx: CycleContext) -> StepResult:
-    _ensure_display_plan(host, ctx)
+    cold = ctx.outdoor <= MIN_FAKE_TEMP
+    if not cold:
+        _ensure_display_plan(host, ctx)
     host._update_thermal_learning(
         active=False,
-        reason="price_control_disabled",
+        reason="cold_limit" if cold else "price_control_disabled",
         now=ctx.now,
         indoor=ctx.indoor,
         outdoor=ctx.outdoor,
     )
-    if host._prev_aggressiveness != 0:
+    if cold and ctx.aggressiveness:
+        # No colder command remains for recovery. Drop ramps, not PI or budget.
+        host._memory.clear_base_ramps()
+        host._memory.clear_heps_runtime(now=ctx.now)
+    elif host._prev_aggressiveness != 0:
         _LOGGER.debug(
             "Aggressiveness changed to 0 (was %s): resetting PI integral once",
             host._prev_aggressiveness,
@@ -426,18 +432,26 @@ def _evaluate_plain_pi_mode(host: Any, ctx: CycleContext) -> StepResult:
         host._last_pi_result = None
     else:
         host._memory.clear_heps_runtime(clear_had_preheat=True, now=ctx.now)
-    host._prev_aggressiveness = 0
+    host._prev_aggressiveness = ctx.aggressiveness
     demand = host._pi_output(ctx.target, ctx.indoor, ctx.outdoor, ctx.now, ctx.cfg)
-    return StepResult(
-        fake_temp=_clamp_fake(ctx.outdoor - demand),
-        mode=MODE_PI,
-        extra={
-            **host._base_attrs(
-                ctx.indoor, ctx.target, ctx.outdoor, ctx.current_cat, 0, demand
-            ),
-            "note": "Price control disabled (aggressiveness=0)",
-        },
+    output = _clamp_fake(ctx.outdoor - demand)
+    extra = host._base_attrs(
+        ctx.indoor,
+        ctx.target,
+        ctx.outdoor,
+        ctx.current_cat,
+        ctx.aggressiveness,
+        ctx.outdoor - output if cold else demand,
     )
+    if cold:
+        extra.update(
+            cold_limit=True,
+            price_offset_c=0.0,
+            note="No heating reserve below minimum output",
+        )
+    else:
+        extra["note"] = "Price control disabled (aggressiveness=0)"
+    return StepResult(fake_temp=output, mode=MODE_PI, extra=extra)
 
 
 def evaluate_control_step(
@@ -450,6 +464,8 @@ def evaluate_control_step(
     """Dispatch all six PumpSteer control branches uniformly."""
     if ctx.outdoor >= ctx.summer_threshold:
         return _evaluate_summer_mode(host, ctx)
+    if ctx.outdoor <= MIN_FAKE_TEMP:
+        return _evaluate_plain_pi_mode(host, ctx)
     if should_precool(ctx.summer_threshold, ctx.forecast_temps):
         return _evaluate_precool_mode(host, ctx)
     if ctx.aggressiveness == 0:
@@ -507,11 +523,19 @@ def evaluate_control_step(
                         0.0, min(ctx.signal_cap, host._brake_temp(ctx.outdoor)) - pi
                     )
                     offset = min(result.fake_temp - pi, maximum * minutes / ramp)
+                    if pi + offset < ctx.signal_cap and offset < result.fake_temp - pi:
+                        result.extra["signal_limited"] = False
                     result = replace(result, fake_temp=pi + offset)
                     result.extra["price_offset_c"] = round(offset, 2)
-                    result.extra["brake_factor"] = round(
-                        min(result.extra.get("brake_factor", 1), minutes / ramp), 3
-                    )
+                    if "brake_factor" in result.extra:
+                        # Keep applied diagnostics proportional to the final overlay.
+                        result.extra["brake_factor"] = round(
+                            min(result.extra["brake_factor"], minutes / ramp), 3
+                        )
+                        if "heps_applied_strength" in result.extra:
+                            result.extra["heps_applied_strength"] = result.extra[
+                                "brake_factor"
+                            ]
         result.extra["min_brake_price"] = floor
         result.extra["brake_price_blocked"] = blocked
     return result

@@ -323,6 +323,7 @@ def test_outlier_resistance_bound_saturation_and_timestep_invariance():
 
     # Weighted median resists one bad outlier among consistent sessions
     rob = ThermalModel()
+    rob.set_prior_tau_hours(80)  # distinguish learning from the default 40 h
     for d, k in enumerate((0.025, 0.025, 0.026, 0.068, 0.024)):
         _feed_segment(rob, t0 + timedelta(days=d), duration_min=90, k=k)
     assert rob.clean_session_count == 5

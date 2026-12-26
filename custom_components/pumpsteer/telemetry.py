@@ -69,7 +69,7 @@ def read_state_timing(
     return st, age_s, unch_s, valid
 
 
-def recent_witness(hass, entity_id, now, *, power=False):
+def recent_witness(hass, entity_id, now, *, power=False, confirmed_idle=False):
     """An event-driven sum can be unchanged while its channels report."""
     state, age, _, valid = read_state_timing(hass, entity_id, now, None)
     if not valid:
@@ -78,19 +78,26 @@ def recent_witness(hass, entity_id, now, *, power=False):
     if not isinstance(members, (list, tuple)) or not members:
         return age <= MAX_SAMPLE_GAP_SECONDS
     total = 0.0
+    live = False
     for member in members:
         if not isinstance(member, str) or member == entity_id:
             return False
         channel, elapsed, _, ok = read_state_timing(hass, member, now, None)
         watts = _parse_power_watts(channel)
-        if not ok or watts is None or elapsed > MAX_SAMPLE_GAP_SECONDS:
+        if not ok or watts is None:
+            return False
+        if elapsed <= MAX_SAMPLE_GAP_SECONDS:
+            live = True
+        elif not (confirmed_idle and watts == 0 and age <= MAX_SAMPLE_GAP_SECONDS):
+            # Neither a changing sum nor a silence policy proves that
+            # a quiet phase is idle. Require independent confirmation.
             return False
         total += watts
     reported = _parse_power_watts(state)
     # A rounded aggregate and its channels must agree about activity.
 
     limit = ACTIVE_HEATPUMP_POWER_KW * 1000
-    return reported is not None and (total >= limit) == (reported >= limit)
+    return live and reported is not None and (total >= limit) == (reported >= limit)
 
 
 def _utc_hour(dt: datetime) -> datetime:
