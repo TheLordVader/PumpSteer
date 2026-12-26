@@ -145,7 +145,14 @@ def test_rejects_solar_and_external_heat_and_caps_sessions():
     model = ThermalModel()
     t0 = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
 
-    _feed_segment(model, t0, duration_min=60, solar_wm2=180.0)
+    # Mild diffuse solar (150-250 W/m2) is downweighted (0.4x) rather than discarded.
+    _feed_segment(model, t0, duration_min=60, solar_wm2=180.0, k=0.025)
+    assert model.clean_session_count == 1
+    assert model.export_state()
+    model = ThermalModel()
+
+    # Strong solar (>= 250 W/m2) is rejected cleanly.
+    _feed_segment(model, t0, duration_min=60, solar_wm2=260.0)
     assert model.clean_session_count == 0
     assert model.last_session_status == "solar_disturbance"
 
@@ -206,3 +213,156 @@ def test_beta6_restore_state_compatibility():
     assert seeded.tau_valid is False
     assert seeded.k == pytest.approx(0.020)
     assert seeded.confidence == pytest.approx(0.25)
+
+
+def test_rejects_non_finite_duplicate_and_below_resolution_samples():
+    model = ThermalModel()
+    t0 = datetime(2026, 12, 1, 22, 0, tzinfo=UTC)
+
+    # Start valid segment then hit non-finite reading -> cancels cleanly
+    model.observe(active=True, now=t0, indoor=20.0, outdoor=0.0)
+    model.observe(
+        active=True, now=t0 + timedelta(minutes=5), indoor=float("nan"), outdoor=0.0
+    )
+    assert model.segment_active is False
+    assert model.last_session_status == "invalid_input"
+
+    # Real 0.0 C indoor reading IS retained (when outdoor is -10 C -> delta_t=10)
+    t1 = t0 + timedelta(hours=1)
+    model.observe(active=True, now=t1, indoor=0.0, outdoor=-10.0)
+    assert model.segment_active is True
+    model.cancel_segment("done")
+
+    # Duplicate timestamp does not corrupt sample_count or drop
+    t2 = t0 + timedelta(hours=2)
+    model.observe(active=True, now=t2, indoor=20.0, outdoor=0.0)
+    model.observe(active=True, now=t2, indoor=19.0, outdoor=0.0)
+    assert model._segment is not None and model._segment.sample_count == 1
+    assert model._segment.last_indoor == 20.0
+    model.cancel_segment("done")
+
+    # 45 min with tiny 0.06 C quantization drop is rejected as below_resolution
+    _feed_segment(
+        model,
+        t0 + timedelta(hours=4),
+        duration_min=45,
+        k=0.0067,
+        start_indoor=18.0,
+        outdoor=14.0,
+    )
+    assert model.clean_session_count == 0
+    assert model.last_session_status == "below_resolution"
+
+
+def test_guards_against_intra_warming_and_localized_heat():
+    model = ThermalModel()
+    t0 = datetime(2026, 12, 1, 20, 0, tzinfo=UTC)
+
+    # Unconfigured heat warms weighted indoor +0.40 C mid-segment -> aborted
+    model.observe(active=True, now=t0, indoor=20.0, outdoor=0.0)
+    model.observe(active=True, now=t0 + timedelta(minutes=10), indoor=19.9, outdoor=0.0)
+    model.observe(
+        active=True, now=t0 + timedelta(minutes=20), indoor=20.30, outdoor=0.0
+    )
+    assert model.segment_active is False
+    assert model.last_session_status == "disturbed_warming"
+
+    # Multi-sensor spatial divergence: room2 warms +0.6 while room1 cools -0.3 (weighted still cools)
+    t1 = t0 + timedelta(hours=2)
+    model.observe(
+        active=True,
+        now=t1,
+        indoor=20.0,
+        outdoor=0.0,
+        sensor_temps={"r1": 20.0, "r2": 20.0},
+    )
+    model.observe(
+        active=True,
+        now=t1 + timedelta(minutes=15),
+        indoor=19.8,
+        outdoor=0.0,
+        sensor_temps={"r1": 19.7, "r2": 20.6},
+    )
+    assert model.segment_active is False
+    assert model.last_session_status == "localized_heat"
+
+
+def test_outlier_resistance_bound_saturation_and_timestep_invariance():
+    # Wildly spread or bound-saturated sessions cannot set tau_valid=True
+    t0 = datetime(2026, 12, 1, 22, 0, tzinfo=UTC)
+    for bad_ks in ((0.0052, 0.072, 0.0052), (0.010, 0.030, 0.060)):
+        bad = ThermalModel()
+        for d, k in enumerate(bad_ks):
+            _feed_segment(
+                bad,
+                t0 + timedelta(days=d),
+                duration_min=90,
+                k=k,
+                start_indoor=22.0,
+                outdoor=0.0,
+            )
+        assert bad.clean_session_count == 3
+        assert bad.tau_valid is False
+
+    # Step-size invariance: 60s vs 300s vs 900s cadence yields the same tau_learned_hours
+    learned = []
+    for step in (1, 5, 15):
+        m = ThermalModel()
+        _feed_segment(
+            m,
+            t0,
+            duration_min=60,
+            step_min=step,
+            start_indoor=20.0,
+            outdoor=0.0,
+            k=0.025,
+        )
+        learned.append(m.tau_learned_hours)
+    assert learned[0] == pytest.approx(learned[1], rel=1e-4)
+    assert learned[1] == pytest.approx(learned[2], rel=1e-4)
+
+    # Weighted median resists one bad outlier among consistent sessions
+    rob = ThermalModel()
+    for d, k in enumerate((0.025, 0.025, 0.026, 0.068, 0.024)):
+        _feed_segment(rob, t0 + timedelta(days=d), duration_min=90, k=k)
+    assert rob.clean_session_count == 5
+    assert rob.tau_valid is True
+    assert rob.tau_learned_hours == pytest.approx(40.0, rel=0.06)
+
+
+def test_telemetry_compressor_fallback() -> None:
+    """Fallback to heatpump_observations['compressor'] when no explicit comp entity is set."""
+    from types import SimpleNamespace
+
+    from custom_components.pumpsteer.telemetry import (
+        HEATPUMP_POWER_ENTITY,
+        read_heatpump_power_and_compressor,
+    )
+
+    states_map = {
+        "binary_sensor.obs_comp": SimpleNamespace(state="on", attributes={}),
+        "binary_sensor.explicit_comp": SimpleNamespace(state="off", attributes={}),
+        "sensor.hp_power": SimpleNamespace(
+            state="1850", attributes={"unit_of_measurement": "W"}
+        ),
+    }
+    hass = SimpleNamespace(states=SimpleNamespace(get=lambda eid: states_map.get(eid)))
+
+    # Passive observation fallback works with no power entity
+    pwr, comp = read_heatpump_power_and_compressor(
+        hass, {"heatpump_observations": {"compressor": "binary_sensor.obs_comp"}}
+    )
+    assert pwr is None
+    assert comp is True
+
+    # Explicit compressor entity wins over heatpump_observations
+    pwr2, comp2 = read_heatpump_power_and_compressor(
+        hass,
+        {
+            HEATPUMP_POWER_ENTITY: "sensor.hp_power",
+            "heatpump_compressor_entity": "binary_sensor.explicit_comp",
+            "heatpump_observations": {"compressor": "binary_sensor.obs_comp"},
+        },
+    )
+    assert pwr2 == pytest.approx(1.85)
+    assert comp2 is False

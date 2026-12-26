@@ -324,6 +324,7 @@ class ExternalHeatState:
     heat_curves: tuple[tuple[float, float], ...] = ()
     control_guard: bool = False
     uncertain_heat: bool = False
+    cost_kind: str = "none"
 
 
 NEUTRAL_EXTERNAL_HEAT_STATE = ExternalHeatState(
@@ -962,9 +963,18 @@ class ExternalHeatTracker:
 
         # climate_state="heat"/"auto"/"heat_cool" alone without hvac_action="heating"
         # only proves a configured setpoint mode, never active heat delivery.
+        # Similarly, a fresh power meter reading below threshold overrides a stuck or
+        # fan-only hvac_action="heating" state (e.g. standby/fan draw ~10 W).
+        power_fresh = power_finite and p_age <= _APPLIANCE_POWER_STALE_SECONDS
         power_active = power_over_thr and not power_stale
-        hvac_heating = h_act in _HVAC_ACTIVE_HEATING
-        status_active = (r.active_binary is True) and not status_stale
+        hvac_heating = (h_act in _HVAC_ACTIVE_HEATING) and not (
+            power_fresh and not power_over_thr
+        )
+        status_active = (
+            (r.active_binary is True)
+            and not status_stale
+            and not (power_fresh and not power_over_thr)
+        )
         return (power_active or hvac_heating or status_active), any_stale
 
     @staticmethod
@@ -1247,6 +1257,16 @@ class ExternalHeatTracker:
         learning_inhibited = uncertain_heat or control_guard
         reason = "external_heat_active" if any_active else "external_afterheat"
 
+        has_free = any(c[6] != EXTERNAL_HEAT_KIND_AUX_HEATPUMP for c in candidates)
+        has_purchased = any(c[6] == EXTERNAL_HEAT_KIND_AUX_HEATPUMP for c in candidates)
+        cost_kind = (
+            "mixed"
+            if (has_free and has_purchased)
+            else "purchased"
+            if has_purchased
+            else "free"
+        )
+
         return ExternalHeatState(
             active=any_active,
             afterheat=any_afterheat,
@@ -1265,4 +1285,5 @@ class ExternalHeatTracker:
             heat_curves=tuple(sorted(gains.values())),
             control_guard=control_guard,
             uncertain_heat=uncertain_heat,
+            cost_kind=cost_kind,
         )

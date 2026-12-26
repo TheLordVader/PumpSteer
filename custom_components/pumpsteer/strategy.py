@@ -871,7 +871,9 @@ def _plan_and_cache_heps(host: Any, ctx: CycleContext, hc: _HepsContext) -> Any:
         price_scale=hc.price_scale,
         preheat_enabled=ctx.preheat_enabled,
         weather_available=ctx.weather_available,
-        preheat_on_missing_forecast=PREHEAT_ON_MISSING_FORECAST,
+        preheat_on_missing_forecast=(
+            PREHEAT_ON_MISSING_FORECAST or ctx.outdoor < ctx.summer_threshold - 4.0
+        ),
         preheat_used=hc.preheat_used,
         currently_braking=hc.continuing,
         tau_hours_override=(hc.tau_active if hc.heps_thermal_active else None),
@@ -1054,6 +1056,8 @@ def _build_heps_extra(
         "external_heat_active": ext.active,
         "external_heat_afterheat": ext.afterheat,
         "external_heat_reason": ext.reason,
+        "external_heat_cost_kind": ext.cost_kind,
+        "external_heat_relief_c": round(out.get("ext_relief_c", 0.0), 2),
         "external_heat_gain_c": ext.estimated_gain_c,
         "external_heat_remaining_hours": ext.estimated_remaining_hours,
         "external_heat_afterheat_half_life_hours": ext.afterheat_half_life_hours,
@@ -1096,9 +1100,21 @@ def _active_heps_block(host: Any, ctx: CycleContext, decision: Any) -> Any:
     return host._block_key(start, end)
 
 
+def _min_indoor_reading(host: Any) -> Optional[float]:
+    temp_cycle = getattr(host, "_temperature_cycle", None)
+    if temp_cycle is None:
+        return None
+    vals = [
+        float(temp)
+        for _, _, temp in getattr(temp_cycle, "rows", ())
+        if type(temp) in (int, float)
+    ]
+    return min(vals) if vals else None
+
+
 def _run_heps_pi_and_overlay(
     host: Any, ctx: CycleContext, hc: _HepsContext
-) -> tuple[float, float, float, float, float, float, bool]:
+) -> tuple[float, float, float, float, float, float, bool, float]:
     mem = host._memory
     preview_demand = hc.preview_demand
     if mem.heps_had_preheat and mem.heps_applied > 0.0 and ctx.indoor < ctx.target:
@@ -1157,6 +1173,7 @@ def _run_heps_pi_and_overlay(
             price_offset_c,
             effective,
             limited,
+            0.0,
         )
 
     preview_pi = _clamp_fake(ctx.outdoor - preview_demand)
@@ -1164,27 +1181,64 @@ def _run_heps_pi_and_overlay(
         mem.heps_applied, preview_demand, preview_pi, ctx.outdoor, hc.brake_temp
     )
     ext_guard = hc.ext_heat_control_enabled and hc.ext_state.control_guard
+    min_room = _min_indoor_reading(host)
+    room_floor_ok = min_room is None or min_room >= hc.eco_floor + 0.15
+    ext_relief_cap = 0.0
+    if (
+        hc.ext_heat_control_enabled
+        and hc.ext_state.active
+        and mem.heps_applied == 0.0
+        and hc.ext_state.estimated_gain_c >= 0.35
+        and ctx.indoor >= ctx.target - 0.15
+        and room_floor_ok
+    ):
+        temp_gate = max(0.0, min(1.0, (ctx.indoor - (ctx.target - 0.15)) / 0.30))
+        ext_relief_cap = min(2.0, hc.ext_state.estimated_gain_c * 0.45) * temp_gate
+    overlay_active = abs(preview_fake - preview_pi) > 1e-4
+
+    # Curve-bias-aware unwind: only accelerate recovery when heating is genuinely
+    # needed (not on mild fluctuations around a naturally negative heat-curve balance),
+    # and never unwind upward while external heat is actively warming the house.
+    steady_target = (
+        max(-4.5, min(-1.0, mem.steady_i)) if mem.steady_i_samples >= 12 else -1.5
+    )
+    error = ctx.target - ctx.indoor
+    accelerate_unwind = (not ext_guard) and (
+        error >= 0.25 or (mem.heps_had_preheat and error >= 0.15)
+    )
     pi_demand = host._pi_output(
         ctx.target,
         ctx.indoor,
         ctx.outdoor,
         ctx.now,
         ctx.cfg,
-        freeze_integral=abs(preview_fake - preview_pi) > 1e-4,
+        freeze_integral=overlay_active,
         neg_integral_clamp=-1.5 if ext_guard else None,
-        neg_unwind_gain=2.5,
-        unwind_target=0.0 if ext_guard else -1.5,
+        neg_unwind_gain=2.0 if accelerate_unwind else 1.0,
+        unwind_target=steady_target,
     )
+    if not overlay_active and ext_relief_cap <= 0.05:
+        mem.update_steady_baseline(host._pi.integral, error)
+
     pi_fake = _clamp_fake(ctx.outdoor - pi_demand)
     fake_temp, preheat_boost_c = apply_heps_overlay(
         mem.heps_applied, pi_demand, pi_fake, ctx.outdoor, hc.brake_temp
     )
+    ext_relief_c = 0.0
+    if ext_relief_cap > 0.0 and mem.heps_applied == 0.0:
+        # Reduce purchased primary heat demand while leaving mild negative margin intact.
+        max_relief = max(0.0, pi_demand + 1.0)
+        ext_relief_c = min(ext_relief_cap, max_relief)
+        if ext_relief_c > 0.0:
+            fake_temp = _clamp_fake(fake_temp + ext_relief_c)
+
     limited = max(fake_temp, pi_fake) > ctx.signal_cap
     effective = effective_factor(mem.heps_applied, fake_temp, pi_fake, ctx.signal_cap)
     fake_temp, pi_fake = min(fake_temp, ctx.signal_cap), min(pi_fake, ctx.signal_cap)
     price_offset_c = fake_temp - pi_fake
     if limited:
         preheat_boost_c, pi_demand = max(0.0, -price_offset_c), ctx.outdoor - pi_fake
+        ext_relief_c = max(0.0, min(ext_relief_c, max(0.0, price_offset_c)))
     return (
         fake_temp,
         pi_fake,
@@ -1193,6 +1247,7 @@ def _run_heps_pi_and_overlay(
         price_offset_c,
         effective,
         limited,
+        ext_relief_c,
     )
 
 
@@ -1262,6 +1317,7 @@ def evaluate_heps_step(
         price_offset_c,
         effective,
         limited,
+        ext_relief_c,
     ) = _run_heps_pi_and_overlay(host, ctx, hc)
     mode = (
         MODE_HOLIDAY
@@ -1294,6 +1350,7 @@ def evaluate_heps_step(
             mode=mode,
             solar_now_wm2=solar_now_wm2,
             solar_gain_now_c=solar_gain_now_c,
+            ext_relief_c=ext_relief_c,
         ),
     )
     return StepResult(

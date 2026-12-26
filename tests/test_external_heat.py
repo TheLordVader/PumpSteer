@@ -1110,10 +1110,14 @@ def test_afterheat_with_and_without_residual_pi_demand(
 
     assert run(0, 21, 21)["preheat_boost_c"] > 0
     active = run(20, 21, 23)
-    assert active["external_heat_active"] and active["price_offset_c"] == 0
+    assert active["external_heat_active"]
+    assert active["external_heat_relief_c"] > 0
+    assert active["external_heat_cost_kind"] == "free"
+    assert active["price_offset_c"] == pytest.approx(active["external_heat_relief_c"])
     s._pi._integral = integral
     tail = run(70, 21.2, local)
     assert tail["external_heat_afterheat"] and 0 < tail["external_heat_gain_c"] < 1.5
+    assert tail["external_heat_relief_c"] == 0.0
     assert tail["price_offset_c"] == 0
     assert s._price_plan[0]["planned_action"] == "normal"
     s._config_entry.options["heps_external_heat_control_enabled"] = False
@@ -1675,6 +1679,74 @@ def test_weak_second_fire_with_independent_appliance_status():
     independent = observe(True)
     assert independent.source_activity["second:temp"] == "active"
     assert len(independent.heat_curves) == 2
+
+
+def test_llvp_fresh_low_power_overrides_stuck_hvac_action_heating():
+    tracker = ExternalHeatTracker()
+    t0 = datetime(2026, 12, 26, 7, 45, tzinfo=timezone.utc)
+
+    # Fresh 9.4 W fan/standby draw MUST prevent false active detection even when hvac_action="heating"
+    st_standby = tracker.update(
+        t0,
+        indoor_temp=18.0,
+        aux_sources=[
+            AuxApplianceReading(
+                source_id="llvp",
+                source_kind="aux_heatpump",
+                climate_state="heat",
+                hvac_action="heating",
+                power_w=9.4,
+                age_seconds=15.0,
+                power_age_seconds=15.0,
+                climate_age_seconds=15.0,
+                valid=True,
+            )
+        ],
+    )
+    assert st_standby.active is False
+    assert st_standby.cost_kind == "none"
+
+    # Once compressor ramps to 1200 W -> active & classified as "purchased"
+    st_heat = tracker.update(
+        t0 + timedelta(minutes=5),
+        indoor_temp=18.0,
+        aux_sources=[
+            AuxApplianceReading(
+                source_id="llvp",
+                source_kind="aux_heatpump",
+                climate_state="heat",
+                hvac_action="heating",
+                power_w=1200.0,
+                age_seconds=15.0,
+                power_age_seconds=15.0,
+                climate_age_seconds=15.0,
+                valid=True,
+            )
+        ],
+    )
+    assert st_heat.active is True
+    assert st_heat.cost_kind == "purchased"
+
+    # Concurrent fireplace + LLVP reports "mixed"
+    st_mixed = tracker.update(
+        t0 + timedelta(minutes=10),
+        indoor_temp=18.2,
+        room_sources=[RoomSourceReading("salon", 22.5, 0, 0, source_kind="fireplace")],
+        aux_sources=[
+            AuxApplianceReading(
+                source_id="llvp",
+                source_kind="aux_heatpump",
+                climate_state="heat",
+                hvac_action="heating",
+                power_w=1200.0,
+                age_seconds=15.0,
+                power_age_seconds=15.0,
+                climate_age_seconds=15.0,
+                valid=True,
+            )
+        ],
+    )
+    assert st_mixed.cost_kind == "mixed"
 
 
 def test_coincident_weak_onsets_and_long_outage_history_reset():

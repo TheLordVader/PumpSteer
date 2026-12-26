@@ -169,8 +169,22 @@ class ControlMemory:
     heps_savings_shift_efficiency: float = HEPS_ETA_COP
     heps_last_preheat_block_price: Optional[float] = None
     heps_last_preheat_shift_efficiency: float = HEPS_ETA_COP
+    steady_i: float = 0.0
+    steady_i_samples: int = 0
 
     preheat_budget: PreheatBudget = field(default_factory=PreheatBudget)
+
+    def update_steady_baseline(self, integral: float, error: float) -> None:
+        """Slowly track steady-state PI integral during undisturbed normal operation."""
+        if abs(error) > 0.35 or not (-6.0 <= integral <= 6.0):
+            return
+        if self.steady_i_samples <= 0:
+            self.steady_i = integral
+            self.steady_i_samples = 1
+        else:
+            alpha = 0.02 if self.steady_i_samples >= 12 else 0.10
+            self.steady_i = (1.0 - alpha) * self.steady_i + alpha * integral
+            self.steady_i_samples += 1
 
     def is_expired(self, now: datetime) -> bool:
         """Return True when safe mode has lasted too long to keep controller memory."""
@@ -441,6 +455,8 @@ class ControlMemory:
                 if self.brake_last_expensive_t
                 else None
             ),
+            "steady_i_baseline": round(self.steady_i, 4),
+            "steady_i_samples": self.steady_i_samples,
             **self.preheat_budget.export_restore(now),
         }
 
@@ -473,6 +489,11 @@ class ControlMemory:
         # Restore any valid future peak budget regardless of active strategy so
         # HEPS -> Base -> restart -> HEPS cannot buy a second preheat window.
         self.preheat_budget.restore(data, now)
+        saved_si = safe_float(data.get("steady_i_baseline"), -6.0, 6.0)
+        saved_cnt = data.get("steady_i_samples")
+        if saved_si is not None and type(saved_cnt) is int and saved_cnt > 0:
+            self.steady_i = saved_si
+            self.steady_i_samples = saved_cnt
         self.controller_held = True
         self.restored_ramp_pending = strategy == "base" and (
             self.brake_ramp > 0 or self.was_braking_last_cycle

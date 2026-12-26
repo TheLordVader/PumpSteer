@@ -967,7 +967,7 @@ class PumpSteerSensor(RestoreEntity):
         external_afterheat_observed: bool = False,
     ) -> None:
         """Observe uninterrupted idle cooling segments during braking."""
-        del sensor_temps, target_temp, fake_temp
+        del target_temp, fake_temp
         self._thermal_learning_active = active
         self._thermal_learning_reason = reason
         self._thermal_model.observe(
@@ -975,6 +975,7 @@ class PumpSteerSensor(RestoreEntity):
             now=now,
             indoor=indoor,
             outdoor=outdoor,
+            sensor_temps=sensor_temps,
             solar_wm2=solar_wm2,
             sh_power_kw=sh_power_kw,
             compressor_on=compressor_on,

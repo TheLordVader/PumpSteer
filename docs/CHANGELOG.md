@@ -15,6 +15,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.6.0-beta.2] — Curve-bias PI recovery, strict comfort buffer, and thermal hygiene
+
+- Reinstated spatial sensor divergence (`localized_heat`), intra-segment warming (`disturbed_warming`), non-finite/duplicate timestamp, minimum resolution drop, solar 150–250 W/m² downweighting vs >= 250 W/m² rejection, and uncertainty/bound-saturation `tau_valid` gating inside unified `ThermalModel`, plus passive `heatpump_observations.compressor` telemetry fallback.
+- Prevented fresh low-power LLVP meter readings (standby/fan draw) from false-triggering `external_heat_active` via held `hvac_action="heating"`, classified `external_heat_cost_kind` (`free` vs `purchased` vs `mixed`), and added bounded neutral-price thermal relief (`external_heat_relief_c`) without the legacy `replacement_offset` machinery.
+- Replaced blind PI negative unwind with a learned steady-state integral baseline (`steady_i`) and error-gated acceleration (paused while external heat is active) so buildings with naturally negative heat-curve bias avoid overshoot while post-fireplace/post-brake recovery stays brisk.
+- Reserved the lower emergency comfort buffer (`eco_floor -> comfort_floor`) strictly for thermal inertia, forecast error, and extreme price spikes (`>= 2.0x` ref, `>= 1.50`/scale savings), paired with inertia-scaled preheat budgets (`HEPS_ETA_COP = 0.88` retained for full HEPS-v4 parity).
+
 ## [3.6.0-beta.1] — Comfort bands, economic preheat and cleanup
 
 - Added optional, user-configurable relative comfort bounds (`eco_setback_c`, `max_comfort_drop_c`, `max_preheat_rise_c`) with two-tier HEPS braking: ordinary expensive periods protect the economic setback floor, while extreme price spikes may use the emergency buffer down to the hard comfort floor.

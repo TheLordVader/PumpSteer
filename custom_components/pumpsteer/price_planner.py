@@ -31,9 +31,9 @@ HEPS_PREHEAT_HORIZON_MIN_MINUTES: float = 360.0
 HEPS_PREHEAT_HORIZON_MAX_MINUTES: float = 720.0
 HEPS_BASE_CURRENCY_FLOOR: float = 0.30
 HEPS_SPIKE_OVERRIDE_RATIO: float = 0.25
-HEPS_EXTREME_SPIKE_GAIN_RATIO: float = 0.35
-HEPS_EXTREME_SPIKE_REF_MULT: float = 1.40
-HEPS_EXTREME_SPIKE_ABS_FLOOR: float = 0.70
+HEPS_EXTREME_SPIKE_GAIN_RATIO: float = 0.45
+HEPS_EXTREME_SPIKE_REF_MULT: float = 2.00
+HEPS_EXTREME_SPIKE_ABS_FLOOR: float = 1.50
 HEPS_BRAKE_SPAN: float = 0.45
 HEPS_PREHEAT_SPAN: float = 0.35
 HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2: float = 0.8
@@ -614,10 +614,11 @@ def _evaluate_preheat(
                 if block_need_ratio <= 0.05:
                     continue
 
-        # Scaled time budget based on block length (60–360 min); indoor ceiling caps overheat
+        # Scaled time budget based on block length and learned house inertia (60-360 min).
+        tau_scale = max(0.75, min(1.15, 0.70 + tau_hours / 200.0))
         budget_minutes = max(
             HEPS_PREHEAT_MIN_MINUTES,
-            min(HEPS_PREHEAT_MAX_MINUTES, block_minutes * 0.85),
+            min(HEPS_PREHEAT_MAX_MINUTES, block_minutes * tau_scale),
         )
         spent_minutes = (
             max(0.0, float(preheat_used[2]))
@@ -809,11 +810,7 @@ def plan_heps_step(
     )
     allow_preheat = (
         preheat_enabled
-        and (
-            weather_available
-            or preheat_on_missing_forecast
-            or outdoor_now < summer_threshold - 4.0
-        )
+        and (weather_available or preheat_on_missing_forecast)
         and outdoor_now < summer_threshold - 2.0
         and not ext_suppresses_preheat
     )

@@ -20,9 +20,9 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 # Bounds and defaults
 K_MIN: float = 0.005  # tau = 200 h (clamped to TAU_MAX for planning)
@@ -35,11 +35,16 @@ DEFAULT_K: float = 1.0 / DEFAULT_TAU_HOURS
 # Qualification rules for a clean idle-cooling segment
 MIN_CLEAN_DURATION_MINUTES: float = 45.0
 MIN_DELTA_T_C: float = 3.0
+MIN_DROP_SHORT_SESSION_C: float = 0.15
 MAX_SAMPLE_GAP_SECONDS: float = 900.0  # 15 min
 ACTIVE_HEATPUMP_POWER_KW: float = 0.25
 SOLAR_DOWNWEIGHT_WM2: float = 150.0
+SOLAR_REJECT_WM2: float = 250.0
+MAX_INTRA_WARMING_C: float = 0.35
+MAX_SENSOR_SPREAD_JUMP_C: float = 0.80
 MAX_CLEAN_SESSIONS: int = 30
 MIN_VALID_SESSIONS: int = 3
+MIN_VALID_CONFIDENCE: float = 0.35
 
 # Bayesian prior weight (equivalent number of clean session-hours)
 _PRIOR_WEIGHT_HOURS: float = 3.0
@@ -75,11 +80,16 @@ class _CleanSegment:
     last_ts: float
     start_indoor: float
     last_indoor: float
-    outdoor_sum: float
-    indoor_sum: float
-    sample_count: int
+    last_outdoor: float
+    min_indoor: float
+    outdoor_area_h: float = 0.0
+    indoor_area_h: float = 0.0
+    sample_count: int = 1
     solar_seen: bool = False
+    solar_downweight_samples: int = 0
     external_heat_seen: bool = False
+    sensor_starts: dict[str, float] = field(default_factory=dict)
+    sensor_lasts: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -177,7 +187,14 @@ class ThermalModel:
 
     @property
     def tau_valid(self) -> bool:
-        return len(self._sessions) >= MIN_VALID_SESSIONS
+        if len(self._sessions) < MIN_VALID_SESSIONS:
+            return False
+        at_bound = sum(
+            1 for s in self._sessions if s.k <= K_MIN * 1.1 or s.k >= K_MAX * 0.90
+        )
+        if at_bound * 2 > len(self._sessions):
+            return False
+        return self.confidence >= MIN_VALID_CONFIDENCE
 
     @property
     def clean_session_count(self) -> int:
@@ -207,9 +224,12 @@ class ThermalModel:
         med = _weighted_median(
             [(s.k, s.duration_minutes / 60.0) for s in self._sessions]
         )
-        mad = sum(abs(v - med) for v in ks) / len(ks)
-        rel_spread = mad / max(med, 1e-6)
-        consistency = max(0.25, min(1.0, 1.0 - rel_spread * 1.5))
+        # Upper-quartile absolute deviation ignores 1 extreme outlier in >=4 sessions
+        # while still catching genuinely noisy 3-session sets.
+        devs = sorted(abs(v - med) for v in ks)
+        spread = devs[min(len(devs) - 1, int(0.75 * (len(devs) - 1)))]
+        rel_spread = spread / max(med, 1e-6)
+        consistency = max(0.25, min(1.0, 1.0 - rel_spread * 2.0))
         return round(min(1.0, count_score * consistency), 3)
 
     def expected_drop_rate(self, indoor: float, outdoor: float) -> Optional[float]:
@@ -260,13 +280,26 @@ class ThermalModel:
         if seg.solar_seen:
             self._last_status = "solar_disturbance"
             return
-        mean_in = seg.indoor_sum / seg.sample_count
-        mean_out = seg.outdoor_sum / seg.sample_count
+        mean_in = (
+            seg.indoor_area_h / (dur_min / 60.0) if dur_min > 0.0 else seg.last_indoor
+        )
+        mean_out = (
+            seg.outdoor_area_h / (dur_min / 60.0) if dur_min > 0.0 else seg.last_outdoor
+        )
         dt_mean = mean_in - mean_out
         drop_c = seg.start_indoor - seg.last_indoor
         if dt_mean < MIN_DELTA_T_C or drop_c <= 0.0:
             self._last_status = "no_cooling"
             return
+        if dur_min < 90.0 and drop_c < MIN_DROP_SHORT_SESSION_C:
+            self._last_status = "below_resolution"
+            return
+        # Mild diffuse solar irradiance (150-250 W/m2) reduces effective weight cleanly.
+        eff_dur_min = (
+            dur_min * 0.4
+            if seg.solar_downweight_samples > max(1, seg.sample_count // 3)
+            else dur_min
+        )
         k_obs = drop_c / ((dur_min / 60.0) * dt_mean)
         if not (K_MIN <= k_obs <= K_MAX):
             self._last_status = "out_of_bounds"
@@ -274,7 +307,7 @@ class ThermalModel:
         self._sessions.append(
             CleanSession(
                 ended_ts=seg.last_ts,
-                duration_minutes=dur_min,
+                duration_minutes=eff_dur_min,
                 k=k_obs,
                 delta_t_mean=dt_mean,
                 drop_c=drop_c,
@@ -292,6 +325,7 @@ class ThermalModel:
         now: datetime,
         indoor: float,
         outdoor: float,
+        sensor_temps: Optional[Mapping[str, float]] = None,
         solar_wm2: Optional[float] = None,
         sh_power_kw: Optional[float] = None,
         compressor_on: Optional[bool] = None,
@@ -299,11 +333,19 @@ class ThermalModel:
         external_afterheat_observed: bool = False,
     ) -> None:
         """Feed one control cycle into the unified idle-cooling estimator."""
+        if not (math.isfinite(indoor) and math.isfinite(outdoor)):
+            self.cancel_segment("invalid_input")
+            return
+
         if not active:
             self._close_segment("inactive", accept=True)
             return
 
         now_ts = now.timestamp()
+        if not math.isfinite(now_ts):
+            self.cancel_segment("invalid_input")
+            return
+
         # Reject disturbed cycles immediately. Crucially, a brief heat-pump
         # run ends only the current segment so a fresh clean segment begins
         # as soon as the compressor goes idle again within the same brake block.
@@ -316,7 +358,11 @@ class ThermalModel:
                 self._last_status = "external_heat"
             return
 
-        if solar_wm2 is not None and solar_wm2 >= SOLAR_DOWNWEIGHT_WM2:
+        if (
+            solar_wm2 is not None
+            and math.isfinite(solar_wm2)
+            and solar_wm2 >= SOLAR_REJECT_WM2
+        ):
             had_seg = self._segment is not None
             self._close_segment("solar_disturbance", accept=True)
             if not had_seg or self._last_status != "clean":
@@ -324,7 +370,9 @@ class ThermalModel:
             return
 
         hp_active = (
-            sh_power_kw is not None and sh_power_kw >= ACTIVE_HEATPUMP_POWER_KW
+            sh_power_kw is not None
+            and math.isfinite(sh_power_kw)
+            and sh_power_kw >= ACTIVE_HEATPUMP_POWER_KW
         ) or (sh_power_kw is None and compressor_on is True)
         if hp_active:
             # Finalize if already long enough; otherwise restart cleanly next idle cycle.
@@ -341,7 +389,21 @@ class ThermalModel:
                 self._last_status = "small_delta_t"
             return
 
+        finite_sensors = {
+            str(eid): float(val)
+            for eid, val in (sensor_temps or {}).items()
+            if type(val) in (int, float) and math.isfinite(float(val))
+        }
+        solar_mild = (
+            solar_wm2 is not None
+            and math.isfinite(solar_wm2)
+            and solar_wm2 >= SOLAR_DOWNWEIGHT_WM2
+        )
+
         seg = self._segment
+        if seg is not None and now_ts == seg.last_ts:
+            # Duplicate report timestamp: ignore without corrupting duration or means.
+            return
         if (
             seg is None
             or (now_ts - seg.last_ts) > MAX_SAMPLE_GAP_SECONDS
@@ -354,17 +416,45 @@ class ThermalModel:
                 last_ts=now_ts,
                 start_indoor=indoor,
                 last_indoor=indoor,
-                outdoor_sum=outdoor,
-                indoor_sum=indoor,
-                sample_count=1,
+                last_outdoor=outdoor,
+                min_indoor=indoor,
+                solar_downweight_samples=1 if solar_mild else 0,
+                sensor_starts=dict(finite_sensors),
+                sensor_lasts=dict(finite_sensors),
             )
             return
 
+        # Guard against unconfigured internal heat sources warming a segment mid-flight.
+        seg.min_indoor = min(seg.min_indoor, indoor)
+        if indoor - seg.min_indoor > MAX_INTRA_WARMING_C:
+            self.cancel_segment("disturbed_warming")
+            return
+
+        # Spatial divergence guard across multi-sensor rooms (catches unconfigured stoves).
+        for eid, val in finite_sensors.items():
+            seg.sensor_starts.setdefault(eid, val)
+            seg.sensor_lasts[eid] = val
+        shared_deltas = [
+            seg.sensor_lasts[eid] - seg.sensor_starts[eid]
+            for eid in seg.sensor_lasts
+            if eid in seg.sensor_starts
+        ]
+        if len(shared_deltas) >= 2:
+            max_rise = max(shared_deltas)
+            min_rise = min(shared_deltas)
+            if max_rise >= 0.40 and (max_rise - min_rise) >= MAX_SENSOR_SPREAD_JUMP_C:
+                self.cancel_segment("localized_heat")
+                return
+
+        dt_h = (now_ts - seg.last_ts) / 3600.0
+        seg.indoor_area_h += 0.5 * (seg.last_indoor + indoor) * dt_h
+        seg.outdoor_area_h += 0.5 * (seg.last_outdoor + outdoor) * dt_h
         seg.last_ts = now_ts
         seg.last_indoor = indoor
-        seg.outdoor_sum += outdoor
-        seg.indoor_sum += indoor
+        seg.last_outdoor = outdoor
         seg.sample_count += 1
+        if solar_mild:
+            seg.solar_downweight_samples += 1
 
     def cancel_segment(self, reason: str = "interrupted") -> None:
         """Discard an in-progress segment (e.g. sensor swap or safe mode)."""

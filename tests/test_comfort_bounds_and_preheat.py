@@ -36,7 +36,7 @@ def test_resolve_comfort_band_follows_target_and_holiday():
 
 
 def test_two_tier_braking_eco_floor_vs_extreme_spike(request, monkeypatch):
-    # Ordinary spread: ~1.50 vs ~1.00 -> brakes at 18.0, releases at eco_floor 17.5
+    # Ordinary spread: ~1.60 vs ~1.00 -> brakes at 18.0, releases at eco_floor 17.5
     s1, st1, clk1 = _setup_heps(request, monkeypatch, preheat_on=False)
     s1._config_entry.options.update(_comfort_options())
     st1["sensor.indoor"].state = "17.4"
@@ -49,7 +49,16 @@ def test_two_tier_braking_eco_floor_vs_extreme_spike(request, monkeypatch):
     assert a1["mode"] != MODE_BRAKING
     assert a1["heps_reason"] == "eco_floor"
 
-    # Extreme spike: c0=3.50 vs 1.00 future (gain_ratio > 0.35, c0 >= 1.4*c_ref, save >= 0.70)
+    # Moderate peak (2.00 vs 1.20 -> <2.0x c_ref) still protects eco_floor 17.5
+    s1m, st1m, clk1m = _setup_heps(request, monkeypatch, preheat_on=False)
+    s1m._config_entry.options.update(_comfort_options())
+    st1m["sensor.indoor"].state = "17.4"
+    _set_intervals(s1m, [2.00] * 8 + [1.20] * 24, clk1m[0])
+    asyncio.run(s1m.async_update())
+    assert s1m.extra_state_attributes["active_comfort_floor_c"] == 17.5
+    assert s1m.extra_state_attributes["heps_reason"] == "eco_floor"
+
+    # Extreme spike: c0=3.50 vs 1.00 future (gain_ratio >= 0.45, c0 >= 2.0*c_ref, save >= 1.50)
     s2, st2, clk2 = _setup_heps(request, monkeypatch, preheat_on=False)
     s2._config_entry.options.update(_comfort_options())
     st2["sensor.indoor"].state = "17.4"
@@ -257,3 +266,99 @@ def test_pi_negative_unwind_heps_vs_mild_vs_base(request, monkeypatch):
     base_integral = base_s._pi._integral
 
     assert heps_integral > base_integral
+
+
+def test_steady_integral_baseline_prevents_unwind_on_biased_curve(request, monkeypatch):
+    from homeassistant.helpers import restore_state
+
+    monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
+    s, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
+    s._config_entry.options.update(_comfort_options())
+    states["sensor.outdoor"].state = "6.0"
+
+    # Train steady-state curve compensation baseline around I=-3.4 (18 normal cycles)
+    s._pi.restore_integral(-3.4)
+    s._pi._last_time = clock[0] - timedelta(minutes=5)
+    for _ in range(18):
+        clock[0] += timedelta(minutes=5)
+        states["sensor.indoor"].state = "18.0"
+        states["sensor.indoor"].last_reported = clock[0]
+        states["sensor.outdoor"].last_reported = clock[0]
+        _set_intervals(s, [1.0] * 24, clock[0])
+        asyncio.run(s.async_update())
+    assert s._memory.steady_i_samples >= 12
+    assert s._memory.steady_i == pytest.approx(-3.4, abs=0.2)
+
+    # Mild dip (17.90 C, error=+0.10) MUST NOT accelerate unwind above I=-3.4
+    clock[0] += timedelta(minutes=10)
+    states["sensor.indoor"].state = "17.9"
+    states["sensor.indoor"].last_reported = clock[0]
+    states["sensor.outdoor"].last_reported = clock[0]
+    asyncio.run(s.async_update())
+    assert s._pi._integral < -3.3
+
+    # Deep drop (I=-6.0, 17.6 C, error=+0.40) DOES unwind briskly toward -3.4 (not 0.0!)
+    s._pi.restore_integral(-6.0)
+    s._pi._last_time = clock[0] - timedelta(minutes=120)
+    clock[0] += timedelta(minutes=120)
+    states["sensor.indoor"].state = "17.6"
+    states["sensor.indoor"].last_reported = clock[0]
+    states["sensor.outdoor"].last_reported = clock[0]
+    asyncio.run(s.async_update())
+    # Caps cleanly at steady_i (~ -3.4), zero overshoot above steady curve baseline
+    assert s._pi._integral <= -3.2
+
+    # Export/restore preserves learned steady_i baseline across HA restart
+    saved = s.extra_restore_state_data.as_dict()
+    assert saved["steady_i_samples"] >= 12
+    assert saved["steady_i_baseline"] == pytest.approx(-3.4, abs=0.2)
+
+
+def test_base_invariance_and_asymmetric_brake_tau(request, monkeypatch):
+    # Asymmetrically fast learned tau=15h with high inertia=4.0 keeps tau_brake >= 35h
+    t0 = datetime(2026, 12, 20, 8, 0, tzinfo=UTC)
+    ivs = [
+        PriceInterval(
+            t0 + timedelta(minutes=15 * i), t0 + timedelta(minutes=15 * (i + 1)), p
+        )
+        for i, p in enumerate([2.2] * 4 + [1.2] * 16 + [0.9] * 8 + [1.5] * 20)
+    ]
+    d_asym = plan_heps_step(
+        ivs,
+        t0,
+        target_temp=18.0,
+        outdoor_now=2.0,
+        summer_threshold=15.0,
+        house_inertia=4.0,
+        aggressiveness=3,
+        tau_hours_override=15.0,
+    )
+    assert d_asym.action == "braking"
+
+    # STRATEGY_BASE produces identical fake_temp whether ThermalModel tau_valid is False or True
+    def _run_base(with_tau):
+        s, st, clk = _setup_heps(request, monkeypatch, preheat_on=False)
+        s._control_strategy = STRATEGY_BASE
+        s._config_entry.options["control_strategy"] = STRATEGY_BASE
+        if with_tau:
+            ts0 = clk[0] - timedelta(days=4)
+            for d in range(3):
+                for m in range(0, 65, 5):
+                    s._thermal_model.observe(
+                        active=True,
+                        now=ts0 + timedelta(days=d, minutes=m),
+                        indoor=20.0 - 0.03 * 20.0 * (m / 60.0),
+                        outdoor=0.0,
+                    )
+                s._thermal_model.observe(
+                    active=False,
+                    now=ts0 + timedelta(days=d, minutes=70),
+                    indoor=19.4,
+                    outdoor=0.0,
+                )
+            assert s._thermal_model.tau_valid is True
+        _set_intervals(s, [5.0] * 8 + [1.0] * 16, clk[0])
+        asyncio.run(s.async_update())
+        return s.state, s.extra_state_attributes["pi_i_term"]
+
+    assert _run_base(False) == _run_base(True)

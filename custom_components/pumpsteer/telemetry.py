@@ -112,7 +112,10 @@ def read_heatpump_power_and_compressor(
             if watts is not None:
                 sh_power_kw = watts / 1000.0
 
-    comp_eid = cfg.get("heatpump_compressor_entity")
+    obs = cfg.get("heatpump_observations")
+    comp_eid = cfg.get("heatpump_compressor_entity") or (
+        obs.get("compressor") if isinstance(obs, dict) else None
+    )
     comp_state = (
         hass.states.get(comp_eid) if comp_eid and hass and hass.states else None
     )
