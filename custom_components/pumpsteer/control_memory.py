@@ -171,6 +171,7 @@ class ControlMemory:
     heps_last_preheat_shift_efficiency: float = HEPS_ETA_COP
     steady_i: float = 0.0
     steady_i_samples: int = 0
+    steady_since: Optional[float] = None
 
     preheat_budget: PreheatBudget = field(default_factory=PreheatBudget)
 
@@ -180,16 +181,28 @@ class ControlMemory:
             return 0.0
         return max(-4.5, min(0.0, self.steady_i))
 
-    def update_steady_baseline(self, integral: float, error: float) -> None:
-        """Slowly track steady-state PI integral during undisturbed normal operation."""
-        if abs(error) > 0.35 or not (-6.0 <= integral <= 6.0):
+    def update_steady_baseline(
+        self, integral: float, error: float, now: datetime
+    ) -> None:
+        """One hour of stable PI for qualification, counted in five-minute units."""
+        if abs(error) > 0.20 or not -6 <= integral <= 6:
+            self.steady_since = None
             return
-        if self.steady_i_samples <= 0:
-            self.steady_i = integral
-            self.steady_i_samples = 1
-        else:
-            alpha = 0.02 if self.steady_i_samples >= 12 else 0.10
-            self.steady_i = (1.0 - alpha) * self.steady_i + alpha * integral
+        t = now.timestamp()
+        if (
+            self.steady_since is None
+            or not 0 <= t - self.steady_since <= SAFE_MODE_STATE_HOLD_SECONDS
+        ):
+            self.steady_since = t
+            return
+        while t - self.steady_since >= 300:
+            self.steady_since += 300
+            alpha = (
+                1
+                if not self.steady_i_samples
+                else (0.02 if self.steady_i_samples >= 12 else 0.1)
+            )
+            self.steady_i += alpha * (integral - self.steady_i)
             self.steady_i_samples += 1
 
     def is_expired(self, now: datetime) -> bool:
@@ -207,6 +220,7 @@ class ControlMemory:
         self.snapshot = {}
         self.steady_i = 0.0
         self.steady_i_samples = 0
+        self.steady_since = None
         self.resume_from = None
         if on_discard is not None:
             on_discard()

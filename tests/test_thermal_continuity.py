@@ -167,7 +167,7 @@ def test_configured_meter_gap_is_not_idle(request, monkeypatch, stale):
     assert sensor._thermal_learning_active
 
 
-@pytest.mark.parametrize("initial, expected", [(0, 1.0), (-3.2, 0)])
+@pytest.mark.parametrize("initial, expected", [(0, 1.0), (-3.2, 1.0)])
 def test_paid_auxiliary_relief_has_no_shift_credit(
     request, monkeypatch, initial, expected
 ):

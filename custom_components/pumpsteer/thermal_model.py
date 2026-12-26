@@ -82,6 +82,8 @@ class _CleanSegment:
     last_indoor: float
     last_outdoor: float
     min_indoor: float
+    forecast_k: Optional[float]
+    start_outdoor: float
     outdoor_area_h: float = 0.0
     indoor_area_h: float = 0.0
     sample_count: int = 1
@@ -165,6 +167,7 @@ class ThermalModel:
     def __init__(self) -> None:
         self._prior_tau_hours: float = DEFAULT_TAU_HOURS
         self._sessions: list[CleanSession] = []
+        self._scores: list[tuple[float, float]] = []
         self._segment: Optional[_CleanSegment] = None
         self._external_heat_rejections: int = 0
         self._last_status: str = "observing"
@@ -202,7 +205,13 @@ class ThermalModel:
         )
         if at_bound * 2 > len(self._sessions):
             return False
-        return self.confidence >= MIN_VALID_CONFIDENCE
+        # Imported rows inform the estimate, never its forward score.
+        return (
+            self.confidence >= MIN_VALID_CONFIDENCE
+            and len(self._scores) >= MIN_VALID_SESSIONS - 1
+            and sum(error for error, _ in self._scores)
+            < sum(base for _, base in self._scores)
+        )
 
     @property
     def clean_session_count(self) -> int:
@@ -308,6 +317,17 @@ class ThermalModel:
         if not (K_MIN <= k_obs <= K_MAX):
             self._last_status = "out_of_bounds"
             return
+        if self._sessions and seg.start_ts < self._sessions[-1].ended_ts:
+            self._last_status = "overlap"
+            return
+        if seg.forecast_k is not None:
+            # Freeze both inputs at entry. Evaluate idle decay at the last
+            # observed instant before incorporating this session into k.
+            expected = (seg.start_indoor - seg.start_outdoor) * (
+                -math.expm1(-seg.forecast_k * dur_min / 60)
+            )
+            self._scores.append((abs(expected - drop_c), drop_c))
+            self._scores = self._scores[-MAX_CLEAN_SESSIONS:]
         self._sessions.append(
             CleanSession(
                 ended_ts=seg.last_ts,
@@ -426,6 +446,8 @@ class ThermalModel:
                 last_indoor=indoor,
                 last_outdoor=outdoor,
                 min_indoor=indoor,
+                forecast_k=1.0 / tau if (tau := self.tau_learned_hours) else None,
+                start_outdoor=outdoor,
                 solar_downweight_samples=1 if solar_mild else 0,
                 sensor_starts=dict(finite_sensors),
                 sensor_lasts=dict(finite_sensors),
@@ -475,7 +497,9 @@ class ThermalModel:
     def export_state(self) -> dict[str, Any]:
         return {
             "thermal_k_restore": round(self._k_cached, 6),
-            "thermal_k_valid": self.tau_valid or self._k_seeded is not None,
+            "thermal_k_valid": self.tau_valid,
+            "seeded": self._k_seeded is not None,
+            "forward_errors": [list(pair) for pair in self._scores],
             "thermal_external_heat_rejections": self._external_heat_rejections,
             "thermal_last_session_status": self._last_status,
             "sessions": [s.to_row() for s in self._sessions],
@@ -526,6 +550,22 @@ class ThermalModel:
             )
         )
         k_valid = src.get("thermal_k_valid", attrs.get("thermal_k_valid"))
-        if saved_k is not None and k_valid is True and K_MIN <= saved_k <= K_MAX:
+        self._scores = []
+        scores = src.get("forward_errors")
+        if versioned and self._sessions and isinstance(scores, list):
+            for row in scores[-len(self._sessions) :]:
+                if (
+                    isinstance(row, list)
+                    and len(row) == 2
+                    and all(_finite(v) is not None for v in row)
+                    and row[0] >= 0
+                    and row[1] > 0
+                ):
+                    self._scores.append(tuple(row))
+        if (
+            saved_k is not None
+            and (k_valid is True or src.get("seeded") is True)
+            and K_MIN <= saved_k <= K_MAX
+        ):
             self._k_seeded = saved_k
         self._recompute()

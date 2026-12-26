@@ -1,0 +1,14 @@
+# Independent review guide · 3.6.0-beta.4
+
+Compare with ae27b59. This is a development branch. No additional entities or mandatory telemetry.
+
+## Reproduction
+
+Use the repository CI environment. Run `ruff check`, `ruff format --check`, `python -m pytest -q tests`, `node --test tests/test_panel.mjs` and `python scripts/check_version.py`. Start with [the regression cases](../../../tests/test_beta4_continuity.py). Check Base and HEPS separately.
+
+* Let a power sum remain constant for two hours. Refresh its three members with equal readings. Then stop one channel or change a channel across the idle boundary without refreshing the sum. A configured meter requires evidence across the same observation gap as cooling. An old binary cannot certify a stale meter. Recent compressor activity vetoes cooling. A silent binary without a power meter cannot establish continued idle. No telemetry remains supported, with correspondingly weaker evidence of idle.
+* Import consistent rows without prospective errors. Confirm that they can seed an estimate but cannot activate it. Score the frozen learned decay rate against unchanged indoor temperature on subsequent non-overlapping clean segments using outdoor temperature at entry. Require at least two such checks and lower aggregate absolute error as well as the existing quality rules. Selection of cooling segments limits inference to those conditions. This is not a forecast of heated operation or verified savings.
+* Compare 30 s, 5 min and 15 min intervals with identical inputs. The baseline uses completed five-minute units in validated near-target operation. Twelve units represent one hour of eligible observations. Restart drops fractional time. Recheck interruptions, warm and cold curves, and external relief with a negative integral. No commands are sent to auxiliary heat sources.
+* Choose a floor in the configured price list unit. Check equal, negative, unknown and revised prices. The charging period can be cheap. A future target must clear the floor. A known boundary tapers the requested offset. An unexpected veto cancels immediately and can correct a previously sent brake before the normal Ohmigo interval. Check the actual receiver separately. A service call alone cannot verify delivery.
+* With an explicit economic setback above the hard floor, limit requested braking to the squared remaining fraction of that band. Check delayed and capacity-limited recovery. The physical temperature may still cross the economic threshold. Legacy defaults keep their previous taper.
+* Recheck the offline energy audit with a quarter ending exactly at 900 seconds, missing quarters and meter resets. Compare the whole recovery with identical total variable tariffs. Use separate accounting for battery and solar flows. A change in modelled cost is not a measured saving.

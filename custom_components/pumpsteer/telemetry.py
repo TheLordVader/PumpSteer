@@ -18,7 +18,11 @@ from .price_planner import (
     effective_window_solar_wm2,
     estimate_solar_wm2,
 )
-from .thermal_model import SOLAR_DOWNWEIGHT_WM2
+from .thermal_model import (
+    ACTIVE_HEATPUMP_POWER_KW,
+    MAX_SAMPLE_GAP_SECONDS,
+    SOLAR_DOWNWEIGHT_WM2,
+)
 from .utils import TEMPERATURE_TIME, safe_float, temperature_report_time
 
 
@@ -63,6 +67,30 @@ def read_state_timing(
         else 0.0
     )
     return st, age_s, unch_s, valid
+
+
+def recent_witness(hass, entity_id, now, *, power=False):
+    """An event-driven sum can be unchanged while its channels report."""
+    state, age, _, valid = read_state_timing(hass, entity_id, now, None)
+    if not valid:
+        return False
+    members = state.attributes.get("entity_id") if power else None
+    if not isinstance(members, (list, tuple)) or not members:
+        return age <= MAX_SAMPLE_GAP_SECONDS
+    total = 0.0
+    for member in members:
+        if not isinstance(member, str) or member == entity_id:
+            return False
+        channel, elapsed, _, ok = read_state_timing(hass, member, now, None)
+        watts = _parse_power_watts(channel)
+        if not ok or watts is None or elapsed > MAX_SAMPLE_GAP_SECONDS:
+            return False
+        total += watts
+    reported = _parse_power_watts(state)
+    # A rounded aggregate and its channels must agree about activity.
+
+    limit = ACTIVE_HEATPUMP_POWER_KW * 1000
+    return reported is not None and (total >= limit) == (reported >= limit)
 
 
 def _utc_hour(dt: datetime) -> datetime:

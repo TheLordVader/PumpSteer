@@ -481,6 +481,37 @@ def evaluate_control_step(
     else:
         result = evaluate_base_step(host, ctx, blocked=blocked)
     if floor is not None:
+        # Wind down before a known price boundary. Unexpected price
+        # revisions still release immediately, without carrying a brake.
+        if (
+            not blocked
+            and result.pi_reference is not None
+            and result.extra.get("price_offset_c", 0) > 0
+        ):
+            stop = next(
+                (
+                    i
+                    for i in range(ctx.current_slot + 1, len(ctx.prices))
+                    if ctx.prices[i] < floor
+                ),
+                None,
+            )
+            if stop is not None:
+                minutes = (stop - ctx.current_slot) * ctx.interval_minutes - (
+                    ctx.now.minute % ctx.interval_minutes + ctx.now.second / 60
+                )
+                ramp = max(1.0, result.extra.get("ramp_out_minutes", ctx.ramp_out))
+                if minutes < ramp:
+                    pi = result.pi_reference
+                    maximum = max(
+                        0.0, min(ctx.signal_cap, host._brake_temp(ctx.outdoor)) - pi
+                    )
+                    offset = min(result.fake_temp - pi, maximum * minutes / ramp)
+                    result = replace(result, fake_temp=pi + offset)
+                    result.extra["price_offset_c"] = round(offset, 2)
+                    result.extra["brake_factor"] = round(
+                        min(result.extra.get("brake_factor", 1), minutes / ramp), 3
+                    )
         result.extra["min_brake_price"] = floor
         result.extra["brake_price_blocked"] = blocked
     return result
@@ -507,15 +538,18 @@ def evaluate_base_step(
         float(ctx.cfg.get("brake_hold_minutes", BRAKE_HOLD_MINUTES)),
         ctx.ramp_in + ctx.ramp_out,
     )
+    eligible = ctx.categories
+    if ctx.min_brake_price is not None:
+        eligible = [
+            None
+            if cat == PRICE_EXPENSIVE and ctx.prices[i] < ctx.min_brake_price
+            else cat
+            for i, cat in enumerate(ctx.categories)
+        ]
     minutes_until = minutes_until_expensive(
-        ctx.categories, ctx.current_slot, ctx.interval_minutes, ctx.now
+        eligible, ctx.current_slot, ctx.interval_minutes, ctx.now
     )
-    # A peak below the floor must never trigger anticipatory braking.
-    # Keep the original look-ahead for preheat, including cheap hours.
     brake_ahead = not blocked and minutes_until is not None
-    if brake_ahead and ctx.min_brake_price is not None:
-        peak = ctx.categories.index(PRICE_EXPENSIVE, ctx.current_slot + 1)
-        brake_ahead = ctx.prices[peak] >= ctx.min_brake_price
     comfort_reached = ctx.indoor < ctx.comfort_floor
     bridge_short_dip = (
         brake_ahead
@@ -1247,7 +1281,11 @@ def _run_heps_pi_and_overlay(
     # Curve-bias-aware unwind: only accelerate recovery when heating is genuinely
     # needed (not on mild fluctuations around a naturally negative heat-curve balance),
     # and never unwind upward while external heat is actively warming the house.
-    steady_target = mem.learned_offset or -1.5
+    steady_target = (
+        mem.learned_offset
+        if mem.steady_i_samples >= 12 and mem.resume_from is None
+        else -1.5
+    )
     error = ctx.target - ctx.indoor
     accelerate_unwind = (not ext_guard) and (
         error >= 0.25 or (mem.heps_had_preheat and error >= 0.15)
@@ -1271,7 +1309,12 @@ def _run_heps_pi_and_overlay(
     ext_relief_c = 0.0
     if ext_relief_cap > 0.0 and mem.heps_applied == 0.0:
         # Reduce purchased primary heat demand while leaving mild negative margin intact.
-        max_relief = max(0.0, pi_demand + 1.0)
+        max_relief = max(
+            0.0,
+            min(
+                ctx.signal_cap - pi_fake, pi_demand - min(0.0, host._pi.integral) + 1.0
+            ),
+        )
         ext_relief_c = min(ext_relief_cap, max_relief)
         if ext_relief_c > 0.0:
             fake_temp = _clamp_fake(fake_temp + ext_relief_c)
@@ -1344,6 +1387,15 @@ def evaluate_heps_step(
             (ctx.indoor - ctx.comfort_floor) / max(0.1, ctx.target - ctx.comfort_floor),
         ),
     )
+    if (
+        ctx.cfg.get("eco_setback_c") is not None
+        and active_floor > ctx.comfort_floor
+        and ctx.target > active_floor
+    ):
+        # Keep a reserve for lag. With half the economic margin left,
+        # request at most one quarter of full braking. Never increase it.
+        left = max(0.0, (ctx.indoor - active_floor) / (ctx.target - active_floor))
+        comfort_factor = min(comfort_factor, left * left)
     if decision.desired_strength > 0 and hc.progress:
         mem.heps_applied = min(decision.desired_strength * comfort_factor, hc.progress)
     applied, new_last_t, heps_reason, cleared = compute_heps_strength(

@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.6.0-beta.4] — Qualify cooling estimates and stabilize price transitions
+
+- Require forward cooling checks before model activation. Check power channels, including unchanged sums, independently of compressor status.
+- Learn the PI baseline on elapsed stable operation. Keep external relief available on biased curves and taper braking earlier when a comfort reserve is configured.
+- Preserve PI when editing the price floor. Filter future peaks, taper planned releases and correct a held Ohmigo brake on release.
+
 ## [3.6.0-beta.3] — Safe upgrades and independent heating decisions
 
 - Add an optional minimum braking price in the price list unit. Below it, release Base and HEPS price braking without disabling preheat or external heat observation.

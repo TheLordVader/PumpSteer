@@ -202,7 +202,7 @@ def test_beta6_restore_state_compatibility():
     model = ThermalModel()
     model.restore_state(legacy_payload)
     assert model.clean_session_count == 3
-    assert model.tau_valid is True
+    assert model.tau_valid is False  # Imported data has no forward score
     assert model.external_heat_rejections == 2
     assert model.tau_learned_hours == pytest.approx(1.0 / 0.028, rel=0.05)
 

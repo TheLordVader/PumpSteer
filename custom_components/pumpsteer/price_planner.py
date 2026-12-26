@@ -469,6 +469,7 @@ def _evaluate_preheat(
     external_heat_remaining_hours: float = 0.0,
     heat_origin: datetime | None = None,
     heat_curves: HeatCurves = (),
+    min_brake_price: Optional[float] = None,
 ) -> Optional[tuple[float, float, float, datetime, datetime, float]]:
     """Select the highest-value upcoming expensive block for arbitrage-gated preheat.
 
@@ -518,7 +519,12 @@ def _evaluate_preheat(
             )
             if iv_eff_out is not None and iv_eff_out >= target_temp:
                 has_solar_surplus = True
-        is_exp = iv.price > 0.0 and iv.price > exp_threshold and not has_solar_surplus
+        is_exp = (
+            (min_brake_price is None or iv.price >= min_brake_price)
+            and iv.price > 0.0
+            and iv.price > exp_threshold
+            and not has_solar_surplus
+        )
         if is_exp and contiguous:
             cur_run.append(iv)
             cur_min += iv.duration_minutes
@@ -821,6 +827,7 @@ def plan_heps_step(
             scale,
             agg_gain,
             tau_preheat,
+            min_brake_price=min_brake_price,
             target_temp=target_temp,
             outdoor_now=outdoor_now,
             use_weather=weather_available,

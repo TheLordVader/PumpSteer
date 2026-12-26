@@ -29,6 +29,10 @@ def audit(rows, extra_per_kwh=0.0, economic_drop=0.5):
         slot = row["slot"]
         if type(slot) is not int or (previous is not None and slot <= previous):
             raise ValueError("Unordered or duplicate quarter")
+        if previous is not None and slot > previous + 1:
+            summary["missing_quarters"] = (
+                summary.get("missing_quarters", 0) + slot - previous - 1
+            )
         previous = slot
         rate = row["rate"]
         if rate is not None:
@@ -47,7 +51,7 @@ def audit(rows, extra_per_kwh=0.0, economic_drop=0.5):
             if (
                 not all(math.isfinite(v) for v in interval)
                 or not begin < end
-                or not 0 <= end < 900
+                or not 0 <= end <= 900
                 or not 0 <= smallest <= energy + 1e-9
             ):
                 raise ValueError("Invalid interval or meter reset")

@@ -214,7 +214,7 @@
           "solar_radiation_entity": "Without a sensor, sunlight is estimated from location, time and forecast cloud cover. A snow-covered sensor may read low. Learning also checks forecast sunlight for possible solar heating.",
           "heatpump_power_entity": "Optional electrical power measurement for the main heat pump. Helps distinguish cooling periods from heat production.",
           "max_simulated_outdoor_temperature": "Active control only (0–25 °C in half degrees, default 25). Allow an individual margin below the heat pump’s automatic heating stop. PumpSteer’s summer threshold selects real outdoor passthrough. Summer and safety modes bypass this limit. A fixed limit cannot guarantee circulation.",
-          "min_brake_price": "Use the same unit and fees as the price sensor’s price list. Below this value Base and HEPS release price braking. Preheating is still possible. Leave blank to disable. Check the value when changing price source.",
+          "min_brake_price": "Use the same unit and fees as the price sensor’s price list. Below this value Base and HEPS release price braking. Preheating remains possible for peaks reaching the threshold. Zero and negative values are allowed. Leave blank to disable. Check the value when changing price source.",
           "eco_setback_c": "HEPS stops price braking this far below target, even during price spikes. Leave blank for the saving level default.",
           "max_comfort_drop_c": "Largest acceptable drop below target. HEPS stops price braking at the economic limit. The remaining margin allows for inertia and uncertainty.",
           "max_preheat_rise_c": "Optional maximum rise above target during economic preheating. Leave blank to follow the saving level default."

@@ -33,3 +33,10 @@ def test_first_partial_slot_and_exact_price_boundary():
     t = audit(rows)["channels"]["hp"]
     assert t["unpriced_kwh"] == 2
     assert t["cost_low"] == t["cost_high"] == 1
+
+
+def test_closed_end_and_missing_quarter():
+    r = audit([quarter(1, 1, [0, 900, 2, 1]), quarter(3, 4, [-900, 900, 2, 1])])
+    assert r["channels"]["hp"]["cost_high"] == 2
+    assert r["channels"]["hp"]["unpriced_kwh"] == 2
+    assert r["observed_quarters"]["missing_quarters"] == 1

@@ -31,7 +31,7 @@ from .temperature_inputs import (
     read_inputs,
     report_cutoff,
 )
-from .thermal_model import MAX_SAMPLE_GAP_SECONDS, ThermalModel
+from .thermal_model import ThermalModel
 
 from .const import (
     CONF_EXTERNAL_HEAT_SOURCES,
@@ -39,6 +39,7 @@ from .const import (
     DEFAULT_CONTROL_STRATEGY,
     EXTERNAL_HEAT_KEYS,
     HEATPUMP_POWER_ENTITY,
+    CONF_MIN_BRAKE_PRICE,
     NAME_OPTIONS,
     NOTIFICATION_COOLDOWN_OPTION,
     NOTIFICATION_LEVEL_OPTION,
@@ -205,6 +206,7 @@ class PumpSteerSensor(RestoreEntity):
         self._ohmigo_last_push = None
         self._ohmigo_safe_sent = False
         self._ohmigo_provisional = None
+        self._sent_brake = None
         self._temperature_reported_after: Optional[datetime] = None
         self._remove_start_listener = None
         self._temperature_unloaded = False
@@ -995,15 +997,18 @@ class PumpSteerSensor(RestoreEntity):
         # A missing configured witness is different from an installation
         # without telemetry. A frozen low wattage cannot certify a longer
         # cooling segment than the model permits between observations.
-        if active and compressor_on is None:
+        if active:
             meter = cfg.get(HEATPUMP_POWER_ENTITY)
-            if meter:
-                _, age, _, valid = telemetry.read_state_timing(
-                    self.hass, meter, now, None
+            comp = telemetry.compressor_entity(cfg)
+            if comp and not telemetry.recent_witness(self.hass, comp, now):
+                compressor_on = None
+            if (
+                meter
+                and (
+                    sh_power_kw is None
+                    or not telemetry.recent_witness(self.hass, meter, now, power=True)
                 )
-                if not valid or age > MAX_SAMPLE_GAP_SECONDS:
-                    sh_power_kw = None
-            if sh_power_kw is None and (meter or telemetry.compressor_entity(cfg)):
+            ) or (not meter and comp and compressor_on is None):
                 self._thermal_model.cancel_segment("heatpump_unknown")
                 active, reason = False, "heatpump_unknown"
         cycle = self._temperature_cycle
@@ -1104,7 +1109,7 @@ class PumpSteerSensor(RestoreEntity):
         if not inputs or not inputs.complete_indoor:
             return None
         basis = [
-            cfg,
+            {k: v for k, v in cfg.items() if k != CONF_MIN_BRAKE_PRICE},
             self._control_strategy,
             target,
             aggressiveness,
@@ -1261,12 +1266,23 @@ class PumpSteerSensor(RestoreEntity):
                 if setpoint == self._ohmigo_provisional:
                     self._ohmigo_provisional = None
                     recover = False
+            release = (
+                not provisional
+                and self._sent_brake is not None
+                and self._attributes.get("brake_price_blocked")
+                and self._sent_brake
+                != ohmigo_setpoint(
+                    fake_temp, uses_tenths(self.hass, self._config_entry, cfg)
+                )
+            )
             pushed = await async_push_ohmigo(
                 self.hass,
                 self._config_entry,
                 fake_temp,
                 last,
-                safety_transition=(safe and not self._ohmigo_safe_sent) or recover,
+                safety_transition=(safe and not self._ohmigo_safe_sent)
+                or recover
+                or bool(release),
                 temperature_check=check,
                 temperature_sources=(
                     self._temperature_cycle.guard_sources
@@ -1275,6 +1291,15 @@ class PumpSteerSensor(RestoreEntity):
                 ),
             )
             if pushed is not None and pushed is not last:
+                self._sent_brake = (
+                    ohmigo_setpoint(
+                        fake_temp, uses_tenths(self.hass, self._config_entry, cfg)
+                    )
+                    if not provisional
+                    and self._attributes.get("price_offset_c", 0) > 0
+                    and self._attributes.get("brake_factor", 0) > 0
+                    else None
+                )
                 self._ohmigo_safe_sent = safe
                 self._ohmigo_provisional = (
                     ohmigo_setpoint(
@@ -1937,6 +1962,8 @@ class PumpSteerSensor(RestoreEntity):
 
         # Only a validated cycle can renew live and restart memory.
         # An interval-limited output still counts as a valid control cycle.
+        if not validated or mode == MODE_SAFE:
+            self._memory.steady_since = None
         if validated:
             basis = self._control_basis(
                 cfg, extra.get("target_temperature"), extra.get("aggressiveness")
@@ -1968,8 +1995,10 @@ class PumpSteerSensor(RestoreEntity):
                 and extra.get("target_temperature") is not None
             ):
                 mem.update_steady_baseline(
-                    self._pi.integral, extra["target_temperature"] - inputs.indoor
+                    self._pi.integral, extra["target_temperature"] - inputs.indoor, now
                 )
+            else:
+                mem.steady_since = None
             self._memory.record_cycle(
                 now,
                 complete_indoor=bool(
