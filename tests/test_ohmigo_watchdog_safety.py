@@ -766,3 +766,50 @@ def test_receiver_listener_order_keeps_fresh_receipt(rig, monkeypatch, sensor_fi
         )
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+def test_interrupted_write_revalidates_once_even_if_value_recovers(
+    rig, monkeypatch, repeat
+):
+    sensor, states, clock, manager, receiver = rig
+    listeners = []
+
+    def track(hass, entities, callback):
+        listeners.append(callback)
+        return lambda: listeners.remove(callback)
+
+    monkeypatch.setattr(relay_guard, "async_track_state_change_event", track)
+    dispatch = sensor.hass.services.async_call
+
+    async def write(domain, service, data, blocking=False):
+        await dispatch(domain, service, data, blocking)
+        if domain == "number":
+            original = states["sensor.outdoor"]
+            changed = SimpleNamespace(state="5.2", attributes={})
+            for old, new in ((original, changed), (changed, original)):
+                states["sensor.outdoor"] = new
+                for cb in list(listeners):
+                    cb(SimpleNamespace(data={"old_state": old, "new_state": new}))
+
+    async def scenario():
+        sensor.hass.services.async_call = write
+        await update(sensor, manager)
+        assert not receiver.active and sensor.state is None
+        assert (
+            sensor.extra_state_attributes["temperature_input_status"] == "interrupted"
+        )
+        if not repeat:
+            sensor.hass.services.async_call = dispatch
+        for _ in range(3):
+            clock[0] += timedelta(seconds=30)
+            await update(sensor, manager)
+        numbers = [c[2]["value"] for c in receiver.calls if c[0] == "number"]
+        assert len(numbers) == 2 and numbers[0] == numbers[1]
+        assert manager.confirms_output(sensor._ohmigo_last_push, clock[0]) is (
+            not repeat
+        )
+        assert receiver.active is (not repeat)
+        assert not listeners
+
+    asyncio.run(scenario())

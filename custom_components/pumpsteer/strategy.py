@@ -433,8 +433,21 @@ def _evaluate_plain_pi_mode(host: Any, ctx: CycleContext) -> StepResult:
     else:
         host._memory.clear_heps_runtime(clear_had_preheat=True, now=ctx.now)
     host._prev_aggressiveness = ctx.aggressiveness
-    demand = host._pi_output(ctx.target, ctx.indoor, ctx.outdoor, ctx.now, ctx.cfg)
-    output = _clamp_fake(ctx.outdoor - demand)
+    demand = host._pi_output(
+        ctx.target,
+        ctx.indoor,
+        ctx.outdoor,
+        ctx.now,
+        ctx.cfg,
+        freeze_integral=cold and ctx.indoor <= ctx.target and host._pi.integral >= 0,
+    )
+    # Limit simulated cold, never the measured winter baseline. Preserve
+    # PI relief for an overheated room without inventing extra heating capacity.
+    output = (
+        min(MAX_FAKE_TEMP, ctx.outdoor - min(0.0, demand))
+        if cold
+        else _clamp_fake(ctx.outdoor - demand)
+    )
     extra = host._base_attrs(
         ctx.indoor,
         ctx.target,
@@ -447,8 +460,23 @@ def _evaluate_plain_pi_mode(host: Any, ctx: CycleContext) -> StepResult:
         extra.update(
             cold_limit=True,
             price_offset_c=0.0,
-            note="No heating reserve below minimum output",
+            note="Outdoor baseline, no extra heating reserve",
         )
+        if host._control_strategy == STRATEGY_HEPS and host._get_external_heat_sources(
+            ctx.cfg
+        ):
+            if host._temperature_cycle is not None:
+                host._external_heat.observe_composition(
+                    host._temperature_cycle.indoor_composition
+                )
+            ext = host._read_external_heat_state(ctx.cfg, ctx.now, ctx.indoor)
+            host._last_external_heat_state = ext
+            extra.update(
+                external_heat_active=ext.active,
+                external_heat_afterheat=ext.afterheat,
+                external_heat_reason=ext.reason,
+                external_heat_relief_c=0.0,
+            )
     else:
         extra["note"] = "Price control disabled (aggressiveness=0)"
     return StepResult(fake_temp=output, mode=MODE_PI, extra=extra)

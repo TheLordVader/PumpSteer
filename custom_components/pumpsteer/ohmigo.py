@@ -388,6 +388,7 @@ async def async_push_ohmigo(
     safety_transition: bool = False,
     temperature_check: Optional[Callable[[], bool]] = None,
     temperature_sources: tuple[str, ...] | None = None,
+    on_interrupted: Optional[Callable[[], None]] = None,
 ) -> Optional[datetime]:
     """Push fake_temp to GOS and, when configured, to an Ohmigo number entity."""
     runtime = _runtime(hass, entry)
@@ -487,8 +488,13 @@ async def async_push_ohmigo(
                 await guard.async_temperature_written(check)
             # Keep scheduling separate from acceptance. Capability can change
             # while either blocking service call is in flight.
-            if receiver_valid() and (check is None or check()):
-                runtime["receiver_receipt"] = (now, ohmigo_entity, expected)
+            if receiver_valid():
+                if check is None or check():
+                    runtime["receiver_receipt"] = (now, ohmigo_entity, expected)
+                elif on_interrupted is not None:
+                    # Guard can latch a transient change even when both
+                    # temperatures have returned to their initial values.
+                    on_interrupted()
         if within_hysteresis:
             _LOGGER.debug(
                 "Ohmigo keepalive resend: %s → %.1f °C", ohmigo_entity, new_val

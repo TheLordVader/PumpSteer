@@ -384,11 +384,23 @@ MIN_FAKE_TEMP: Final[float] = -20.0
 MAX_FAKE_TEMP: Final[float] = 25.0
 ```
 
-Hard bounds on the fake outdoor temperature output. PumpSteer will never send a value
-outside this range regardless of PI demand or brake state.
+The lower limit restricts **simulated additional heating**. When the measured
+outdoor temperature is at or below −20 °C, price steering and extra heat
+replacement pause. PI can still reduce heating. If no reduction is needed,
+a validated −25 °C reading requests −25 °C. PumpSteer does not invent a
+colder temperature. Further heat demand cannot build up positive integral
+while this lower limit binds.
 
-Adjust `MIN_FAKE_TEMP` if your heat pump needs a colder signal to heat at maximum
-capacity. Adjust `MAX_FAKE_TEMP` if your system behaves oddly at high fake temperatures.
+The output uses a compatible declared Ohmigo minimum when the measurement
+is below it. An incompatible receiver can refuse a command. Legacy numbers
+without bounds and generic templates have no machine-verifiable physical
+range. Check their winter range before use. Receiver metadata does not
+verify the heat pump's interpretation of the signal. No automatic relay
+bypass is requested by this cold-weather policy.
+
+The economic comfort threshold is where braking should stop. Thermal
+lag can still carry room temperature below it. Leave a reserve above the
+minimum acceptable temperature, especially with a slow heating system.
 
 ---
 

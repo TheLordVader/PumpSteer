@@ -73,6 +73,7 @@ from .ohmigo import (
     output_receipts_valid,
     async_push_ohmigo,
     ohmigo_setpoint,
+    current_receiver,
     declared_receiver,
     restore_receiver,
     uses_tenths,
@@ -206,6 +207,7 @@ class PumpSteerSensor(RestoreEntity):
         self._ohmigo_last_push = None
         self._ohmigo_safe_sent = False
         self._ohmigo_provisional = None
+        self._retry_interrupted = False
         self._sent_brake = None
         self._temperature_reported_after: Optional[datetime] = None
         self._remove_start_listener = None
@@ -552,6 +554,7 @@ class PumpSteerSensor(RestoreEntity):
             self._weather_cache.clear()
         if previous == self._options_snapshot:
             return
+        self._retry_interrupted = False
         # HA can run the sensor listener before the integration listener.
         # Bind the new receiver before this callback can dispatch a write.
         if previous.get("ohmigo_entity") != self._options_snapshot.get("ohmigo_entity"):
@@ -1085,7 +1088,8 @@ class PumpSteerSensor(RestoreEntity):
         self._last_pi_result = None
 
         if outdoor is not None:
-            self._state = round(outdoor, 1)
+            output = self._winter_output(outdoor, self._cfg())
+            self._state = round(output, 1)
             self._attributes = {
                 "mode": MODE_SAFE,
                 "fake_outdoor_temperature": self._state,
@@ -1096,7 +1100,7 @@ class PumpSteerSensor(RestoreEntity):
                 "controller_state": controller_state,
             }
             await self._push_validated_temperature(
-                outdoor, self._cfg(), {"real_outdoor_entity": outdoor}
+                output, self._cfg(), {"real_outdoor_entity": outdoor}
             )
         else:
             self._state = None
@@ -1249,6 +1253,10 @@ class PumpSteerSensor(RestoreEntity):
             return True
         interrupted = False
 
+        def interrupt():
+            nonlocal interrupted
+            interrupted = True
+
         def check():
             nonlocal interrupted
             interrupted = interrupted or not self._temperature_inputs_match(
@@ -1284,6 +1292,11 @@ class PumpSteerSensor(RestoreEntity):
                     fake_temp, uses_tenths(self.hass, self._config_entry, cfg)
                 )
             )
+            # One expedited revalidation even for an identical command.
+            # A second interruption must wait for the regular keepalive.
+            retry = self._retry_interrupted and not safe
+            if retry:
+                self._retry_interrupted = False
             pushed = await async_push_ohmigo(
                 self.hass,
                 self._config_entry,
@@ -1291,7 +1304,9 @@ class PumpSteerSensor(RestoreEntity):
                 last,
                 safety_transition=(safe and not self._ohmigo_safe_sent)
                 or recover
+                or retry
                 or bool(release),
+                on_interrupted=interrupt,
                 temperature_check=check,
                 temperature_sources=(
                     self._temperature_cycle.guard_sources
@@ -1300,6 +1315,12 @@ class PumpSteerSensor(RestoreEntity):
                 ),
             )
             if pushed is not None and pushed is not last:
+                self._retry_interrupted = (
+                    not check()
+                    and not retry
+                    and cfg == self._cfg()
+                    and not self._temperature_unloaded
+                )
                 self._sent_brake = (
                     ohmigo_setpoint(
                         fake_temp, uses_tenths(self.hass, self._config_entry, cfg)
@@ -1314,7 +1335,7 @@ class PumpSteerSensor(RestoreEntity):
                     ohmigo_setpoint(
                         fake_temp, uses_tenths(self.hass, self._config_entry, cfg)
                     )
-                    if provisional or not check()
+                    if provisional
                     else None
                 )
             self._ohmigo_last_push = pushed
@@ -1783,10 +1804,27 @@ class PumpSteerSensor(RestoreEntity):
         self._current_price_unit = snap.current_price_unit
         return snap.prices, snap.categories, snap.interval_minutes, snap.current_slot
 
+    def _winter_output(self, value, cfg):
+        """Keep measured cold within an explicitly supported receiver range."""
+        entity = cfg.get("ohmigo_entity")
+        if value < MIN_FAKE_TEMP and entity:
+            receiver = current_receiver(self.hass, self._config_entry, entity)
+            if receiver.low is not None and receiver.low <= MIN_FAKE_TEMP:
+                return max(value, receiver.low)
+        return value
+
     def _limit_output(self, fake_temp, mode, extra, cfg, paths, reference):
         """Apply the final ceiling and account for receiver precision once."""
         if mode in (MODE_SUMMER, MODE_SAFE):
             return fake_temp
+        if extra.get("cold_limit"):
+            bounded = self._winter_output(fake_temp, cfg)
+            if bounded != fake_temp:
+                extra["receiver_min_c"] = bounded
+                extra["heating_demand_c"] = round(
+                    extra["outdoor_temperature"] - bounded, 2
+                )
+                fake_temp = bounded
         limit = signal_limit(cfg)
         # HEPS already limits both trajectories before heat replacement.
         pi = reference if self._control_strategy == STRATEGY_BASE else None
@@ -1828,32 +1866,29 @@ class PumpSteerSensor(RestoreEntity):
             else:
                 diff = round(fake_temp, 1) - round(reference, 1)
             extra["external_heat_relief_c"] = round(max(0.0, diff), 2)
-        # Do not credit a price shift smaller than receiver resolution.
+        # Compare braking on the receiver grid even without a price floor.
+        # Preserve uncapped preheat requests for the existing budget logic.
         if (
-            (
-                extra.get("signal_limited")
-                or (
-                    extra.get("min_brake_price") is not None
-                    and extra.get("price_offset_c", 0) > 0
-                )
-            )
-            and reference is not None
+            reference is not None
             and extra.get("price_offset_c")
+            and (extra["price_offset_c"] > 0 or extra.get("signal_limited"))
         ):
             if "ohmigo" in paths:
                 tenths = uses_tenths(self.hass, self._config_entry, cfg)
                 diff = ohmigo_setpoint(fake_temp, tenths) - ohmigo_setpoint(
                     reference, tenths
                 )
-                extra["price_offset_c"] = round(diff, 2)
             elif not paths:
-                extra["price_offset_c"] = round(
-                    round(fake_temp, 1) - round(reference, 1), 2
-                )
-            if extra["price_offset_c"] == 0 and extra.get("brake_factor", 0) > 0:
-                extra["brake_factor"] = 0.0
-                if "heps_applied_strength" in extra:
-                    extra["heps_applied_strength"] = 0.0
+                diff = round(fake_temp, 1) - round(reference, 1)
+            else:
+                return fake_temp  # Arbitrary template, unknown resolution.
+            extra["price_offset_c"] = round(diff, 2)
+            if extra.get("preheat_boost_c"):
+                extra["preheat_boost_c"] = round(max(0.0, -diff), 2)
+            if diff == 0:
+                for key in ("brake_factor", "preheat_factor", "heps_applied_strength"):
+                    if key in extra:
+                        extra[key] = 0.0
         return fake_temp
 
     def _output_accounting(self, cfg, destinations, before):

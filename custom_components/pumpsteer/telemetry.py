@@ -88,7 +88,7 @@ def recent_witness(hass, entity_id, now, *, power=False, confirmed_idle=False):
             return False
         if elapsed <= MAX_SAMPLE_GAP_SECONDS:
             live = True
-        elif not (confirmed_idle and watts == 0 and age <= MAX_SAMPLE_GAP_SECONDS):
+        elif not (confirmed_idle and watts == 0):
             # Neither a changing sum nor a silence policy proves that
             # a quiet phase is idle. Require independent confirmation.
             return False

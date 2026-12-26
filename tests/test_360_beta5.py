@@ -78,7 +78,7 @@ def test_quiet_phases(request, monkeypatch, kind):
     s._update_thermal_learning(
         active=True, reason="economic_brake", now=c[0], indoor=18, outdoor=0
     )
-    assert s._thermal_model.segment_active == (kind == "confirmed")
+    assert s._thermal_model.segment_active == (kind in ("confirmed", "stale_sum"))
 
 
 @pytest.mark.parametrize("strategy", ["base", "heps"])
@@ -152,6 +152,5 @@ def test_change_during_receiver_call(request, monkeypatch, value):
         c[0] += timedelta(seconds=30)
         step(s, d, c, [1.0] * 48)
     assert s.state is not None
-    assert len([1 for dom, _, _ in s.hass.services.calls if dom == "number"]) == (
-        2 if value == "5" else 1
-    )
+    # An interrupted transfer lacks a receipt even at the same setpoint.
+    assert len([1 for dom, _, _ in s.hass.services.calls if dom == "number"]) == 2

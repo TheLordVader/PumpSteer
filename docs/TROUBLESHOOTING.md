@@ -189,6 +189,12 @@ The maximum preheat headroom is 0.3 / 0.5 / 0.7 / 1.0 / 1.5 °C for saving level
 
 **Symptom:** `sensor.pumpsteer` state is at or near `MIN_FAKE_TEMP` or `MAX_FAKE_TEMP`.
 
+**During severe cold:** With `cold_limit` set, compare the actual outdoor reading,
+the requested value, the receiver range and the reading at the heat pump.
+A value below −20 °C may simply follow measured weather. An output held at
+the receiver minimum cannot represent colder weather. Check every heated
+building and the independent fallback before relying on winter operation.
+
 **During normal mode:** A very low fake temperature means the PI is demanding maximum
 heating — large error between target and indoor temperature. Check that your target
 temperature is not set unrealistically high. Give the integral time to stabilize
