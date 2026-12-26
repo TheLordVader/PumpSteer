@@ -14,7 +14,7 @@ Development branch only. Compare with 114883a for the candidate and 5e8a400 for 
 
 ## Reproduction
 
-Run in an isolated checkout with pytest, Ruff 0.15.8 and Node. CORE points to a separate Home Assistant Core 2026.12.3 Python. REF points to a local archive of official v2.3.0, commit 1011e5de6ab737f8c0832af501b4ddf1b157635b.
+Run in an isolated checkout with pytest, Ruff 0.15.8 and Node. CORE points to a separate Home Assistant Core 2026.12.3 Python. REF points to a clean Git checkout of official v2.3.0, commit 1011e5de6ab737f8c0832af501b4ddf1b157635b.
 
 ```sh
 ruff check
