@@ -17,6 +17,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [3.6.0-beta.3] — Safe upgrades and independent heating decisions
 
+- Add an optional minimum braking price in the price list unit. Below it, release Base and HEPS price braking without disabling preheat or external heat observation.
+
 - Keep the 3.5 rollback snapshot separate from versioned cooling sessions. Preserve real duration and solar weight across restarts.
 - Restore opt-in control of thermal, solar and observed heat inputs. Reject contradictory compressor evidence. Train the PI baseline only after validated, complete cycles.
 - Reserve the margin below the economic floor for thermal lag. Show external heat relief separately from estimated price shifting.

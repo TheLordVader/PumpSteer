@@ -201,6 +201,7 @@
           "solar_radiation_entity": "Solar irradiance sensor (optional)",
           "heatpump_power_entity": "Primary heat pump electrical power (optional)",
           "max_simulated_outdoor_temperature": "Maximum simulated outdoor temperature",
+          "min_brake_price": "Minimum price for braking (optional)",
           "eco_setback_c": "Allowed temporary drop (°C)",
           "max_comfort_drop_c": "Maximum allowed drop (°C)",
           "max_preheat_rise_c": "Maximum economic preheat rise (°C)"
@@ -213,6 +214,7 @@
           "solar_radiation_entity": "Without a sensor, sunlight is estimated from location, time and forecast cloud cover. A snow-covered sensor may read low. Learning also checks forecast sunlight for possible solar heating.",
           "heatpump_power_entity": "Optional electrical power measurement for the main heat pump. Helps distinguish cooling periods from heat production.",
           "max_simulated_outdoor_temperature": "Active control only (0–25 °C in half degrees, default 25). Allow an individual margin below the heat pump’s automatic heating stop. PumpSteer’s summer threshold selects real outdoor passthrough. Summer and safety modes bypass this limit. A fixed limit cannot guarantee circulation.",
+          "min_brake_price": "Use the same unit and fees as the price sensor’s price list. Below this value Base and HEPS release price braking. Preheating is still possible. Leave blank to disable. Check the value when changing price source.",
           "eco_setback_c": "HEPS stops price braking this far below target, even during price spikes. Leave blank for the saving level default.",
           "max_comfort_drop_c": "Largest acceptable drop below target. HEPS stops price braking at the economic limit. The remaining margin allows for inertia and uncertainty.",
           "max_preheat_rise_c": "Optional maximum rise above target during economic preheating. Leave blank to follow the saving level default."
@@ -288,6 +290,7 @@
       "invalid_price_source": "Choose an electricity price sensor with price data.",
       "entity_unavailable": "The entity is currently unavailable.",
       "duplicate_sensor": "Select a different sensor for each input.",
+      "invalid_brake_price": "Enter a finite price or leave the field blank.",
       "invalid_signal_limit": "Choose 0–25 °C in steps of 0.5 °C.",
       "positive_number": "Enter a number greater than zero.",
       "settings_changed": "These settings changed while this form was open. Review the updated values before saving.",

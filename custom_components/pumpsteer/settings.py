@@ -62,7 +62,7 @@ COMFORT_FLOOR_BY_AGGRESSIVENESS: Final[List[float]] = [
 ]
 
 # Preferred temporary economic setback during normal expensive periods (°C below target).
-# The hard COMFORT_FLOOR / max_comfort_drop_c is reserved for extreme price spikes.
+# Keep the remaining margin for inertia and forecast uncertainty, even at peak prices.
 ECO_SETBACK_BY_AGGRESSIVENESS: Final[List[float]] = [
     0.0,  # 0 — pure PI, no price logic
     0.3,  # 1 — very gentle

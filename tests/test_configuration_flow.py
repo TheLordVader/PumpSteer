@@ -701,3 +701,18 @@ def test_comfort_bounds_validation_and_persistence(flow):
     )["data"]
     for key in ("eco_setback_c", "max_comfort_drop_c", "max_preheat_rise_c"):
         assert key not in cleared
+
+
+@pytest.mark.parametrize("price", [0.0, 0.7344, -0.05, 73.44])
+def test_brake_price_option_is_optional_and_clearable(flow, price):
+    key = "min_brake_price"
+    assert key in schema_keys(step(flow, "advanced_optimization"))
+    result = step(flow, "advanced_optimization", {key: price})
+    assert result["data"][key] == price
+    flow.entry.options.update(result["data"])
+    step(flow, "advanced_optimization")
+    assert key not in step(flow, "advanced_optimization", {key: None})["data"]
+    assert (
+        step(flow, "advanced_optimization", {key: float("nan")})["errors"]["base"]
+        == "invalid_brake_price"
+    )

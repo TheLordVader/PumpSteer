@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from .const import (
+    CONF_MIN_BRAKE_PRICE,
     HEPS_EXTERNAL_HEAT_CONTROL_OPTION,
     HEPS_SOLAR_PLANNING_OPTION,
     HEPS_THERMAL_COUPLING_OPTION,
@@ -85,6 +86,7 @@ class CycleContext:
     headroom_factor: float = 0.0
     eco_floor: float = 0.0
     custom_comfort_bounds: bool = False
+    min_brake_price: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -455,20 +457,43 @@ def evaluate_control_step(
 
     host._prev_aggressiveness = ctx.aggressiveness
     headroom = host._preheat_headroom(ctx.aggressiveness)
+    floor = safe_float(ctx.cfg.get(CONF_MIN_BRAKE_PRICE))
     ctx = replace(
         ctx,
         preheat_enabled=host._preheat_enabled(ctx.cfg),
+        min_brake_price=floor,
         preheat_headroom=headroom,
         headroom_factor=host._preheat_headroom_factor(ctx.indoor, ctx.target, headroom),
     )
+    # Compare in the same units as the active price series. Do not edit
+    # the price list or reference prices used for preheat and recovery.
+    blocked = floor is not None and ctx.prices[ctx.current_slot] < floor
+    if blocked:
+        # The floor overrides a restored brake, a hold and a positive ramp.
+        # Leave PI, preheat charge and its block budget alone.
+        host._memory.clear_brake()
+        host._bridge_short_dip_active = False
+        if host._memory.heps_applied > 0 or host._memory.heps_actively_braking:
+            host._memory.clear_heps_runtime(now=ctx.now)
+        resumed = None
     if strategy == STRATEGY_HEPS:
-        return evaluate_heps_step(host, ctx, resumed=resumed)
-    return evaluate_base_step(host, ctx)
+        result = evaluate_heps_step(host, ctx, resumed=resumed)
+    else:
+        result = evaluate_base_step(host, ctx, blocked=blocked)
+    if floor is not None:
+        result.extra["min_brake_price"] = floor
+        result.extra["brake_price_blocked"] = blocked
+    return result
 
 
-def evaluate_base_step(host: Any, ctx: CycleContext) -> StepResult:
+def evaluate_base_step(
+    host: Any,
+    ctx: CycleContext,
+    *,
+    blocked: bool = False,
+) -> StepResult:
     """Evaluate one Base strategy cycle (branches 4-6)."""
-    if ctx.current_cat == PRICE_EXPENSIVE:
+    if ctx.current_cat == PRICE_EXPENSIVE and not blocked:
         return _base_expensive_step(host, ctx)
 
     host._update_thermal_learning(
@@ -485,9 +510,15 @@ def evaluate_base_step(host: Any, ctx: CycleContext) -> StepResult:
     minutes_until = minutes_until_expensive(
         ctx.categories, ctx.current_slot, ctx.interval_minutes, ctx.now
     )
+    # A peak below the floor must never trigger anticipatory braking.
+    # Keep the original look-ahead for preheat, including cheap hours.
+    brake_ahead = not blocked and minutes_until is not None
+    if brake_ahead and ctx.min_brake_price is not None:
+        peak = ctx.categories.index(PRICE_EXPENSIVE, ctx.current_slot + 1)
+        brake_ahead = ctx.prices[peak] >= ctx.min_brake_price
     comfort_reached = ctx.indoor < ctx.comfort_floor
     bridge_short_dip = (
-        minutes_until is not None
+        brake_ahead
         and host._memory.was_braking_last_cycle
         and minutes_until <= brake_hold
         and host._memory.brake_ramp > 0.0
@@ -495,7 +526,8 @@ def evaluate_base_step(host: Any, ctx: CycleContext) -> StepResult:
     )
     if minutes_until is not None:
         if (
-            minutes_until <= ctx.ramp_in
+            brake_ahead
+            and minutes_until <= ctx.ramp_in
             and not comfort_reached
             and not bridge_short_dip
         ):
@@ -530,7 +562,12 @@ def evaluate_base_step(host: Any, ctx: CycleContext) -> StepResult:
                 },
                 pi_reference=pi_fake,
             )
-        if not bridge_short_dip:
+        # Do not turn a vetoed pre-brake into a last-minute charge.
+        if (
+            not bridge_short_dip
+            and ctx.current_cat != PRICE_EXPENSIVE
+            and (minutes_until > ctx.ramp_in or comfort_reached)
+        ):
             preheat_result = _base_preheat_step(host, ctx, minutes_until)
             if preheat_result is not None:
                 return preheat_result
@@ -877,6 +914,7 @@ def _plan_and_cache_heps(host: Any, ctx: CycleContext, hc: _HepsContext) -> Any:
         house_inertia=ctx.house_inertia,
         aggressiveness=ctx.aggressiveness,
         price_scale=hc.price_scale,
+        min_brake_price=ctx.min_brake_price,
         preheat_enabled=ctx.preheat_enabled,
         weather_available=ctx.weather_available,
         preheat_on_missing_forecast=(
@@ -904,6 +942,7 @@ def _plan_and_cache_heps(host: Any, ctx: CycleContext, hc: _HepsContext) -> Any:
         ctx.house_inertia,
         ctx.aggressiveness,
         round(hc.price_scale, 4),
+        ctx.min_brake_price,
         ctx.preheat_enabled,
         ctx.weather_available,
         (

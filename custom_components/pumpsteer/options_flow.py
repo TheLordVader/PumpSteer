@@ -17,6 +17,7 @@ from .const import (
     AUX_TEMP_ENTITY_1,
     AUX_TEMP_ENTITY_2,
     CONF_ECO_SETBACK_C,
+    CONF_MIN_BRAKE_PRICE,
     CONF_EXTERNAL_HEAT_SOURCES,
     CONF_MAX_COMFORT_DROP_C,
     CONF_MAX_PREHEAT_RISE_C,
@@ -524,12 +525,20 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             HEPS_THERMAL_COUPLING_OPTION: False,
             HEPS_SOLAR_PLANNING_OPTION: False,
         }
+        price_id = old.get("electricity_price_entity")
+        price_state = self.hass.states.get(price_id) if price_id else None
+        unit = (
+            price_state.attributes.get("unit_of_measurement") if price_state else None
+        )
         fields = {
             SIGNAL_LIMIT: number(
                 min=0, max=MAX_FAKE_TEMP, step=0.5, unit_of_measurement="°C"
             ),
             CONTROL_STRATEGY_OPTION: choice(
                 [STRATEGY_BASE, STRATEGY_HEPS], "control_strategy"
+            ),
+            CONF_MIN_BRAKE_PRICE: number(
+                step="any", **({"unit_of_measurement": unit} if unit else {})
             ),
             CONF_ECO_SETBACK_C: number(
                 min=0.0, max=MAX_ECO_SETBACK_C, step=0.1, unit_of_measurement="°C"
@@ -573,6 +582,12 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                     errors[SIGNAL_LIMIT] = "invalid_signal_limit"
                 elif cfg[SIGNAL_LIMIT] == MAX_FAKE_TEMP:
                     cfg.pop(SIGNAL_LIMIT)
+            if CONF_MIN_BRAKE_PRICE in cfg:
+                floor = safe_float(cfg[CONF_MIN_BRAKE_PRICE])
+                if floor is None:
+                    errors[CONF_MIN_BRAKE_PRICE] = "invalid_brake_price"
+                else:
+                    cfg[CONF_MIN_BRAKE_PRICE] = floor
             eco_val = safe_float(cfg.get(CONF_ECO_SETBACK_C))
             max_drop_val = safe_float(cfg.get(CONF_MAX_COMFORT_DROP_C))
             if (

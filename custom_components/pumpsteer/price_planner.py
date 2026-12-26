@@ -434,12 +434,15 @@ def _compute_reference_price(
 def _profitable_brake_minutes(
     intervals: list[PriceInterval],
     recovery_shifted_cost: float,
+    min_brake_price: Optional[float] = None,
 ) -> float:
     """Contiguous minutes from slot 0 where price > recovery_shifted_cost."""
     total = 0.0
     prev_end = intervals[0].start
     for iv in intervals:
         if (iv.start - prev_end).total_seconds() > 1.0:
+            break
+        if min_brake_price is not None and iv.price < min_brake_price:
             break
         if iv.price <= 0.0 or iv.price <= recovery_shifted_cost:
             break
@@ -688,6 +691,7 @@ def plan_heps_step(
     summer_threshold: float,
     house_inertia: float,
     aggressiveness: int,
+    min_brake_price: Optional[float] = None,
     price_scale: float = 1.0,
     preheat_enabled: bool = False,
     weather_available: bool = True,
@@ -749,6 +753,8 @@ def plan_heps_step(
     sched_min_if_normal = 0.0
     if c0 <= 0.0:
         reason_if_normal = "non_positive_price"
+    elif min_brake_price is not None and c0 < min_brake_price:
+        reason_if_normal = "below_brake_price"
     elif recovery is None:
         reason_if_normal = "no_recovery_window"
     else:
@@ -759,8 +765,12 @@ def plan_heps_step(
             unclipped_from_now = [
                 iv for iv in intervals if iv.end > now and iv.start < horizon_end
             ]
-            remaining_prof_min = _profitable_brake_minutes(clipped, rec_cost)
-            scheduled_prof_min = _profitable_brake_minutes(unclipped_from_now, rec_cost)
+            remaining_prof_min = _profitable_brake_minutes(
+                clipped, rec_cost, min_brake_price
+            )
+            scheduled_prof_min = _profitable_brake_minutes(
+                unclipped_from_now, rec_cost, min_brake_price
+            )
             gain_ratio = brake_save / scale
             can_start = (
                 remaining_prof_min >= HEPS_MIN_BLOCK_MINUTES
@@ -901,6 +911,7 @@ def build_heps_price_plan(
     summer_threshold: float,
     house_inertia: float,
     aggressiveness: int,
+    min_brake_price: Optional[float] = None,
     price_scale: float = 1.0,
     preheat_enabled: bool = False,
     weather_available: bool = True,
@@ -954,6 +965,7 @@ def build_heps_price_plan(
             preheat_on_missing_forecast=preheat_on_missing_forecast,
             preheat_used=tracked,
             currently_braking=prev_braking,
+            min_brake_price=min_brake_price,
             tau_hours_override=tau_hours_override,
             solar_gain_c_per_100wm2=solar_gain_c_per_100wm2,
             external_heat_active=ext_act or (idx == 0 and supplied_now),

@@ -13,6 +13,7 @@ HEPS_SOLAR_PLANNING_OPTION = "heps_solar_planning_enabled"
 HEPS_EXTERNAL_HEAT_CONTROL_OPTION = "heps_external_heat_control_enabled"
 
 # User-configurable economic comfort bounds (relative to target_temperature, °C).
+CONF_MIN_BRAKE_PRICE = "min_brake_price"
 CONF_ECO_SETBACK_C = "eco_setback_c"
 CONF_MAX_COMFORT_DROP_C = "max_comfort_drop_c"
 CONF_MAX_PREHEAT_RISE_C = "max_preheat_rise_c"

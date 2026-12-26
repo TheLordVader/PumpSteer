@@ -883,3 +883,11 @@ test("HEPS shows applied external relief in receiver units in both languages", (
     assert.ok(html.includes(language === "sv" ? "+1,0 °C" : "+1.0 °C"));
   }
 });
+
+test("the price floor explains a normal cycle in both languages", () => {
+  for (const language of ["sv", "en"]) {
+    const {p} = panel(language);
+    const explanation = p._explain("normal", {control_strategy:"heps", brake_price_blocked:true});
+    assert.ok(explanation.includes(language==="sv" ? "bromsgräns" : "braking threshold"));
+  }
+});

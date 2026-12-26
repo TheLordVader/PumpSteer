@@ -201,6 +201,7 @@
           "solar_radiation_entity": "Solinstrålningsgivare (valfri)",
           "heatpump_power_entity": "Huvudvärmepumpens el-effekt (valfri)",
           "max_simulated_outdoor_temperature": "Maximal simulerad utetemperatur",
+          "min_brake_price": "Lägsta pris för prisbromsning (valfritt)",
           "eco_setback_c": "Tillåten tillfällig sänkning (°C)",
           "max_comfort_drop_c": "Yttersta lägsta gräns under mål (°C)",
           "max_preheat_rise_c": "Högsta ekonomiska förvärmning (°C)"
@@ -213,6 +214,7 @@
           "solar_radiation_entity": "Utan givare uppskattas solinstrålningen från plats, tid och prognostiserad molnighet. En snötäckt givare kan visa för lite. Vid inlärning används även prognosen för att upptäcka solvärme.",
           "heatpump_power_entity": "Frivillig elmätning för värmepumpen. Hjälper modellen att skilja avsvalning från pågående värmeproduktion.",
           "max_simulated_outdoor_temperature": "Gäller aktiv reglering (0–25 °C i halva grader, standard 25). Välj en individuell marginal under pumpens automatiska värmestopp. PumpSteers sommarlägesgräns styr när verklig utetemperatur skickas vidare. Sommar- och säkerhetsläge går förbi taket. Ett fast tak garanterar inte cirkulation.",
+          "min_brake_price": "Ange gränsen i samma enhet och med samma avgifter som prisgivarens prislista. Under gränsen släpper Base och HEPS prisbromsen. Förvärmning kan fortfarande ske. Lämna tomt för att avaktivera. Kontrollera värdet om du byter priskälla.",
           "eco_setback_c": "HEPS släpper prisbromsen när temperaturen sjunkit så här mycket under målet, även vid pristoppar. Lämna tomt för sparnivåns standard.",
           "max_comfort_drop_c": "Största accepterade underskott under målet. HEPS släpper prisbromsen vid den ekonomiska gränsen. Återstående marginal är reserv för tröghet och osäkerhet.",
           "max_preheat_rise_c": "Valfri högsta höjning över normaltemperatur vid ekonomisk förvärmning. Lämna tomt för att följa sparnivåns standard."
@@ -288,6 +290,7 @@
       "invalid_price_source": "Välj en elprisgivare med prisuppgifter.",
       "entity_unavailable": "Entiteten är otillgänglig just nu.",
       "duplicate_sensor": "Välj olika givare för ingångarna.",
+      "invalid_brake_price": "Ange ett giltigt pris eller lämna fältet tomt.",
       "invalid_signal_limit": "Välj 0–25 °C i steg om 0,5 °C.",
       "positive_number": "Ange ett tal större än noll.",
       "settings_changed": "Inställningarna ändrades medan formuläret var öppet. Kontrollera de nya värdena innan du sparar.",

@@ -934,6 +934,10 @@ class PumpSteerPanel extends HTMLElement {
       const effect = shift === 0 ? (sv ? " Ingen extra prisstyrning når utgången." : " No additional price adjustment reaches the output.") : "";
       return (sv ? `Temperaturtaket ${limit} begränsar regleringen.` : `The ${limit} ceiling limits control.`) + effect;
     }
+    if (mode === "normal" && a.brake_price_blocked === true) {
+      return sv ? "Priset ligger under din bromsgräns. Ingen prisbromsning." :
+        "The price is below your braking threshold. Price braking is off.";
+    }
     if ((a.control_strategy === "heps" || a.heps_reason) && !["summer_mode", "precool", "holiday", "safe_mode", "error"].includes(mode) && num(a.aggressiveness) !== 0) {
       return this._hepsExplanation(mode, a);
     }

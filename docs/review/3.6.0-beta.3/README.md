@@ -44,3 +44,13 @@ Use `python tests/probes/heat_outcome.py quarters.jsonl` outside HA over a full 
 Meter fields are first and final offsets in seconds from quarter start, total kWh increment and smallest constituent increment. Include the previous read as the start of the next interval. Prevalidate source identity, units and price validity. Use null for uncertain prices. A constant missing variable charge can be supplied once via `--extra-per-kwh`. Resets or overlapping intervals stop the audit. Cross-price intervals report lower and upper cost bounds. Unpriced consumption stays visible. Counts describe observed quarters, not durations. Compare identical services, weather and end states. Include auxiliary heat, solar opportunity cost and battery effects separately where known.
 
 A synthetic one-day price event followed by six days of recovery produced both signs for the added value of preheating. At −2 °C with immediate response it reduced modelled cost by 1.08 relative to braking alone. With curve bias and an hour of lag it increased cost by 0.61. Changing COP assumptions can reverse the ranking. These are sensitivity tests, not measured savings. Do not enable additional controls based on them.
+
+## Optional minimum price for braking
+
+Under Advanced optimization, leave the price field empty to preserve existing behaviour. Enter the price as supplied by the active price list, with its currency, scale, taxes and other included fees. For example, 0.80 in currency units per kWh means 80 in cents per kWh. A numeric zero is an explicit threshold. Check it again after changing the tariff, price source or unit. There is no conversion or automatic tax adjustment.
+
+Below that price, Base also vetoes anticipatory braking and holding through short dips. HEPS excludes ineligible slots from profitable blocks and its display plan. A live or restored brake is released in the controller on the first qualifying cycle. Normal output intervals, rounding and receiver safeguards still apply. The actual heating system can take longer to respond.
+
+Equality permits evaluation. It does not force braking, bypass existing Base classification or override HEPS safeguards on non-positive prices. The floor is a comfort preference. It does not estimate savings. Preheat can still use low prices. PI, complementary heat and safety logic retain their roles. Price categories and raw price data are preserved.
+
+Recheck tests/test_min_brake_price.py, the settings round trip, the bilingual panel and a cold restart with a revised current price. Compare projected thermal end states and total variable cost including recovery before inferring any benefit.
