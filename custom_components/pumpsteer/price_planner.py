@@ -25,11 +25,15 @@ HEPS_RECOVERY_HORIZON_MINUTES: float = 480.0
 HEPS_REFERENCE_HORIZON_MINUTES: float = 1440.0
 HEPS_MIN_BLOCK_MINUTES: float = 30.0
 HEPS_MIN_START_REMAINING_MINUTES: float = 25.0
-HEPS_PREHEAT_MAX_MINUTES: float = 180.0
-HEPS_PREHEAT_HORIZON_MIN_MINUTES: float = 240.0
-HEPS_PREHEAT_HORIZON_MAX_MINUTES: float = 600.0
+HEPS_PREHEAT_MAX_MINUTES: float = 360.0
+HEPS_PREHEAT_MIN_MINUTES: float = 60.0
+HEPS_PREHEAT_HORIZON_MIN_MINUTES: float = 360.0
+HEPS_PREHEAT_HORIZON_MAX_MINUTES: float = 720.0
 HEPS_BASE_CURRENCY_FLOOR: float = 0.30
 HEPS_SPIKE_OVERRIDE_RATIO: float = 0.25
+HEPS_EXTREME_SPIKE_GAIN_RATIO: float = 0.35
+HEPS_EXTREME_SPIKE_REF_MULT: float = 1.40
+HEPS_EXTREME_SPIKE_ABS_FLOOR: float = 0.70
 HEPS_BRAKE_SPAN: float = 0.45
 HEPS_PREHEAT_SPAN: float = 0.35
 HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2: float = 0.8
@@ -161,6 +165,7 @@ class HEPSDecision:
     preheat_block_start: Optional[datetime] = None
     preheat_block_end: Optional[datetime] = None
     preheat_shift_efficiency: Optional[float] = None
+    extreme_spike: bool = False
 
 
 def blocks_overlap(
@@ -458,6 +463,7 @@ def _evaluate_preheat(
     target_temp: float,
     outdoor_now: float,
     use_weather: bool,
+    aggressiveness: int = 3,
     preheat_used: Optional[tuple[datetime, datetime, float]] = None,
     solar_gain_c_per_100wm2: float = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2,
     external_heat_gain_c: float = 0.0,
@@ -465,11 +471,11 @@ def _evaluate_preheat(
     heat_origin: datetime | None = None,
     heat_curves: HeatCurves = (),
 ) -> Optional[tuple[float, float, float, datetime, datetime, float]]:
-    """Return (desired_strength_magnitude, block_mean, block_min, start, end, shift_eff) or None.
+    """Select the highest-value upcoming expensive block for arbitrage-gated preheat.
 
-    When an overlapping block has already consumed its accumulated preheat budget,
-    returns ``(0.0, block_mean, block_min, block_start, block_end)`` so the caller
-    can surface ``preheat_budget_reached``.
+    Uses realistic storage/COP decay, forecast uncertainty discounting, weather-weighted
+    demand, and an absolute currency margin so excl-tax price feeds never trigger
+    unprofitable preheating on tiny spreads.
     """
     c0 = intervals[0].price
     if c0 >= c_ref_future:
@@ -477,14 +483,14 @@ def _evaluate_preheat(
 
     look_minutes = max(
         HEPS_PREHEAT_HORIZON_MIN_MINUTES,
-        min(HEPS_PREHEAT_HORIZON_MAX_MINUTES, 0.25 * tau_hours * 60.0),
+        min(HEPS_PREHEAT_HORIZON_MAX_MINUTES, 0.30 * tau_hours * 60.0),
     )
     look_end = now + timedelta(minutes=look_minutes)
     exp_threshold = shifted_cost(c_ref_future, HEPS_ETA_COP)
     solar_gain_factor = max(0.0, min(2.5, solar_gain_c_per_100wm2))
 
-    # Scan for the FIRST contiguous expensive block >= HEPS_MIN_BLOCK_MINUTES
-    block: list[PriceInterval] = []
+    # Collect ALL contiguous expensive blocks >= HEPS_MIN_BLOCK_MINUTES within horizon
+    blocks: list[list[PriceInterval]] = []
     cur_run: list[PriceInterval] = []
     cur_min = 0.0
     prev_end: Optional[datetime] = None
@@ -519,139 +525,161 @@ def _evaluate_preheat(
             cur_min += iv.duration_minutes
         else:
             if cur_min >= HEPS_MIN_BLOCK_MINUTES:
-                block = cur_run
-                break
-            cur_run = []
-            cur_min = 0.0
-            if is_exp:
-                cur_run = [iv]
-                cur_min = iv.duration_minutes
+                blocks.append(cur_run)
+            cur_run = [iv] if is_exp else []
+            cur_min = iv.duration_minutes if is_exp else 0.0
         prev_end = iv.end
 
-    if not block and cur_min >= HEPS_MIN_BLOCK_MINUTES:
-        block = cur_run
-    if not block:
+    if cur_min >= HEPS_MIN_BLOCK_MINUTES:
+        blocks.append(cur_run)
+    if not blocks:
         return None
 
-    block_start = block[0].start
-    block_end = block[-1].end
-    block_minutes = sum(iv.duration_minutes for iv in block)
-    block_mean = sum(iv.price * iv.duration_minutes for iv in block) / block_minutes
-    mid_dt_hours = max(
-        0.0, ((block_start - now).total_seconds() / 3600.0) + (block_minutes / 120.0)
-    )
-    eff = HEPS_ETA_COP * math.exp(-mid_dt_hours / tau_hours)
-    arb = block_mean - shifted_cost(c0, eff)
-    if arb <= 0.0:
-        return None
-
-    # Braking may already move the load out of the expensive block. Do
-    # not buy heat early if the reachable recovery is cheaper after losses.
-    following = [iv for iv in intervals if iv.start >= block_end]
-    later = _find_recovery_window(following, block_end, tau_hours)
-    # Comparing different delivery times can manufacture a tiny edge at
-    # identical tariffs. Check the actual tariff before modelling losses.
-    if later and later.start == block_end and later.mean_price <= c0:
-        return None
-    if not later and following:
-        # A partial forecast can rule out a purchase, never invent the
-        # missing prices or treat a short interval as a full recovery.
-        visible = sum(iv.duration_minutes for iv in following)
-        if sum(iv.price * iv.duration_minutes for iv in following) <= c0 * visible:
-            return None
-    if later:
-        arb = min(
-            arb,
-            shifted_cost(later.effective_price, HEPS_ETA_COP) - shifted_cost(c0, eff),
+    # Score every candidate block by net arbitrage value (duration-weighted)
+    scored_blocks: list[
+        tuple[
+            float, list[PriceInterval], datetime, datetime, float, float, float, float
+        ]
+    ] = []
+    for cand in blocks:
+        b_start = cand[0].start
+        b_end = cand[-1].end
+        b_min = sum(iv.duration_minutes for iv in cand)
+        b_mean = sum(iv.price * iv.duration_minutes for iv in cand) / b_min
+        mid_dt_h = max(
+            0.0, ((b_start - now).total_seconds() / 3600.0) + (b_min / 120.0)
         )
-        if arb <= 0:
-            return None
-
-    # Suppress or scale down preheating when forecast solar gain
-    # covers heating demand during the upcoming expensive block.
-    block_sol_vals = (
-        [
-            iv.solar_wm2
-            for iv in block
-            if iv.solar_wm2 is not None and iv.solar_wm2 > 0.0
-        ]
-        if solar_gain_factor > 0.0
-        else []
-    )
-    block_need_ratio = 1.0
-    if block_sol_vals:
-        eff_outs = [
-            _effective_outdoor(
-                iv.outdoor_temp if use_weather else None,
-                iv.solar_wm2 if solar_gain_factor > 0.0 else None,
-                outdoor_now,
-                solar_gain_factor,
+        uncertainty = max(
+            0.82, 1.0 - 0.01 * mid_dt_h - (0.05 if not use_weather else 0.0)
+        )
+        eff = HEPS_ETA_COP * math.exp(-mid_dt_h / tau_hours) * uncertainty
+        arb = b_mean - shifted_cost(c0, eff)
+        if arb <= 0.0:
+            continue
+        following = [iv for iv in intervals if iv.start >= b_end]
+        later = _find_recovery_window(following, b_end, tau_hours)
+        if later and later.start == b_end and later.mean_price <= c0:
+            continue
+        if not later and following:
+            visible = sum(iv.duration_minutes for iv in following)
+            if sum(iv.price * iv.duration_minutes for iv in following) <= c0 * visible:
+                continue
+        if later:
+            arb = min(
+                arb,
+                shifted_cost(later.effective_price, HEPS_ETA_COP)
+                - shifted_cost(c0, eff),
             )
-            for iv in block
-        ]
-        valid_eo = [v for v in eff_outs if v is not None]
-        if valid_eo:
-            mean_block_eff_out = sum(valid_eo) / len(valid_eo)
-            base_need = max(1.0, target_temp - outdoor_now)
-            net_block_need = max(0.0, target_temp - mean_block_eff_out)
-            block_need_ratio = max(0.0, min(1.0, net_block_need / base_need))
-            if block_need_ratio <= 0.05:
-                return None
+            if arb <= 0.0:
+                continue
+        # Score by net arbitrage × block duration so a large peak beats a brief blip
+        score = arb * min(b_min, 360.0)
+        scored_blocks.append((score, cand, b_start, b_end, b_min, b_mean, eff, arb))
 
-    # Time budget: between HEPS_MIN_BLOCK_MINUTES and HEPS_PREHEAT_MAX_MINUTES,
-    # minus any minutes already spent preheating for this same expensive block.
-    budget_minutes = max(
-        HEPS_MIN_BLOCK_MINUTES, min(HEPS_PREHEAT_MAX_MINUTES, block_minutes)
-    )
-    spent_minutes = (
-        max(0.0, float(preheat_used[2]))
-        if preheat_used is not None
-        and blocks_overlap(block_start, block_end, preheat_used[0], preheat_used[1])
-        else 0.0
-    )
-    remaining_budget = budget_minutes - spent_minutes
-    if remaining_budget <= 1e-6:
-        return 0.0, block_mean, block_minutes, block_start, block_end, eff
-
-    pre_intervals = [iv for iv in intervals if iv.end <= block_start]
-    if not pre_intervals:
+    if not scored_blocks:
         return None
+    scored_blocks.sort(key=lambda item: item[0], reverse=True)
 
-    scored: list[tuple[float, int, int, float]] = []
-    for idx, iv in enumerate(pre_intervals):
-        dt_to_block = max(0.0, (block_start - iv.start).total_seconds() / 3600.0)
-        eff_pre = shifted_cost(iv.price, math.exp(-dt_to_block / tau_hours))
-        # Tie-break closest to block (-idx)
-        scored.append((eff_pre, -idx, idx, iv.duration_minutes))
-    scored.sort()
-
-    chosen_indices: set[int] = set()
-    acc_min = 0.0
-    for _, _, idx, dur in scored:
-        if acc_min >= remaining_budget - 1e-6:
-            break
-        chosen_indices.add(idx)
-        acc_min += dur
-
-    if 0 not in chosen_indices:
-        return None
-
-    arb_ratio = arb / scale
-    demand_factor = (
-        min(1.0, max(0.25, (target_temp - outdoor_now) / 15.0)) if use_weather else 0.7
-    )
-    strength = min(
-        1.0,
-        (arb_ratio / HEPS_PREHEAT_SPAN) * agg_gain * (0.5 + 0.5 * demand_factor),
-    )
-    return (
-        strength * block_need_ratio,
-        block_mean,
-        block_minutes,
+    exhausted_result: Optional[
+        tuple[float, float, float, datetime, datetime, float]
+    ] = None
+    for (
+        _,
+        block,
         block_start,
         block_end,
+        block_minutes,
+        block_mean,
         eff,
-    )
+        arb,
+    ) in scored_blocks:
+        # Weather- and solar-adjusted heating need ratio during the expensive block
+        block_need_ratio = 1.0
+        if use_weather or solar_gain_factor > 0.0:
+            eff_outs = [
+                _effective_outdoor(
+                    iv.outdoor_temp if use_weather else None,
+                    iv.solar_wm2 if solar_gain_factor > 0.0 else None,
+                    outdoor_now,
+                    solar_gain_factor,
+                )
+                for iv in block
+            ]
+            valid_eo = [v for v in eff_outs if v is not None]
+            if valid_eo:
+                mean_block_eff_out = sum(valid_eo) / len(valid_eo)
+                base_need = max(1.0, target_temp - outdoor_now)
+                net_block_need = max(0.0, target_temp - mean_block_eff_out)
+                block_need_ratio = max(0.0, min(1.25, net_block_need / base_need))
+                if block_need_ratio <= 0.05:
+                    continue
+
+        # Scaled time budget based on block length (60–360 min); indoor ceiling caps overheat
+        budget_minutes = max(
+            HEPS_PREHEAT_MIN_MINUTES,
+            min(HEPS_PREHEAT_MAX_MINUTES, block_minutes * 0.85),
+        )
+        spent_minutes = (
+            max(0.0, float(preheat_used[2]))
+            if preheat_used is not None
+            and blocks_overlap(block_start, block_end, preheat_used[0], preheat_used[1])
+            else 0.0
+        )
+        remaining_budget = budget_minutes - spent_minutes
+        if remaining_budget <= 1e-6:
+            if exhausted_result is None:
+                exhausted_result = (
+                    0.0,
+                    block_mean,
+                    block_minutes,
+                    block_start,
+                    block_end,
+                    eff,
+                )
+            continue
+
+        pre_intervals = [iv for iv in intervals if iv.end <= block_start]
+        if not pre_intervals:
+            continue
+
+        scored: list[tuple[float, int, int, float]] = []
+        for idx, iv in enumerate(pre_intervals):
+            dt_to_block = max(0.0, (block_start - iv.start).total_seconds() / 3600.0)
+            eff_pre = shifted_cost(iv.price, math.exp(-dt_to_block / tau_hours))
+            scored.append((eff_pre, -idx, idx, iv.duration_minutes))
+        scored.sort()
+
+        chosen_indices: set[int] = set()
+        acc_min = 0.0
+        for _, _, idx, dur in scored:
+            if acc_min >= remaining_budget - 1e-6:
+                break
+            chosen_indices.add(idx)
+            acc_min += dur
+
+        if 0 not in chosen_indices:
+            continue
+
+        arb_ratio = arb / scale
+        demand_factor = (
+            min(1.0, max(0.25, (target_temp - outdoor_now) / 15.0))
+            if use_weather
+            else 0.7
+        )
+        strength = min(
+            1.0,
+            (arb_ratio / HEPS_PREHEAT_SPAN) * agg_gain * (0.5 + 0.5 * demand_factor),
+        )
+        return (
+            min(1.0, strength * block_need_ratio),
+            block_mean,
+            block_minutes,
+            block_start,
+            block_end,
+            eff,
+        )
+
+    return exhausted_result
 
 
 def plan_heps_step(
@@ -749,6 +777,12 @@ def plan_heps_step(
             if can_start or can_continue:
                 strength = min(1.0, (gain_ratio / HEPS_BRAKE_SPAN) * agg_gain)
                 reason = "recovery_hold" if c0 <= c_ref_future else "economic_brake"
+                extreme_spike = (
+                    gain_ratio >= HEPS_EXTREME_SPIKE_GAIN_RATIO
+                    and c0 >= HEPS_EXTREME_SPIKE_REF_MULT * max(c_ref_future, 0.01)
+                    and brake_save
+                    >= HEPS_EXTREME_SPIKE_ABS_FLOOR / max(price_scale, 1e-6)
+                )
                 return HEPSDecision(
                     action="braking",
                     desired_strength=strength,
@@ -757,6 +791,7 @@ def plan_heps_step(
                     recovery_window=recovery,
                     profitable_minutes=round(remaining_prof_min, 2),
                     scheduled_block_minutes=round(scheduled_prof_min, 2),
+                    extreme_spike=extreme_spike,
                 )
             reason_if_normal = "short_spike"
             prof_min_if_normal = round(remaining_prof_min, 2)
@@ -774,7 +809,11 @@ def plan_heps_step(
     )
     allow_preheat = (
         preheat_enabled
-        and (weather_available or preheat_on_missing_forecast)
+        and (
+            weather_available
+            or preheat_on_missing_forecast
+            or outdoor_now < summer_threshold - 4.0
+        )
         and outdoor_now < summer_threshold - 2.0
         and not ext_suppresses_preheat
     )
@@ -789,6 +828,7 @@ def plan_heps_step(
             target_temp=target_temp,
             outdoor_now=outdoor_now,
             use_weather=weather_available,
+            aggressiveness=agg,
             preheat_used=preheat_used,
             solar_gain_c_per_100wm2=solar_gain_c_per_100wm2,
             external_heat_gain_c=external_heat_gain_c,
@@ -798,7 +838,13 @@ def plan_heps_step(
         )
         if pre is not None:
             strength, block_mean, block_min, block_start, block_end, shift_eff = pre
-            if strength > 0 and preheat_headroom_c and external_heat_gain_c > 0:
+            min_abs_arb = max(0.05, 0.35 - 0.03 * agg) / max(price_scale, 1e-6)
+            est_arb = block_mean - shifted_cost(c0, shift_eff)
+            low_arb = strength > 0 and est_arb < min_abs_arb
+            if low_arb:
+                strength = 0.0
+                reason_if_normal = "below_margin"
+            elif strength > 0 and preheat_headroom_c and external_heat_gain_c > 0:
                 # Proxy for remaining usable room warmth over the actual peak.
                 # Cap the saturated price request, independent of price spread.
                 curves = heat_curves or (
@@ -830,7 +876,8 @@ def plan_heps_step(
                         0.0,
                     )
             if strength <= 0.0:
-                reason_if_normal = "preheat_budget_reached"
+                if not low_arb:
+                    reason_if_normal = "preheat_budget_reached"
             else:
                 return HEPSDecision(
                     action="preheating",

@@ -104,42 +104,6 @@
             },
             "description": "Välj en extra utgång endast om installationen behöver den. Utgången skickar styrtemperaturen till mottagaren."
           },
-          "observations": {
-            "name": "Valfritt · värmepumpens signaler",
-            "data": {
-              "supply": "Framledning",
-              "calculated_supply": "Beräknad framledning",
-              "return": "Returledning",
-              "balance": "Internt värmeunderskott",
-              "space_heating": "Enbart rumsvärme aktiv",
-              "auxiliary": "Tillsatsvärme aktiv",
-              "compressor": "Kompressor i drift",
-              "run_prerequisite": "Driftvillkor för effektinlärning (valfritt)",
-              "valve": "Växelventil",
-              "valve_heat_state": "Ventilens tillstånd vid rumsvärme"
-            },
-            "data_description": {
-              "space_heating": "Välj en signal som är aktiv enbart vid rumsvärme och utesluter varmvatten och avfrostning.",
-              "compressor": "Välj kompressorns driftstatus eller dess frekvens eller belastning.",
-              "run_prerequisite": "Välj bara en signal som alltid är på när kompressorn går, exempelvis en köldbärarpump. Av utesluter drift. På bekräftar inte kompressordrift. Påverkar endast observation.",
-              "valve_heat_state": "Ange det rapporterade tillstånd som betyder rumsvärme, exempelvis on eller off för en binär givare. Signalerna måste kunna skilja rumsvärme från varmvatten och avfrostning."
-            },
-            "description": "Välj de signaler som finns. Framledning och retur beskriver vattnets temperatur. Kompressor och växelventil kan tillsammans visa när huset värms."
-          },
-          "calibration": {
-            "name": "Valfritt · kalibrera värmeunderskott",
-            "data": {
-              "balance_scale": "Skalningsfaktor (valfritt)",
-              "deficit_start": "Börja mildra vid",
-              "deficit_full": "Mildra maximalt vid"
-            },
-            "description": "Senaste värde med sparad skala: {balance_reading}. Kontrollera tecken och enhet mot pumpen. Ange gränser i den skalade enheten.",
-            "data_description": {
-              "balance_scale": "Multiplicerar givarvärdet före visning, kalibrering och inlärning. Normalt 1. Välj 0,1 om givaren visar tio gånger för mycket. Olika skalor har separat historik.",
-              "deficit_start": "Vid detta underskott börjar pumpens signal påverka rådet.",
-              "deficit_full": "Ange ett större underskott med samma tecken för fullt genomslag. Lämna båda gränserna tomma för att avstå."
-            }
-          },
           "display": {
             "name": "Valfritt · visning",
             "data": {
@@ -231,21 +195,23 @@
         "description": "Grundstyrning (Base) är standard. Du kan alltid återgå till Base utan att förlora inställningar, värmekällor eller inlärda data.",
         "data": {
           "control_strategy": "Styrstrategi",
-          "heps_thermal_coupling_enabled": "Valfritt · Använd inlärd värmetröghet i HEPS-styrning",
-          "heps_solar_planning_enabled": "Valfritt · Använd solprognos och solvärme i HEPS-planering",
           "heps_external_heat_control_enabled": "Valfritt · Anpassa ordinarie värme efter observerade värmetillskott",
           "solar_radiation_entity": "Solinstrålningsgivare (valfri)",
           "heatpump_power_entity": "Huvudvärmepumpens el-effekt (valfri)",
-          "max_simulated_outdoor_temperature": "Maximal simulerad utetemperatur"
+          "max_simulated_outdoor_temperature": "Maximal simulerad utetemperatur",
+          "eco_setback_c": "Tillåten tillfällig sänkning (°C)",
+          "max_comfort_drop_c": "Yttersta lägsta gräns under mål (°C)",
+          "max_preheat_rise_c": "Högsta ekonomiska förvärmning (°C)"
         },
         "data_description": {
           "control_strategy": "Base bromsar när priset är högt i förhållande till övriga priser. HEPS väger även in priset när värmen behöver tas igen. Båda använder samma komfortmål.",
-          "heps_thermal_coupling_enabled": "När detta är av observerar Thermal Intelligence passivt medan HEPS använder inställd tröghet.",
-          "heps_solar_planning_enabled": "Aktivera för att väga in väntad solvärme vid planering. Annars används solinformationen endast vid bedömning av avsvalningen.",
           "heps_external_heat_control_enabled": "När valet är på kan eldstadsvärme som når komfortgivarna minska ordinarie värme. Andra källor kan påverka planeringen. PumpSteer observerar enbart själva källorna.",
           "solar_radiation_entity": "Utan givare uppskattas solinstrålningen från plats, tid och prognostiserad molnighet. En snötäckt givare kan visa för lite. Vid inlärning används även prognosen för att upptäcka solvärme.",
           "heatpump_power_entity": "Valfri effektgivare för huvudvärmepumpen för att sortera bort aktiva värmepumpspass.",
-          "max_simulated_outdoor_temperature": "Gäller aktiv reglering (0–25 °C i halva grader, standard 25). Välj en individuell marginal under pumpens automatiska värmestopp. PumpSteers sommarlägesgräns styr när verklig utetemperatur skickas vidare. Sommar- och säkerhetsläge går förbi taket. Ett fast tak garanterar inte cirkulation."
+          "max_simulated_outdoor_temperature": "Gäller aktiv reglering (0–25 °C i halva grader, standard 25). Välj en individuell marginal under pumpens automatiska värmestopp. PumpSteers sommarlägesgräns styr när verklig utetemperatur skickas vidare. Sommar- och säkerhetsläge går förbi taket. Ett fast tak garanterar inte cirkulation.",
+          "eco_setback_c": "Valfri tillfällig sänkning under normaltemperatur vid vanlig ekonomisk nytta. Lämna tomt för att följa sparnivåns standard.",
+          "max_comfort_drop_c": "Valfri yttersta komfortgräns under normaltemperatur, används endast vid extrema pristoppar. Lämna tomt för att följa sparnivåns standard.",
+          "max_preheat_rise_c": "Valfri högsta höjning över normaltemperatur vid ekonomisk förvärmning. Lämna tomt för att följa sparnivåns standard."
         }
       },
       "external_heat_menu": {
@@ -318,12 +284,11 @@
       "invalid_price_source": "Välj en elprisgivare med prisuppgifter.",
       "entity_unavailable": "Entiteten är otillgänglig just nu.",
       "duplicate_sensor": "Välj olika givare för ingångarna.",
-      "clear_calibration": "Töm båda gränserna innan du byter givare eller skala.",
       "invalid_signal_limit": "Välj 0–25 °C i steg om 0,5 °C.",
-      "invalid_calibration": "Välj en givare med enhet och två gränser med samma tecken och ökande storlek, eller töm båda gränserna.",
       "positive_number": "Ange ett tal större än noll.",
       "settings_changed": "Inställningarna ändrades medan formuläret var öppet. Kontrollera de nya värdena innan du sparar.",
-      "at_least_one_entity": "Välj minst en givare eller statusentitet för värmekällan."
+      "at_least_one_entity": "Välj minst en givare eller statusentitet för värmekällan.",
+      "eco_exceeds_max_drop": "Tillåten tillfällig sänkning får inte överstiga yttersta lägsta gräns."
     }
   },
   "entity": {

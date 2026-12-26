@@ -182,19 +182,6 @@ def test_outlook_classifies_real_utc_points_in_ha_zone(monkeypatch):
     assert outlook.precool_risk
 
 
-def test_solar_fallback_uses_ha_session_hour_not_host_hour():
-    from test_heps_thermal_self_learning import _run_brake_session
-    from custom_components.pumpsteer.thermal_model import ThermalModel
-
-    instant = datetime(2026, 6, 6, 18, tzinfo=UTC)
-    for zone, weight in [(ZONE, 1.0), (UTC, 0.5)]:
-        model = ThermalModel()
-        assert _run_brake_session(
-            model, instant.astimezone(zone), 60, lambda m: 18.0 - 0.025 * 18 * m / 60.0
-        )
-        assert model.export_clean_sessions()[-1][2] == weight
-
-
 def test_elapsed_preserves_subsecond_samples():
     before = datetime(2026, 12, 23, 23, 15, 18, tzinfo=ZONE)
     assert (

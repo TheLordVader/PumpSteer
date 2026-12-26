@@ -18,6 +18,8 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork candidate review
 
+[3.6.0-beta.1 · Comfort bands, economic preheat and cleanup](docs/review/3.6.0-beta.1/README.md)
+
 [3.5.0-beta.6 · Control memory validity](docs/review/3.5.0-beta.6/README.md)
 
 [3.5.0-beta.5 · Extra zone alarms and safe upgrades](docs/review/3.5.0-beta.5/README.md)

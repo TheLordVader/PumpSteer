@@ -112,9 +112,7 @@ def read_heatpump_power_and_compressor(
             if watts is not None:
                 sh_power_kw = watts / 1000.0
 
-    comp_eid = cfg.get("heatpump_compressor_entity") or (
-        (cfg.get("heatpump_observations") or {}).get("compressor")
-    )
+    comp_eid = cfg.get("heatpump_compressor_entity")
     comp_state = (
         hass.states.get(comp_eid) if comp_eid and hass and hass.states else None
     )
@@ -337,10 +335,13 @@ def enrich_heps_intervals_with_weather(
         return intervals
     hourly_weather: Dict[datetime, Tuple[Optional[float], Optional[float]]] = {}
     for p in outlook_points:
+        ts = getattr(p, "timestamp", None)
+        if not isinstance(ts, datetime):
+            continue
         out_t = getattr(p, "outdoor_temp", None)
         cld = getattr(p, "cloud_coverage", None)
         if out_t is not None or cld is not None:
-            hourly_weather[_utc_hour(p.timestamp)] = (out_t, cld)
+            hourly_weather[_utc_hour(ts)] = (out_t, cld)
     if not hourly_weather:
         return intervals
 

@@ -104,42 +104,6 @@
             },
             "description": "Configure an additional output only if your installation uses it. It sends the control temperature to the receiver."
           },
-          "observations": {
-            "name": "Optional · heat pump signals",
-            "data": {
-              "supply": "Supply temperature",
-              "calculated_supply": "Target supply temperature",
-              "return": "Return temperature",
-              "balance": "Internal heat balance",
-              "space_heating": "Space heating active",
-              "auxiliary": "Auxiliary heat active",
-              "compressor": "Compressor running",
-              "run_prerequisite": "Run prerequisite for power learning (optional)",
-              "valve": "Diverter valve",
-              "valve_heat_state": "Valve state for space heating"
-            },
-            "data_description": {
-              "space_heating": "Choose a signal active exclusively during space heating. It must exclude hot water and defrost.",
-              "compressor": "Select the compressor status, frequency or load.",
-              "run_prerequisite": "Only select a signal that is always on while the compressor runs, such as a brine pump. Off rules out operation. On does not confirm compressor activity. Observation only.",
-              "valve_heat_state": "Enter the reported state for space heating, such as on or off for a binary sensor. The signals must distinguish space heating from hot water and defrost."
-            },
-            "description": "Use the available signals. Supply and return report water temperatures. Compressor and valve together can indicate space heating."
-          },
-          "calibration": {
-            "name": "Optional · heat deficit calibration",
-            "data": {
-              "balance_scale": "Scale factor (optional)",
-              "deficit_start": "Start easing at",
-              "deficit_full": "Maximum easing at"
-            },
-            "description": "Latest reading with saved scale: {balance_reading}. Check sign and unit against the pump. Enter limits in scaled units.",
-            "data_description": {
-              "balance_scale": "Multiplies the reading before display, calibration and learning. Default 1. Use 0.1 if the reading is ten times too high. Each scale has separate history.",
-              "deficit_start": "At this deficit the pump signal begins contributing to the advice.",
-              "deficit_full": "Enter a larger deficit of the same sign for full influence. Leave both limits blank to disable calibration."
-            }
-          },
           "display": {
             "name": "Optional · display",
             "data": {
@@ -231,21 +195,23 @@
         "description": "Basic control (Base) is the safe default. You can switch back to Base at any time without losing settings, complementary sources, or learned thermal data.",
         "data": {
           "control_strategy": "Control strategy",
-          "heps_thermal_coupling_enabled": "Optional · Use learned thermal inertia in HEPS control",
-          "heps_solar_planning_enabled": "Optional · Use solar forecast/gain in HEPS planning",
           "heps_external_heat_control_enabled": "Optional · Use observed heat to adjust primary heating",
           "solar_radiation_entity": "Solar irradiance sensor (optional)",
           "heatpump_power_entity": "Primary heat pump electrical power (optional)",
-          "max_simulated_outdoor_temperature": "Maximum simulated outdoor temperature"
+          "max_simulated_outdoor_temperature": "Maximum simulated outdoor temperature",
+          "eco_setback_c": "Allowed temporary drop (°C)",
+          "max_comfort_drop_c": "Maximum allowed drop (°C)",
+          "max_preheat_rise_c": "Maximum economic preheat rise (°C)"
         },
         "data_description": {
           "control_strategy": "Base brakes when prices are relatively high. HEPS also considers the cost of reheating later. Both respect the same comfort target.",
-          "heps_thermal_coupling_enabled": "When off, Thermal Intelligence observes passively while HEPS uses your configured inertia.",
-          "heps_solar_planning_enabled": "Enable to include expected sunlight in planning. Otherwise sunlight is used only to screen cooling observations.",
           "heps_external_heat_control_enabled": "When enabled, heat reaching the comfort sensors from a fireplace can reduce primary heating. Other sources can affect planning. PumpSteer only observes the sources.",
           "solar_radiation_entity": "Without a sensor, sunlight is estimated from location, time and forecast cloud cover. A snow-covered sensor may read low. Learning also checks forecast sunlight for possible solar heating.",
           "heatpump_power_entity": "Optional electrical power sensor for the main heat pump to reject active-compressor sessions.",
-          "max_simulated_outdoor_temperature": "Active control only (0–25 °C in half degrees, default 25). Allow an individual margin below the heat pump’s automatic heating stop. PumpSteer’s summer threshold selects real outdoor passthrough. Summer and safety modes bypass this limit. A fixed limit cannot guarantee circulation."
+          "max_simulated_outdoor_temperature": "Active control only (0–25 °C in half degrees, default 25). Allow an individual margin below the heat pump’s automatic heating stop. PumpSteer’s summer threshold selects real outdoor passthrough. Summer and safety modes bypass this limit. A fixed limit cannot guarantee circulation.",
+          "eco_setback_c": "Optional temporary drop below target during normal expensive periods. Leave blank to follow the saving level default.",
+          "max_comfort_drop_c": "Optional hard lower comfort margin below target, reserved for extreme price spikes. Leave blank to follow the saving level default.",
+          "max_preheat_rise_c": "Optional maximum rise above target during economic preheating. Leave blank to follow the saving level default."
         }
       },
       "external_heat_menu": {
@@ -318,12 +284,11 @@
       "invalid_price_source": "Choose an electricity price sensor with price data.",
       "entity_unavailable": "The entity is currently unavailable.",
       "duplicate_sensor": "Select a different sensor for each input.",
-      "clear_calibration": "Clear both limits before changing the sensor or scale.",
       "invalid_signal_limit": "Choose 0–25 °C in steps of 0.5 °C.",
-      "invalid_calibration": "Choose a sensor with a unit and two limits of the same sign and increasing magnitude, or clear both limits.",
       "positive_number": "Enter a number greater than zero.",
       "settings_changed": "These settings changed while this form was open. Review the updated values before saving.",
-      "at_least_one_entity": "Select at least one sensor or status entity for the heat source."
+      "at_least_one_entity": "Select at least one sensor or status entity for the heat source.",
+      "eco_exceeds_max_drop": "Allowed temporary drop cannot exceed the maximum allowed drop."
     }
   },
   "entity": {

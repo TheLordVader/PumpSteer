@@ -406,8 +406,13 @@ test("HEPS explanation, planned_action chart, and learning disclosure render cle
       price_reference: 2.1,
       price_category: "expensive",
       thermal_confidence_percent: 84.2,
-      thermal_prediction_mae_c: 0.145,
-      thermal_validated_sessions: 7,
+      thermal_tau_hours: 42.5,
+      thermal_tau_valid: true,
+      thermal_clean_sessions: 7,
+      eco_floor_c: 17.5,
+      comfort_floor_c: 17.0,
+      target_temperature: 18.0,
+      preheat_ceiling_c: 19.5,
       price_plan: [
         {start: "2026-12-07T10:00:00Z", price: 3.5, category: "expensive", planned_action: "braking", planned_strength: 0.8},
         {start: "2026-12-07T10:15:00Z", price: 2.0, category: "normal", planned_action: "recovery_hold", planned_strength: 0.4},
@@ -421,10 +426,11 @@ test("HEPS explanation, planned_action chart, and learning disclosure render cle
     assert.match(planHtml, /recovery_hold \(40%\)/);
     assert.ok(planHtml.includes(recTxt));
     assert.doesNotMatch(planHtml, /Horizon reference · Horizon reference|Horisontreferens · Horisontreferens/);
-    const learnHtml = p._learning(attrs, {control_strategy: "heps", adaptive_enabled: true});
+    const learnHtml = p._learning(attrs, {control_strategy: "heps"});
     assert.ok(!learnHtml.includes(passiveTxt));
     assert.ok(learnHtml.includes(activeTxt));
-    assert.match(learnHtml, /0[.,]15 °C/);
+    assert.match(learnHtml, /17[.,]0°.*17[.,]5°.*18[.,]0°.*19[.,]5°/);
+    assert.match(learnHtml, /42[.,]5 h ✓/);
   }
 });
 
@@ -488,7 +494,7 @@ test("Base view stays free of HEPS noise while complementary heat sources render
       heps_reason: "external_heat_active",
       heps_thermal_active: true,
       thermal_confidence_percent: 78,
-      thermal_tau_learned_hours: 62.5,
+      thermal_tau_hours: 62.5,
       thermal_tau_valid: true,
       external_heat_active: true,
       external_heat_source_name: "Köksspis",
@@ -510,10 +516,10 @@ test("Base view stays free of HEPS noise while complementary heat sources render
   }
 });
 
-test("Panel separates cached plan timestamp, thermal stage, opt-in influences, and profile basis", () => {
-  for (const [lang, cachedTxt, stageTxt, influenceTxt, basisTxt] of [
-    ["sv", "tidigare beräknad", "Inlärd modell (passiv, ej inkopplad)", "Tillåten i planeringen", "Inlärd från rumsgivare"],
-    ["en", "cached", "Learned model (passive, not active)", "Enabled for planning", "Learned from room sensor"],
+test("Panel separates cached plan timestamp, thermal stage, and profile basis", () => {
+  for (const [lang, cachedTxt, stageTxt, basisTxt] of [
+    ["sv", "tidigare beräknad", "Inlärd modell (passiv, ej inkopplad)", "Inlärd från rumsgivare"],
+    ["en", "cached", "Learned model (passive, not active)", "Learned from room sensor"],
   ]) {
     const {p} = panel(lang);
     const attrs = {
@@ -521,8 +527,6 @@ test("Panel separates cached plan timestamp, thermal stage, opt-in influences, a
       heps_reason: "economic_brake",
       heps_thermal_stage: "learning",
       heps_thermal_active: false,
-      heps_thermal_coupling_enabled: false,
-      heps_solar_planning_enabled: true,
       heps_external_heat_control_enabled: false,
       external_heat_profile_basis: "learned",
       external_heat_source: "stove",
@@ -537,33 +541,14 @@ test("Panel separates cached plan timestamp, thermal stage, opt-in influences, a
     assert.ok(planHtml.includes(cachedTxt));
     const learnHtml = p._learning(attrs, {control_strategy: "heps"});
     assert.ok(learnHtml.includes(stageTxt));
-    assert.ok(learnHtml.includes(influenceTxt));
     assert.ok(learnHtml.includes(basisTxt));
   }
 });
 
-test("HEPS shows the fireplace adjustment separately from the observed heat gain", () => {
-  for (const [lang, heading, regulation] of [
-    ["sv", "Eldstadens tillägg", "reglerar mot måltemperaturen"],
-    ["en", "Fireplace adjustment", "regulates towards the temperature target"],
-  ]) {
-    const {p} = panel(lang);
-    const attrs = {control_strategy: "heps", heps_reason: "fireplace_replacement",
-      heps_external_heat_control_enabled: true, heps_replacement_offset_c: 0.25, external_heat_gain_c: 1.8};
-    assert.ok(p._hepsExplanation("pi", attrs).includes(regulation));
-    assert.ok(p._learning(attrs, {}).includes(heading));
-    assert.match(p._learning(attrs, {}), /0[.,]3 °C/);
-    attrs.heps_replacement_offset_c = 0;
-    assert.match(p._learning(attrs, {}), /0[.,]0 °C/);
-    attrs.heps_external_heat_control_enabled = false;
-    assert.ok(!p._learning(attrs, {}).includes(heading));
-  }
-});
-
-test("the indoor card separates detected heat, residual heat and applied replacement", () => {
-  for (const [language, observed, active, residual, applied, pending, amount] of [
-    ["sv", "Endast observation", "Eldning detekterad", "Eftervärme", "PumpSteer begär mindre värme", "Ingen värmeersättning just nu", "+0,6 °C"],
-    ["en", "Observation only", "Fire detected", "Residual heat", "Reduced heating request", "No heat replacement right now", "+0.6 °C"],
+test("the indoor card separates detected heat and residual heat cleanly", () => {
+  for (const [language, observed, active, residual] of [
+    ["sv", "Endast observation", "Eldning detekterad", "Eftervärme"],
+    ["en", "Observation only", "Fire detected", "Residual heat"],
   ]) {
     const {p, ids, states} = panel(language);
     p._entries[0].sources = {
@@ -577,7 +562,6 @@ test("the indoor card separates detected heat, residual heat and applied replace
     Object.assign(attrs, {
       external_heat_source_activity: {fire: "idle", "fire:temp": "active", other: "afterheat"},
       heps_external_heat_control_enabled: false,
-      heps_replacement_offset_c: 0.588,
     });
     function hero() {
       p._lastSig = null;
@@ -589,29 +573,9 @@ test("the indoor card separates detected heat, residual heat and applied replace
     assert.ok(html.includes(active));
     assert.ok(html.includes(residual));
     assert.equal(html.split("Fireplace &lt;A&gt;").length, 2);
-    assert.ok(!html.includes(amount));
-
-    attrs.heps_external_heat_control_enabled = true;
-    Object.assign(attrs, {control_strategy: "heps", heps_reason: "fireplace_replacement"});
-    html = hero();
-    assert.match(html, /(?:Reglerläge|Control mode)<\/h3>.*>Normal<\/span>/);
-    assert.ok(html.includes(language === "sv" ? "Värmeersättningen justerar signalen" : "Heat replacement adjusts the signal"));
-    assert.ok(html.includes(applied));
-    assert.ok(html.includes(amount));
-    assert.ok(!html.includes(observed));
-
-    assert.equal(attrs.heps_replacement_offset_c, 0.588);
-    attrs.heps_replacement_offset_c = 0.012;
-    assert.ok(hero().includes(language === "sv" ? "&lt;0,1 °C" : "&lt;0.1 °C"));
-    attrs.heps_replacement_offset_c = 0;
-    assert.ok(hero().includes(pending));
-    Object.assign(attrs, {heps_replacement_reason:"pi", outdoor_temperature:2, fake_outdoor_temperature:6.7, heating_demand_c:-4.7});
-    assert.ok(hero().includes(language === "sv" ? "PI täcker" : "PI already"));
-    assert.ok(hero().includes(language === "sv" ? "Värmedämpning" : "Heating reduction"));
     attrs.restored = true;
     html = hero();
     assert.ok(!html.includes(active));
-    assert.ok(!html.includes(applied));
   }
 });
 
@@ -676,22 +640,19 @@ for (const failure of ["settings_changed","lost"]) {
   });
 }
 
-test("passive thermal diagnostics use fixed horizons and exclude free text", () => {
-  for (const language of ["sv","en"]) {
-    const {p} = panel(language);
-    const ctrl = {state:"1",attributes:{thermal_relative_prediction_error:0.23,thermal_shadow:{
-      60:{status:"complete",predicted_indoor_c:20.8,error_c:-0.1,source:"constant",reason:"private"},
-      120:{status:"pending",predicted_indoor_c:20.4,source:"private"},
-      180:{status:"interrupted",predicted_indoor_c:19.1,actual_c:"private"},
-      240:{status:"complete",completed:4567},
-    }}};
-    const safe=p._diagnosticData(ctrl);
-    assert.doesNotMatch(JSON.stringify(safe),/private|4567/);
-    const view=p._thermalForecast(safe);
-    assert.match(view,/60 min.*20[.,]80.*120 min.*20[.,]40.*180 min/s);
-    assert.match(view,/23 %/);
-    assert.doesNotMatch(view,/19[.,]10/);
-  }
+test("unified diagnostic data exports typed thermal and comfort fields only", () => {
+  const {p} = panel();
+  const ctrl = {state:"1",attributes:{
+    thermal_k:0.025, thermal_tau_hours:40, thermal_clean_sessions:4,
+    eco_floor_c:17.5, comfort_floor_c:17.0, preheat_ceiling_c:19.5,
+    extra_secret:"private", thermal_shadow:{60:{reason:"private"}}
+  }};
+  const safe=p._diagnosticData(ctrl);
+  assert.doesNotMatch(JSON.stringify(safe),/private|thermal_shadow/);
+  assert.equal(safe.thermal_tau_hours, 40);
+  assert.equal(safe.eco_floor_c, 17.5);
+  assert.equal(safe.comfort_floor_c, 17.0);
+  assert.equal(safe.preheat_ceiling_c, 19.5);
 });
 
 test("automatic Ohmigo resolution shows limitations without exporting receiver data", () => {

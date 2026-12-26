@@ -8,7 +8,6 @@ import pytest
 
 from custom_components.pumpsteer import sensor as sensor_module
 from custom_components.pumpsteer.sensor import PumpSteerSensor
-from custom_components.pumpsteer.thermal_model import ThermalSample
 
 
 def _sensor():
@@ -124,38 +123,6 @@ def test_brake_still_ramps_out_when_preheat_does_not_take_over(monkeypatch, bloc
     assert sample["mode"] == "normal"
     assert 0.0 < sensor._brake_ramp < before
     assert sensor._was_braking_last_cycle is True
-
-
-@pytest.mark.parametrize("pending", [19, 20])
-def test_preheat_finishes_thermal_phase_using_the_existing_sample_threshold(
-    monkeypatch, pending
-):
-    sensor, states = _sensor()
-    _actual_brake(sensor, monkeypatch)
-    _next_price_block(states)
-    sensor._thermal_model._samples = [ThermalSample(20.5, 5.0, -0.775)] * pending
-
-    assert _cycle(sensor, monkeypatch, 90, [0.0] * 6)["mode"] == "preheating"
-
-    assert sensor._was_braking_last_cycle is False
-    assert sensor._thermal_model.sample_count == (20 if pending == 20 else 0)
-    assert sensor._thermal_model.pending_samples == (0 if pending == 20 else 19)
-    # Another preheat cycle must not finish a second phase or lose partial samples.
-    _cycle(sensor, monkeypatch, 91, [0.0] * 6)
-    assert sensor._thermal_model.sample_count == (20 if pending == 20 else 0)
-    assert sensor._thermal_model.pending_samples == (0 if pending == 20 else 19)
-
-
-def test_precool_without_a_price_brake_does_not_trigger_a_thermal_fit(monkeypatch):
-    sensor, states = _sensor()
-    assert _cycle(sensor, monkeypatch, 0, [25.0] * 6)["mode"] == "precool"
-    _next_price_block(states)
-    sensor._thermal_model._samples = [ThermalSample(20.5, 5.0, -0.775)] * 20
-
-    assert _cycle(sensor, monkeypatch, 90, [0.0] * 6)["mode"] == "preheating"
-
-    assert sensor._thermal_model.is_valid is False
-    assert sensor._thermal_model.pending_samples == 20
 
 
 def test_preheat_does_not_persist_a_hidden_brake(monkeypatch):

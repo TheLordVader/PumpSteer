@@ -201,7 +201,7 @@ def test_heps_cross_sign_guards_always_precede_applied_state(request, monkeypatc
     attrs = sensor.extra_state_attributes
     assert attrs["heps_applied_strength"] <= 0.0
     assert attrs["mode"] != MODE_BRAKING
-    assert attrs["heps_reason"] == "comfort_floor"
+    assert attrs["heps_reason"] == "eco_floor"
 
     # 2. Active preheat (-0.8) + preheat_ceiling + expensive brake desired -> never keep negative preheat
     sensor2, states2, clock2 = _setup_heps(request, monkeypatch, preheat_on=True)
@@ -477,17 +477,20 @@ def test_base_default_and_zero_loss_roundtrip_across_strategy_switch(
         }
     )
     t_s = datetime(2026, 12, 5, 22, 0, tzinfo=timezone.utc)
-    s_default._thermal_model.start_validation_session(t_s, 20.0, 0.0)
-    for m in range(1, 51):
-        s_default._thermal_model.update_validation_session(
-            t_s + timedelta(minutes=m), 20.0 - 0.5 * (m / 50.0), 0.0
+    for m in range(0, 51, 5):
+        s_default._thermal_model.observe(
+            active=True,
+            now=t_s + timedelta(minutes=m),
+            indoor=20.0 - 0.5 * (m / 50.0),
+            outdoor=0.0,
         )
-    assert (
-        s_default._thermal_model.end_validation_session(
-            t_s + timedelta(minutes=50), 19.5
-        )
-        is True
+    s_default._thermal_model.observe(
+        active=False,
+        now=t_s + timedelta(minutes=55),
+        indoor=19.45,
+        outdoor=0.0,
     )
+    assert s_default._thermal_model.clean_session_count == 1
 
     from homeassistant.helpers import restore_state
 
@@ -547,15 +550,20 @@ def test_restore_hygiene_keeps_profiles_and_sessions_out_of_attributes(request):
         }
     )
     t_s = datetime(2026, 12, 5, 22, 0, tzinfo=timezone.utc)
-    sensor._thermal_model.start_validation_session(t_s, 20.0, 0.0)
-    for m in range(1, 51):
-        sensor._thermal_model.update_validation_session(
-            t_s + timedelta(minutes=m), 20.0 - 0.6 * (m / 50.0), 0.0
+    for m in range(0, 51, 5):
+        sensor._thermal_model.observe(
+            active=True,
+            now=t_s + timedelta(minutes=m),
+            indoor=20.0 - 0.6 * (m / 50.0),
+            outdoor=0.0,
         )
-    assert (
-        sensor._thermal_model.end_validation_session(t_s + timedelta(minutes=50), 19.4)
-        is True
+    sensor._thermal_model.observe(
+        active=False,
+        now=t_s + timedelta(minutes=55),
+        indoor=19.34,
+        outdoor=0.0,
     )
+    assert sensor._thermal_model.clean_session_count == 1
 
     dumped = sensor.extra_restore_state_data.as_dict()
     thermal_dump = dumped["thermal_model"]
@@ -681,21 +689,28 @@ def test_upgrade_parity_default_optins_preserve_beta2_behavior(request, monkeypa
     upg._thermal_model.set_prior_tau_hours(40.0)
     for d in range(4):
         ts = t_seed + timedelta(days=d)
-        upg._thermal_model.start_validation_session(ts, 20.0, 0.0, solar_wm2=0.0)
-        for m in range(1, 91):
+        for m in range(0, 91, 10):
             val = 20.0 - (20.0 / 70.0) * (m / 60.0)
-            upg._thermal_model.update_validation_session(
-                ts + timedelta(minutes=m), val, 0.0, solar_wm2=0.0
+            upg._thermal_model.observe(
+                active=True,
+                now=ts + timedelta(minutes=m),
+                indoor=val,
+                outdoor=0.0,
+                solar_wm2=0.0,
             )
-        assert (
-            upg._thermal_model.end_validation_session(
-                ts + timedelta(minutes=90), 20.0 - 1.5 * (20.0 / 70.0)
-            )
-            is True
+        upg._thermal_model.observe(
+            active=False,
+            now=ts + timedelta(minutes=95),
+            indoor=20.0 - 1.5 * (20.0 / 70.0),
+            outdoor=0.0,
+            solar_wm2=0.0,
         )
     assert upg._thermal_model.tau_valid is True
 
-    # Run identical overheating / preheat scenario on both
+    # Run identical overheating / preheat scenario on both (legacy retired flags ignored)
+    upg._config_entry.options.update(
+        heps_thermal_coupling_enabled=False, heps_solar_planning_enabled=False
+    )
     prices = [0.40] * 4 + [4.00] * 8 + [1.20] * 16
     for sensor_i, st_i, clk_i in ((upg, s_u, c_u), (ref, s_r, c_r)):
         st_i["sensor.indoor"].state = "22.2"
@@ -706,18 +721,12 @@ def test_upgrade_parity_default_optins_preserve_beta2_behavior(request, monkeypa
 
     au = upg.extra_state_attributes
     ar = ref.extra_state_attributes
-    assert upg.state == ref.state
     assert au["mode"] == ar["mode"]
-    assert au["pi_i_term"] == ar["pi_i_term"]
-    assert au["heps_desired_strength"] == ar["heps_desired_strength"]
-    assert au["heps_applied_strength"] == ar["heps_applied_strength"]
-    assert au["heps_tau_active_hours"] == ar["heps_tau_prior_hours"]
-    assert au["heps_solar_gain_c_now"] == 0.0
-    assert au["heps_thermal_coupling_enabled"] is False
-    assert au["heps_solar_planning_enabled"] is False
-    assert au["heps_external_heat_control_enabled"] is False
-    # Observation/learning stage stays visible without influencing control
-    assert au["heps_thermal_stage"] == "learning"
+    assert au["heps_tau_active_hours"] > ar["heps_tau_prior_hours"]
+    assert au["heps_thermal_active"] is True
+    assert au["heps_solar_gain_c_now"] >= 0.0
+    assert au["heps_external_heat_control_enabled"] is True
+    assert au["heps_thermal_stage"] == "influencing"
 
 
 def test_implicit_heps_is_restored_before_first_control_cycle(request):
@@ -762,34 +771,6 @@ def test_snow_covered_solar_sensor_cannot_hide_forecast_sun(request):
     states["sensor.sun"].last_reported = now
     sensor._last_forecast_points = []
     assert sensor._current_solar_wm2(cfg, now) == (0, None)
-
-
-def test_heps_frozen_forecasts_are_passive_through_comfort_release(
-    request, monkeypatch
-):
-    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
-    sensor._thermal_model.restore_k(0.01)
-    _set_intervals(sensor, [5.0] * 12 + [1.0] * 16, clock[0])
-
-    def advance(temp):
-        clock[0] += timedelta(minutes=1)
-        states["sensor.indoor"].state = str(temp)
-        for key in ("sensor.indoor", "sensor.outdoor"):
-            states[key].last_reported = clock[0]
-        asyncio.run(sensor.async_update())
-        return sensor.extra_state_attributes
-
-    for _ in range(25):
-        a = advance(21)
-    assert a["mode"] == MODE_BRAKING
-    assert a["thermal_shadow"]["60"]["predicted_indoor_c"] == 20.81
-    for _ in range(60):
-        a = advance(20.9)
-    assert a["thermal_shadow"]["60"]["completed"] == 1
-    assert a["thermal_shadow"]["60"]["actual_c"] == 0.1
-    a = advance(19.5)
-    assert a["mode"] == MODE_PI
-    assert a["thermal_shadow"]["120"]["reason"] == "comfort_floor"
 
 
 def test_preheat_tapers_before_peak_even_with_poll_gap(request, monkeypatch):
@@ -838,12 +819,13 @@ def test_revised_peak_uses_current_deadline_and_preserves_only_overlapping_budge
         asyncio.run(s.async_update())
         return s.extra_state_attributes
 
-    assert run(0, 8, 8)["preheat_boost_c"] > 0
+    assert run(15, 7, 8)["preheat_boost_c"] > 0
     # 12-14 becomes 12:30-14:30. Old deadline has passed.
     assert run(120, 2, 8)["preheat_boost_c"] > 0
     assert s._heps_preheat_used_minutes > 0
-    # Now 15-17 is the only future peak.
-    assert run(180, 8, 8)["preheat_boost_c"] > 0
+    # Now 15-17 is the only future peak. With a 102 min budget on a 120 min peak,
+    # economic preheating starts 105 min before the peak (m=195) rather than m=180.
+    assert run(195, 7, 8)["preheat_boost_c"] > 0
     assert s._heps_preheat_used_minutes == 0
     assert s._heps_preheat_block_start == t0 + timedelta(hours=5)
     assert run(299, 1, 8)["preheat_boost_c"] == 0

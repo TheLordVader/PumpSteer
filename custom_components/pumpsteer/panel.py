@@ -23,8 +23,6 @@ from .const import (
     DOMAIN,
     HEATPUMP_POWER_ENTITY,
     HEPS_EXTERNAL_HEAT_CONTROL_OPTION,
-    HEPS_SOLAR_PLANNING_OPTION,
-    HEPS_THERMAL_COUPLING_OPTION,
     SHOW_ESTIMATED_SAVINGS_OPTION,
     SHOW_PANEL_OPTION,
     SOLAR_RADIATION_ENTITY,
@@ -32,7 +30,6 @@ from .const import (
     STRATEGY_HEPS,
 )
 from .external_heat import normalize_external_heat_sources
-from .heatpump_advice import ROLES
 from .settings import PUMPSTEER_VERSION
 from .source_names import source_labels
 from .temperature_inputs import INDOOR_KEYS, OUTDOOR_KEYS, indoor_slots
@@ -87,7 +84,6 @@ def _panel_sources(hass, entry, can_read):
     ]
 
     outdoor = {"primary": OUTDOOR_KEYS[0], "backup": OUTDOOR_KEYS[1]}
-    telemetry = cfg.get("heatpump_observations")
     control_strategy = (
         STRATEGY_HEPS
         if cfg.get(CONTROL_STRATEGY_OPTION, DEFAULT_CONTROL_STRATEGY) == STRATEGY_HEPS
@@ -123,15 +119,9 @@ def _panel_sources(hass, entry, can_read):
             for slot in range(1, 5)
             if (key := f"zone_{slot}_entity") in names
         ],
-        "telemetry": {
-            role: entity
-            for role in (*ROLES, "run_prerequisite")
-            if isinstance(telemetry, dict) and (entity := visible(telemetry.get(role)))
-        },
+        "telemetry": {},
         "control_strategy": control_strategy,
     }
-    if "balance" in result["telemetry"] and "balance_scale" in telemetry:
-        result["balance_scale"] = telemetry["balance_scale"]
     if power_entity := visible(cfg.get(HEATPUMP_POWER_ENTITY)):
         result["telemetry"]["power"] = power_entity
     if ext_sources:
@@ -139,14 +129,8 @@ def _panel_sources(hass, entry, can_read):
     if solar_entity:
         result["solar_radiation_entity"] = solar_entity
     if control_strategy == STRATEGY_HEPS:
-        result["heps_thermal_coupling_enabled"] = (
-            cfg.get(HEPS_THERMAL_COUPLING_OPTION) is True
-        )
-        result["heps_solar_planning_enabled"] = (
-            cfg.get(HEPS_SOLAR_PLANNING_OPTION) is True
-        )
         result["heps_external_heat_control_enabled"] = (
-            cfg.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION) is True
+            cfg.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION, bool(ext_sources)) is True
         )
     return result
 

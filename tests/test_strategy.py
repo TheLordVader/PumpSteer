@@ -39,7 +39,7 @@ def test_resolve_heps_thermal_tau_stages():
         clean_session_count=0,
     )
     tau_prior, tau_active, _, _, active, stage = resolve_heps_thermal_tau(
-        model, True, 2.0, 15.0, 15.0
+        model, 2.0, 15.0, 15.0
     )
     assert tau_prior == tau_active == 40.0 and not active and stage == "observing"
 
@@ -47,8 +47,9 @@ def test_resolve_heps_thermal_tau_stages():
     model.tau_valid = True
     model.tau_learned_hours = 60.0
     model.tau_uncertainty_pct = 20.0
+    model.confidence = 0.8
     _, tau_active2, r_in, _, active2, stage2 = resolve_heps_thermal_tau(
-        model, True, 2.0, 15.0, 15.0
+        model, 2.0, 15.0, 15.0
     )
     assert active2 and stage2 == "influencing" and tau_active2 > 40.0 and r_in > 15.0
 

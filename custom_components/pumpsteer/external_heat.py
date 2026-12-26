@@ -222,7 +222,6 @@ class ExternalSourceProfile:
 
     source_id: str
     source_kind: str
-    recovery_shortfall_c: float = 0.0
     episodes: int = 0
     typical_peak_c: float = 0.0
     typical_peak_kw: float = 0.0
@@ -236,7 +235,6 @@ class ExternalSourceProfile:
             "source_id": self.source_id,
             "source_kind": self.source_kind,
             "episodes": int(self.episodes),
-            "recovery_shortfall_c": round(self.recovery_shortfall_c, 3),
             "typical_peak_c": round(self.typical_peak_c, 3),
             "typical_peak_kw": round(self.typical_peak_kw, 3),
             "typical_duration_min": round(self.typical_duration_min, 1),
@@ -276,9 +274,6 @@ class ExternalSourceProfile:
                 source_id=sid,
                 source_kind=kind,
                 episodes=episodes,
-                recovery_shortfall_c=max(
-                    0.0, float(data.get("recovery_shortfall_c", 0.0))
-                ),
                 typical_peak_c=max(0.0, float(data.get("typical_peak_c", 0.0) or 0.0)),
                 typical_peak_kw=max(
                     0.0, float(data.get("typical_peak_kw", 0.0) or 0.0)
@@ -327,7 +322,6 @@ class ExternalHeatState:
     source_profile_basis: dict[str, str] = field(default_factory=dict)
     # One (gain, remaining hours) pair per physical source.
     heat_curves: tuple[tuple[float, float], ...] = ()
-    fireplace_gains_c: dict[str, float] = field(default_factory=dict)
     control_guard: bool = False
     uncertain_heat: bool = False
 
@@ -358,7 +352,6 @@ class _RoomEpisode:
     peak_indoor: float
     firing: bool = True
     half_decayed_min: Optional[float] = None
-    replacement_start_indoor: Optional[float] = None
     interrupted: bool = False
     afterheat_min_local: Optional[float] = None
 
@@ -390,9 +383,7 @@ class ExternalHeatTracker:
     def __init__(self) -> None:
         self._pending_rooms = {}
         self._restart_ts = 0.0
-        self.replacement_reason = None
         self._indoor_identity = None
-        self._replacement_recovery: dict[str, tuple[float, float, float]] = {}
         self._profiles: dict[str, ExternalSourceProfile] = {}
         self._rooms: dict[str, _RoomTrackerState] = {}
         self._aux: dict[str, _AuxTrackerState] = {}
@@ -459,95 +450,13 @@ class ExternalHeatTracker:
             # Differences, slopes and episode peaks require the same indoor basis.
             if self._indoor_identity is not None:
                 self._rooms.clear()
-                self.interrupt_replacement(keep_pending=True)
             self._indoor_identity = identity
-
-    def discard_pending_references(self):
-        for row in self._pending_rooms.values():
-            row.pop("replacement_start", None)
-
-    def interrupt_replacement(self, *, keep_pending=False):
-        self._replacement_recovery.clear()
-        if not keep_pending:
-            self.discard_pending_references()
-            for row in self._pending_rooms.values():
-                row.pop("recovery", None)
-        for room in self._rooms.values():
-            if room.episode is not None:
-                room.episode.replacement_start_indoor = None
-
-    def replacement_offset(
-        self, state, now, indoor, target, kp, pi_demand, room_margin, limit
-    ):
-        """Apply one heat replacement for the observed rise of the house."""
-        self.replacement_reason = "no_source"
-        fireplaces = state.fireplace_gains_c
-        timestamp = now.timestamp()
-        for source, (end, old_target, shortfall) in list(
-            self._replacement_recovery.items()
-        ):
-            profile = self._profiles.get(source)
-            if (
-                old_target != target
-                or timestamp > end
-                or state.sensor_health.get(source) != "ok"
-                or profile is None
-            ):
-                del self._replacement_recovery[source]
-                continue
-            if fireplaces:
-                end = timestamp + profile.afterheat_half_life_min * 60
-            shortfall = max(shortfall, target - indoor)
-            if shortfall > 0 or state.source_activity.get(source) != "active":
-                profile.recovery_shortfall_c = shortfall
-            self._replacement_recovery[source] = (end, target, shortfall)
-
-        spread = 0.0
-        for source in fireplaces:
-            episode = self._rooms[source].episode
-            if episode is None:
-                continue
-            if episode.replacement_start_indoor is None:
-                # Require new indoor evidence after enabling or requalifying inputs.
-                episode.replacement_start_indoor = max(indoor, episode.start_indoor)
-            spread = max(spread, indoor - episode.replacement_start_indoor)
-
-        if fireplaces:
-            self.replacement_reason = "limit" if limit <= 0 else "spread"
-        if not fireplaces or limit <= 0 or spread <= 0:
-            return 0.0
-
-        shortfall = max(
-            self._profiles[source].recovery_shortfall_c for source in fireplaces
-        )
-        headroom = min(indoor - target - shortfall, spread, room_margin)
-        # Each local estimate can reflect the same warmed air. Use a single
-        # conservative contribution and credit the PI reduction once.
-        remaining = kp * max(fireplaces.values()) + min(0.0, pi_demand)
-        offset = max(0.0, min(limit, kp * headroom, remaining))
-        self.replacement_reason = (
-            "applied" if offset > 0 else ("comfort" if headroom <= 0 else "pi")
-        )
-        if offset > 0:
-            for source in fireplaces:
-                if source not in self._replacement_recovery:
-                    end = (
-                        timestamp + self._profiles[source].afterheat_half_life_min * 60
-                    )
-                    self._replacement_recovery[source] = (end, target, 0.0)
-        return offset
 
     def export_observations(self):
         rows = {sid: dict(row) for sid, row in self._pending_rooms.items()}
         for sid, room in self._rooms.items():
             ep = room.episode
-            recovery = self._replacement_recovery.get(sid)
-            watching = recovery is not None
-            if (
-                (ep or watching or room.competing_peak > 0)
-                and room.history
-                and room.entity_id
-            ):
+            if (ep or room.competing_peak > 0) and room.history and room.entity_id:
                 rows[sid] = {
                     "entity": room.entity_id,
                     "kind": self._profiles[sid].source_kind,
@@ -558,14 +467,10 @@ class ExternalHeatTracker:
                     "peak_ts": ep.peak_ts if ep else room.history[-1][0],
                     "firing": bool(ep and ep.firing),
                 }
-                if ep and ep.replacement_start_indoor is not None:
-                    rows[sid]["replacement_start"] = ep.replacement_start_indoor
                 if room.competing_peak > 0:
                     rows[sid]["competing_peak"] = room.competing_peak
                     if room.competing_until_ts > 0:
                         rows[sid]["competing_until"] = room.competing_until_ts
-                if watching:
-                    rows[sid]["recovery"] = list(recovery)
         return rows
 
     def restore_observations(self, rows, now):
@@ -652,25 +557,6 @@ class ExternalHeatTracker:
                 interrupted=True,
                 afterheat_min_local=None if is_firing else r.temp_c,
             )
-            reference = row.get("replacement_start")
-            if type(reference) in (float, int) and 0 < reference < 50:
-                st.episode.replacement_start_indoor = reference
-        # Resume monitoring only while the original window and comfort basis hold.
-        recovery = row.get("recovery")
-        if (
-            (st.episode or excess < _AFTERHEAT_MIN_EXCESS_C)
-            and isinstance(recovery, list)
-            and len(recovery) == 3
-        ):
-            end, target, deficit = recovery
-            if (
-                all(type(v) in (float, int) for v in recovery)
-                and now <= end <= last + 480 * 60
-                and -50 <= target <= 60
-                and 0 <= deficit <= 110
-                and indoor >= target - deficit
-            ):
-                self._replacement_recovery[r.source_id] = (end, target, deficit)
 
         return True
 
@@ -775,7 +661,6 @@ class ExternalHeatTracker:
         if health != "ok":
             if st.episode is not None:
                 st.episode.interrupted = True
-                st.episode.replacement_start_indoor = None
             if (
                 health == "frozen"
                 or not st.history
@@ -1203,7 +1088,6 @@ class ExternalHeatTracker:
             return "idle" if health == "ok" else "unknown"
 
         activity = {}
-        fireplace_gains = {}
         candidates: list[
             tuple[bool, bool, float, float, float, str, str, str, str]
         ] = []
@@ -1263,8 +1147,6 @@ class ExternalHeatTracker:
             b = self._get_profile(r.source_id, r.source_kind).profile_basis
             basis_map[r.source_id] = b
             if act or ah:
-                if r.source_kind == "fireplace" and st_h == "ok" and gain > 0:
-                    fireplace_gains[r.source_id] = gain
                 candidates.append(
                     (
                         act,
@@ -1381,7 +1263,6 @@ class ExternalHeatTracker:
             source_profile_basis=basis_map,
             source_activity=activity,
             heat_curves=tuple(sorted(gains.values())),
-            fireplace_gains_c=fireplace_gains,
             control_guard=control_guard,
             uncertain_heat=uncertain_heat,
         )

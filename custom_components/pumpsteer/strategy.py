@@ -10,8 +10,6 @@ from typing import Any, Dict, List, Optional
 from . import telemetry
 from .const import (
     HEPS_EXTERNAL_HEAT_CONTROL_OPTION,
-    HEPS_SOLAR_PLANNING_OPTION,
-    HEPS_THERMAL_COUPLING_OPTION,
     STRATEGY_HEPS,
 )
 from .control_memory import ControlMemory
@@ -32,7 +30,6 @@ from .settings import (
     MAX_FAKE_TEMP,
     MIN_FAKE_TEMP,
     OHMIGO_DEFAULT_INTERVAL_MINUTES,
-    PID_KP,
     PRECOOL_MARGIN,
     PREHEAT_BOOST_C,
     PREHEAT_ON_MISSING_FORECAST,
@@ -85,6 +82,8 @@ class CycleContext:
     preheat_enabled: bool = False
     preheat_headroom: float = 0.0
     headroom_factor: float = 0.0
+    eco_floor: float = 0.0
+    custom_comfort_bounds: bool = False
 
 
 @dataclass(frozen=True)
@@ -105,8 +104,6 @@ class _HepsContext:
     ext_sources: List[Dict[str, Any]]
     ext_state: Any
     has_ext_sources: bool
-    coupling_enabled: bool
-    solar_planning_enabled: bool
     ext_heat_control_enabled: bool
     solar_gain_coeff: float
     eff_ext_active: bool
@@ -124,7 +121,7 @@ class _HepsContext:
     heps_thermal_active: bool
     heps_thermal_stage: str
     preheat_used: Any
-    comfort_factor: float
+    eco_floor: float
     brake_temp: float
     price_scale: float
 
@@ -169,7 +166,6 @@ def apply_heps_overlay(
 
 def resolve_heps_thermal_tau(
     model: Any,
-    coupling_enabled: bool,
     house_inertia: float,
     ramp_in: float,
     ramp_out: float,
@@ -177,13 +173,10 @@ def resolve_heps_thermal_tau(
     """Resolve prior/active thermal time constant, ramp times, and learning stage."""
     tau_prior = max(15.0, min(100.0, 20.0 * float(house_inertia)))
     tau_learned = model.tau_learned_hours
-    heps_thermal_active = bool(
-        coupling_enabled and model.tau_valid and tau_learned is not None
-    )
+    heps_thermal_active = bool(model.tau_valid and tau_learned is not None)
     if heps_thermal_active and tau_learned is not None:
-        unc = model.tau_uncertainty_pct or 0.0
         sess_frac = min(1.0, model.clean_session_count / 6.0)
-        w = min(0.85, max(0.20, sess_frac * max(0.25, 1.0 - unc / 120.0)))
+        w = min(0.70, max(0.20, sess_frac * max(0.35, model.confidence)))
         tau_active = (1.0 - w) * tau_prior + w * tau_learned
         ramp_in = max(
             RAMP_MIN_MINUTES,
@@ -194,8 +187,6 @@ def resolve_heps_thermal_tau(
         tau_active = tau_prior
     if heps_thermal_active:
         stage = "influencing"
-    elif model.tau_valid:
-        stage = "learning"
     elif model.clean_session_count >= 1:
         stage = "validating"
     else:
@@ -211,10 +202,13 @@ def compute_heps_strength(
     *,
     supplied: bool,
     comfort_factor: float,
+    active_floor: Optional[float] = None,
+    floor_reason: str = "comfort_floor",
     fallback_preheat_start: Optional[datetime],
 ) -> tuple[float, Optional[datetime], str, bool]:
     """Clamp and slew HEPS signed strength against comfort, ceiling, and deadline."""
-    brake_blocked = ctx.indoor <= ctx.comfort_floor
+    floor_limit = ctx.comfort_floor if active_floor is None else active_floor
+    brake_blocked = ctx.indoor <= floor_limit
     # Reserve one complete output interval to deliver the neutral signal.
     deadline = decision.preheat_block_start or fallback_preheat_start
     ramp_limit = 1.0
@@ -259,7 +253,7 @@ def compute_heps_strength(
     direct_clear, reason, target_strength = False, decision.reason, 0.0
     if decision.desired_strength > 0.0:
         if brake_blocked:
-            direct_clear, reason = True, "comfort_floor"
+            direct_clear, reason = True, floor_reason
         else:
             target_strength = decision.desired_strength * comfort_factor
             if prev_applied < 0.0 and (
@@ -275,9 +269,9 @@ def compute_heps_strength(
                 decision.desired_strength, -ctx.headroom_factor, -ramp_limit
             )
             if prev_applied > 0.0 and brake_blocked:
-                reason = "comfort_floor"
+                reason = floor_reason
     elif prev_applied > 0.0 and brake_blocked:
-        direct_clear, reason = True, "comfort_floor"
+        direct_clear, reason = True, floor_reason
     elif prev_applied < 0.0 and preheat_blocked:
         direct_clear, reason = True, preheat_reason
     if direct_clear:
@@ -293,7 +287,7 @@ def compute_heps_strength(
     )
     applied = max(applied, -ramp_limit)
     if applied > 0.0 and brake_blocked:
-        return 0.0, None, "comfort_floor", True
+        return 0.0, None, floor_reason, True
     if applied < 0.0 and preheat_blocked:
         return 0.0, None, preheat_reason, True
     return applied, new_last_t, reason, False
@@ -362,9 +356,7 @@ def _evaluate_summer_mode(host: Any, ctx: CycleContext) -> StepResult:
         indoor=ctx.indoor,
         outdoor=ctx.outdoor,
     )
-    host._memory.reset(
-        ctx.now, host._pi, on_discard=host._external_heat.discard_pending_references
-    )
+    host._memory.reset(ctx.now, host._pi)
     host._pi_precool_paused = False
     host._last_pi_result = None
     return StepResult(
@@ -422,9 +414,7 @@ def _evaluate_plain_pi_mode(host: Any, ctx: CycleContext) -> StepResult:
             "Aggressiveness changed to 0 (was %s): resetting PI integral once",
             host._prev_aggressiveness,
         )
-        host._memory.reset(
-            ctx.now, host._pi, on_discard=host._external_heat.discard_pending_references
-        )
+        host._memory.reset(ctx.now, host._pi)
         host._pi_precool_paused = False
         host._last_pi_result = None
     else:
@@ -795,29 +785,25 @@ def _build_heps_context(host: Any, ctx: CycleContext, resumed: Any) -> _HepsCont
     mem = host._memory
     mem.preheat_budget.advance(ctx.now)
     preheat_used = mem.preheat_budget.active_usage(ctx.now)
-    coupling_enabled = bool(ctx.cfg.get(HEPS_THERMAL_COUPLING_OPTION, False))
-    solar_enabled = bool(ctx.cfg.get(HEPS_SOLAR_PLANNING_OPTION, False))
-    ext_enabled = bool(ctx.cfg.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION, False))
+    ext_sources = host._get_external_heat_sources(ctx.cfg)
+    has_ext = bool(ext_sources)
+    ext_enabled = bool(ctx.cfg.get(HEPS_EXTERNAL_HEAT_CONTROL_OPTION, has_ext))
     tau_prior, tau_active, ramp_in, ramp_out, thermal_active, stage = (
         resolve_heps_thermal_tau(
             host._thermal_model,
-            coupling_enabled,
             ctx.house_inertia,
             ctx.ramp_in,
             ctx.ramp_out,
         )
     )
-    solar_coeff = 0.0
-    if solar_enabled:
-        parsed = safe_float(
-            ctx.cfg.get(
-                "heps_solar_gain_c_per_100wm2", HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2
-            )
+    parsed_sol = safe_float(
+        ctx.cfg.get(
+            "heps_solar_gain_c_per_100wm2", HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2
         )
-        solar_coeff = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2 if parsed is None else parsed
-
-    ext_sources = host._get_external_heat_sources(ctx.cfg)
-    has_ext = bool(ext_sources)
+    )
+    solar_coeff = (
+        HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2 if parsed_sol is None else parsed_sol
+    )
     if has_ext and host._temperature_cycle is not None:
         host._external_heat.observe_composition(
             host._temperature_cycle.indoor_composition
@@ -842,9 +828,9 @@ def _build_heps_context(host: Any, ctx: CycleContext, resumed: Any) -> _HepsCont
         and ctx.indoor >= ctx.target
         and (eff_gain >= ctx.preheat_headroom or preview_demand <= 0)
     )
-    progress, continuing = resumed or (0.0, mem.heps_actively_braking)
-    band = max(0.1, ctx.target - ctx.comfort_floor)
-    comfort_factor = max(0.0, min(1.0, (ctx.indoor - ctx.comfort_floor) / band))
+    _, continuing = resumed or (0.0, mem.heps_actively_braking)
+    eco_floor = ctx.eco_floor if ctx.eco_floor > 0.0 else ctx.comfort_floor
+    eco_floor = max(ctx.comfort_floor, eco_floor)
     brake_delta = float(
         ctx.cfg.get("brake_delta_c", ctx.cfg.get("legacy_brake_delta_c", BRAKE_DELTA_C))
     )
@@ -852,8 +838,6 @@ def _build_heps_context(host: Any, ctx: CycleContext, resumed: Any) -> _HepsCont
         ext_sources=ext_sources,
         ext_state=ext_state,
         has_ext_sources=has_ext,
-        coupling_enabled=coupling_enabled,
-        solar_planning_enabled=solar_enabled,
         ext_heat_control_enabled=ext_enabled,
         solar_gain_coeff=solar_coeff,
         eff_ext_active=eff_active,
@@ -862,7 +846,7 @@ def _build_heps_context(host: Any, ctx: CycleContext, resumed: Any) -> _HepsCont
         curves=curves,
         supplied=supplied,
         continuing=continuing,
-        progress=progress,
+        progress=(resumed[0] if resumed else 0.0),
         preview_demand=preview_demand,
         tau_prior=tau_prior,
         tau_active=tau_active,
@@ -871,7 +855,7 @@ def _build_heps_context(host: Any, ctx: CycleContext, resumed: Any) -> _HepsCont
         heps_thermal_active=thermal_active,
         heps_thermal_stage=stage,
         preheat_used=preheat_used,
-        comfort_factor=comfort_factor,
+        eco_floor=eco_floor,
         brake_temp=host._brake_temp(ctx.outdoor, delta_c=brake_delta),
         price_scale=price_scale_to_currency(host._current_price_unit),
     )
@@ -922,8 +906,6 @@ def _plan_and_cache_heps(host: Any, ctx: CycleContext, hc: _HepsContext) -> Any:
             else None
         ),
         hc.continuing,
-        hc.coupling_enabled,
-        hc.solar_planning_enabled,
         hc.ext_heat_control_enabled,
         round(hc.tau_active, 2) if hc.heps_thermal_active else None,
         round(hc.solar_gain_coeff, 2),
@@ -954,48 +936,6 @@ def _plan_and_cache_heps(host: Any, ctx: CycleContext, hc: _HepsContext) -> Any:
         host._heps_plan_computed_at = ctx.now
         host._heps_plan_cached = False
     return decision
-
-
-def _apply_heps_replacement(
-    host: Any,
-    ctx: CycleContext,
-    hc: _HepsContext,
-    decision: Any,
-    fake_temp: float,
-    pi_demand: float,
-) -> tuple[float, float, bool]:
-    temp_cycle = host._temperature_cycle
-    if not (hc.ext_heat_control_enabled and temp_cycle is not None):
-        host._external_heat.interrupt_replacement()
-        return fake_temp, 0.0, False
-    rooms = [temp for _, _, temp in temp_cycle.rows]
-    eligible = (
-        not ctx.holiday
-        and host._memory.heps_applied == 0
-        and not decision.desired_strength
-        and host._current_price is not None
-        and host._current_price > 0
-        and temp_cycle.complete_indoor
-    )
-    if ctx.holiday or not rooms:
-        host._external_heat.interrupt_replacement()
-    replacement = host._external_heat.replacement_offset(
-        hc.ext_state,
-        ctx.now,
-        ctx.indoor,
-        ctx.target,
-        float(ctx.cfg.get("pid_kp", PID_KP)),
-        pi_demand,
-        min(rooms) - ctx.comfort_floor if eligible else 0.0,
-        min(ctx.signal_cap, hc.brake_temp) - fake_temp if eligible else 0.0,
-    )
-    fake_temp += replacement
-    hit_limit = (
-        ctx.signal_cap < hc.brake_temp
-        and fake_temp >= ctx.signal_cap
-        and bool(replacement or host._external_heat.replacement_reason == "limit")
-    )
-    return fake_temp, replacement, hit_limit
 
 
 def _record_heps_learning(
@@ -1081,17 +1021,12 @@ def _build_heps_extra(
             out["pi_demand"] + out["preheat_boost_c"],
         ),
         "signal_limited": out["limited"],
-        "heps_replacement_offset_c": round(out["replacement"], 3),
-        "heps_replacement_reason": (
-            "price"
-            if host._memory.heps_applied or decision.desired_strength
-            else host._external_heat.replacement_reason
-        )
-        if hc.ext_heat_control_enabled and not ctx.holiday
-        else None,
         "price_offset_c": round(out["price_offset_c"], 2),
         "brake_factor": round(max(0.0, out["effective"]), 3),
+        "eco_floor_c": round(hc.eco_floor, 2),
         "comfort_floor_c": round(ctx.comfort_floor, 2),
+        "active_comfort_floor_c": round(out["active_floor"], 2),
+        "custom_comfort_bounds": ctx.custom_comfort_bounds,
         "ramp_in_minutes": round(hc.ramp_in, 1),
         "ramp_out_minutes": round(hc.ramp_out, 1),
         "preheat_enabled": ctx.preheat_enabled,
@@ -1102,7 +1037,7 @@ def _build_heps_extra(
         "preheat_headroom_factor": round(ctx.headroom_factor, 3),
         "heps_reason": out["heps_reason"],
         "heps_desired_strength": round(decision.desired_strength, 3),
-        "heps_comfort_factor": round(hc.comfort_factor, 3),
+        "heps_comfort_factor": round(out["comfort_factor"], 3),
         "heps_applied_strength": round(out["effective"], 3),
         "heps_recovery_price": round(rec.mean_price, 4) if rec is not None else None,
         "heps_recovery_start": rec.start.isoformat() if rec is not None else None,
@@ -1111,8 +1046,6 @@ def _build_heps_extra(
         "heps_preheat_active": out["mode"] == MODE_PREHEAT,
         "heps_thermal_active": hc.heps_thermal_active,
         "heps_thermal_stage": hc.heps_thermal_stage,
-        "heps_thermal_coupling_enabled": hc.coupling_enabled,
-        "heps_solar_planning_enabled": hc.solar_planning_enabled,
         "heps_external_heat_control_enabled": hc.ext_heat_control_enabled,
         "heps_tau_active_hours": round(hc.tau_active, 2),
         "heps_tau_prior_hours": round(hc.tau_prior, 2),
@@ -1174,6 +1107,57 @@ def _run_heps_pi_and_overlay(
             ctx.target, ctx.indoor, ctx.outdoor, ctx.now, ctx.cfg
         )
         mem.heps_had_preheat = False
+    if mem.heps_applied < 0.0 and ctx.preheat_enabled and ctx.headroom_factor > 0.0:
+        # Target-based preheating: clear stale negative integral so it never fights
+        # intentional economic charging, and drive smoothly toward preheat_target.
+        host._pi.clear_negative_integral()
+        pi_demand = host._pi_output(
+            ctx.target,
+            ctx.indoor,
+            ctx.outdoor,
+            ctx.now,
+            ctx.cfg,
+            freeze_integral=True,
+        )
+        pi_fake = _clamp_fake(ctx.outdoor - max(0.0, pi_demand))
+        preheat_target = ctx.target + ctx.preheat_headroom * (-mem.heps_applied)
+        preheat_error = max(0.0, preheat_target - ctx.indoor)
+        # Non-stacking: subtract the proportional deficit already carried by pi_demand
+        # when indoor < target, while keeping steady-state integral intact.
+        p_deficit = max(0.0, 2.4 * (ctx.target - ctx.indoor))
+        preheat_boost_c = min(
+            4.5,
+            max(
+                0.0,
+                2.0 * preheat_error
+                + 1.5 * (-mem.heps_applied) * ctx.headroom_factor
+                - p_deficit,
+            ),
+        )
+        fake_temp = _clamp_fake(ctx.outdoor - (max(0.0, pi_demand) + preheat_boost_c))
+        limited = max(fake_temp, pi_fake) > ctx.signal_cap
+        effective = effective_factor(
+            mem.heps_applied, fake_temp, pi_fake, ctx.signal_cap
+        )
+        fake_temp, pi_fake = (
+            min(fake_temp, ctx.signal_cap),
+            min(pi_fake, ctx.signal_cap),
+        )
+        price_offset_c = fake_temp - pi_fake
+        if limited:
+            preheat_boost_c, pi_demand = (
+                max(0.0, -price_offset_c),
+                ctx.outdoor - pi_fake,
+            )
+        return (
+            fake_temp,
+            pi_fake,
+            pi_demand,
+            preheat_boost_c,
+            price_offset_c,
+            effective,
+            limited,
+        )
 
     preview_pi = _clamp_fake(ctx.outdoor - preview_demand)
     preview_fake, _ = apply_heps_overlay(
@@ -1188,7 +1172,8 @@ def _run_heps_pi_and_overlay(
         ctx.cfg,
         freeze_integral=abs(preview_fake - preview_pi) > 1e-4,
         neg_integral_clamp=-1.5 if ext_guard else None,
-        neg_unwind_gain=2.5 if ext_guard else 1.0,
+        neg_unwind_gain=2.5,
+        unwind_target=0.0 if ext_guard else -1.5,
     )
     pi_fake = _clamp_fake(ctx.outdoor - pi_demand)
     fake_temp, preheat_boost_c = apply_heps_overlay(
@@ -1245,17 +1230,24 @@ def evaluate_heps_step(
     ctx = replace(ctx, ramp_in=hc.ramp_in, ramp_out=hc.ramp_out)
     host._last_external_heat_state = hc.ext_state
     decision = _plan_and_cache_heps(host, ctx, hc)
+    # Two-tier comfort floor: ordinary braking protects eco_floor; only extreme
+    # spikes may dip into the emergency buffer toward comfort_floor.
+    use_hard_floor = bool(getattr(decision, "extreme_spike", False))
+    active_floor = ctx.comfort_floor if use_hard_floor else hc.eco_floor
+    floor_reason = "comfort_floor" if use_hard_floor else "eco_floor"
+    band = min(0.4, max(0.1, ctx.target - active_floor))
+    comfort_factor = max(0.0, min(1.0, (ctx.indoor - active_floor) / band))
     if decision.desired_strength > 0 and hc.progress:
-        mem.heps_applied = min(
-            decision.desired_strength * hc.comfort_factor, hc.progress
-        )
+        mem.heps_applied = min(decision.desired_strength * comfort_factor, hc.progress)
     applied, new_last_t, heps_reason, cleared = compute_heps_strength(
         decision,
         mem.heps_applied,
         mem.heps_last_t,
         ctx,
         supplied=hc.supplied,
-        comfort_factor=hc.comfort_factor,
+        comfort_factor=comfort_factor,
+        active_floor=active_floor,
+        floor_reason=floor_reason,
         fallback_preheat_start=mem.preheat_budget.block_start,
     )
     if cleared:
@@ -1271,12 +1263,6 @@ def evaluate_heps_step(
         effective,
         limited,
     ) = _run_heps_pi_and_overlay(host, ctx, hc)
-    fake_temp, replacement, rep_limited = _apply_heps_replacement(
-        host, ctx, hc, decision, fake_temp, pi_demand
-    )
-    limited = limited or rep_limited
-    if replacement > 0:
-        heps_reason = "fireplace_replacement"
     mode = (
         MODE_HOLIDAY
         if ctx.holiday
@@ -1300,10 +1286,11 @@ def evaluate_heps_step(
             pi_demand=pi_demand,
             preheat_boost_c=preheat_boost_c,
             limited=limited,
-            replacement=replacement,
             price_offset_c=price_offset_c,
             effective=effective,
             heps_reason=heps_reason,
+            active_floor=active_floor,
+            comfort_factor=comfort_factor,
             mode=mode,
             solar_now_wm2=solar_now_wm2,
             solar_gain_now_c=solar_gain_now_c,

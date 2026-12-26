@@ -34,18 +34,25 @@ def test_weighted_indoor_sensors_reweight_on_loss_and_return(control):
         states[name].last_changed = clock[0]
     asyncio.run(sensor.async_update())
     assert sensor.extra_state_attributes["indoor_temperature"] == pytest.approx(21.4)
+    sensor._thermal_model.observe(active=True, now=clock[0], indoor=21.4, outdoor=5.0)
+    assert sensor._thermal_model.segment_active is True
     clock[0] += timedelta(minutes=1)
     states["sensor.room2"].state = "unavailable"
     asyncio.run(sensor.async_update())
     assert sensor.extra_state_attributes["indoor_temperature"] == pytest.approx(148 / 7)
-    assert len(sensor._thermal_model._temp_history) == 1
+    assert sensor._thermal_model.segment_active is False
+    assert sensor._thermal_model.last_session_status == "temperature_sources_changed"
+    sensor._thermal_model.observe(
+        active=True, now=clock[0], indoor=148 / 7, outdoor=5.0
+    )
     clock[0] += timedelta(minutes=1)
     states["sensor.room2"].state = "22"
     states["sensor.room2"].last_reported = clock[0]
     states["sensor.room2"].last_changed = clock[0]
     asyncio.run(sensor.async_update())
     assert sensor.extra_state_attributes["indoor_temperature"] == pytest.approx(21.4)
-    assert len(sensor._thermal_model._temp_history) == 1
+    assert sensor._thermal_model.segment_active is False
+    assert sensor._thermal_model.last_session_status == "temperature_sources_changed"
 
 
 def test_outdoor_backup_failure_and_delayed_primary_return(control):
@@ -124,12 +131,14 @@ def test_changed_weights_invalidate_temperature_rate_history(control):
     asyncio.run(sensor.async_update())
     clock[0] += timedelta(minutes=1)
     asyncio.run(sensor.async_update())
-    assert len(sensor._thermal_model._temp_history) == 2
+    sensor._thermal_model.observe(active=True, now=clock[0], indoor=22.0, outdoor=5.0)
+    assert sensor._thermal_model.segment_active is True
     sensor._config_entry.options["indoor_temp_weight_2"] = 3
     clock[0] += timedelta(minutes=1)
     asyncio.run(sensor.async_update())
     assert sensor.extra_state_attributes["indoor_temperature"] == 22.5
-    assert len(sensor._thermal_model._temp_history) == 1
+    assert sensor._thermal_model.segment_active is False
+    assert sensor._thermal_model.last_session_status == "temperature_sources_changed"
 
 
 def test_incompatible_additional_temperature_unit_is_excluded(control):

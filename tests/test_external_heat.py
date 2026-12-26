@@ -4,7 +4,7 @@ import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 import voluptuous as vol
@@ -315,46 +315,50 @@ def test_pi_external_heat_clamp_without_base_change():
 
 
 def test_quantized_short_session_guard_and_decoupled_tau_coupling(request, monkeypatch):
-    # 30-min flat session (0.00 C quantized drop) MUST NOT pollute clean_sessions
+    # Flat session (0.00 C quantized drop) MUST NOT pollute clean_sessions
     model = ThermalModel()
     t0 = datetime(2026, 12, 1, 22, 0, tzinfo=timezone.utc)
-    model.reset_temp_history(t0, 18.0)
-    model.start_validation_session(t0, 18.0, 0.0, external_heat_observed=False)
-    for m in range(1, 31):
-        model.record_temp(t0 + timedelta(minutes=m), 18.0)
-        model.update_validation_session(t0 + timedelta(minutes=m), 18.0, 0.0)
-    assert model.end_validation_session(t0 + timedelta(minutes=30), 18.0) is True
+    for m in range(0, 51, 5):
+        model.observe(
+            active=True,
+            now=t0 + timedelta(minutes=m),
+            indoor=18.0,
+            outdoor=0.0,
+            external_heat_observed=False,
+        )
+    model.observe(
+        active=False, now=t0 + timedelta(minutes=55), indoor=18.0, outdoor=0.0
+    )
     assert model.clean_session_count == 0
+    assert model.last_session_status == "no_cooling"
 
-    # Fast 15h house dropping >= 0.20 C in 30 min STILL learns cleanly!
-    model.reset_temp_history(t0 + timedelta(days=1), 18.0)
-    model.start_validation_session(t0 + timedelta(days=1), 18.0, 0.0)
-    for m in range(1, 31):
-        val = 18.0 - 0.60 * (m / 30.0)
-        model.record_temp(t0 + timedelta(days=1, minutes=m), val)
-        model.update_validation_session(t0 + timedelta(days=1, minutes=m), val, 0.0)
-    assert (
-        model.end_validation_session(t0 + timedelta(days=1, minutes=30), 17.40) is True
+    # Fast ~15h house dropping >= 0.20 C across 50 min STILL learns cleanly!
+    d1 = t0 + timedelta(days=1)
+    for m in range(0, 51, 5):
+        val = 18.0 - 1.0 * (m / 50.0)
+        model.observe(
+            active=True, now=d1 + timedelta(minutes=m), indoor=val, outdoor=0.0
+        )
+    model.observe(
+        active=False, now=d1 + timedelta(minutes=55), indoor=17.0, outdoor=0.0
     )
     assert model.clean_session_count == 1
 
-    # Explicit external_heat_observed flag rejects even a flat/dropping session
-    model.reset_temp_history(t0 + timedelta(days=2), 18.0)
-    model.start_validation_session(
-        t0 + timedelta(days=2), 18.0, 0.0, external_heat_observed=True
-    )
-    for m in range(1, 61):
-        model.record_temp(t0 + timedelta(days=2, minutes=m), 17.8)
-        model.update_validation_session(
-            t0 + timedelta(days=2, minutes=m), 17.8, 0.0, external_heat_observed=True
+    # Explicit external_heat_observed flag rejects even a dropping session
+    d2 = t0 + timedelta(days=2)
+    for m in range(0, 61, 5):
+        model.observe(
+            active=True,
+            now=d2 + timedelta(minutes=m),
+            indoor=18.0 - 0.2 * (m / 60.0),
+            outdoor=0.0,
+            external_heat_observed=True,
         )
-    assert (
-        model.end_validation_session(t0 + timedelta(days=2, minutes=60), 17.8) is False
-    )
-    assert model.last_session_status == "external_heat_observed"
+    assert model.last_session_status == "external_heat"
+    assert model.clean_session_count == 1
 
-    # Sensor integration: decoupled tau_valid activates heps_thermal_active even when legacy fit() hasn't run,
-    # and Base strategy never activates external-heat PI clamp or changes output.
+    # Sensor integration: tau_valid automatically activates heps_thermal_active
+    # and external_heat_sources defaults heps_external_heat_control_enabled to True.
     sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=True)
     sensor._config_entry.options.update(
         {
@@ -380,41 +384,38 @@ def test_quantized_short_session_guard_and_decoupled_tau_coupling(request, monke
     )
     states["binary_sensor.comp"] = SimpleNamespace(state="on", attributes={})
 
-    # Seed 3 clean sessions with tau_learned ~ 15h WITHOUT calling legacy fit() (is_valid stays False!)
+    # Seed 3 clean sessions with tau_learned ~ 15h
     for d in range(3):
         ts = datetime(2026, 12, 1 + d, 22, 0, tzinfo=timezone.utc)
-        sensor._thermal_model.start_validation_session(
-            ts, 18.0, 0.0, sh_power_kw=0.11, compressor_on=True
-        )
-        for m in range(1, 31):
-            val = 18.0 - 0.60 * (m / 30.0)
-            sensor._thermal_model.update_validation_session(
-                ts + timedelta(minutes=m),
-                val,
-                0.0,
+        for m in range(0, 51, 5):
+            val = 18.0 - 1.0 * (m / 50.0)
+            sensor._thermal_model.observe(
+                active=True,
+                now=ts + timedelta(minutes=m),
+                indoor=val,
+                outdoor=0.0,
                 sh_power_kw=0.11,
                 compressor_on=True,
             )
-        sensor._thermal_model.end_validation_session(ts + timedelta(minutes=30), 17.40)
+        sensor._thermal_model.observe(
+            active=False,
+            now=ts + timedelta(minutes=55),
+            indoor=17.0,
+            outdoor=0.0,
+            sh_power_kw=0.11,
+            compressor_on=True,
+        )
 
-    assert sensor._thermal_model.is_valid is False
     assert sensor._thermal_model.tau_valid is True
-    assert sensor._thermal_model.tau_basis == "verified_passive_cooling"
 
-    # Without opt-in flags, thermal coupling and external heat control stay strictly passive
     _set_intervals(sensor, [0.40] * 8 + [3.50] * 8 + [1.20] * 16, clock[0])
     asyncio.run(sensor.async_update())
     assert sensor._attributes["external_heat_active"] is False
-    assert sensor._attributes["heps_thermal_active"] is False
-    assert sensor._attributes["heps_thermal_stage"] == "learning"
+    assert sensor._attributes["heps_thermal_active"] is True
+    assert sensor._attributes["heps_thermal_stage"] == "influencing"
+    assert sensor._attributes["heps_tau_active_hours"] < 80.0
 
-    # Opt-in both thermal coupling and external-heat control, then ignite stove
-    sensor._config_entry.options.update(
-        {
-            "heps_thermal_coupling_enabled": True,
-            "heps_external_heat_control_enabled": True,
-        }
-    )
+    # Ignite stove -> external heat control activates automatically
     clock[0] += timedelta(minutes=20)
     states["sensor.kok"].state = "24.2"
     states["sensor.kok"].last_changed = clock[0]
@@ -554,14 +555,15 @@ def test_sparse_trv_quiescent_llvp_restore_and_base_invariance(request, monkeypa
         }
     )
     ts = datetime(2026, 12, 1, 22, 0, tzinfo=timezone.utc)
-    sensor1._thermal_model.start_validation_session(ts, 18.0, 0.0)
-    for m in range(1, 31):
-        val = 18.0 - 0.60 * (m / 30.0)
-        sensor1._thermal_model.update_validation_session(
-            ts + timedelta(minutes=m), val, 0.0
+    for m in range(0, 51, 5):
+        val = 18.0 - 1.0 * (m / 50.0)
+        sensor1._thermal_model.observe(
+            active=True, now=ts + timedelta(minutes=m), indoor=val, outdoor=0.0
         )
-    sensor1._thermal_model.end_validation_session(ts + timedelta(minutes=30), 17.40)
-    assert sensor1._thermal_model.is_valid is False
+    sensor1._thermal_model.observe(
+        active=False, now=ts + timedelta(minutes=55), indoor=17.0, outdoor=0.0
+    )
+    assert sensor1._thermal_model.tau_valid is False
 
     from homeassistant.helpers import restore_state
 
@@ -950,284 +952,6 @@ def test_two_channels_share_one_gain_and_keep_independent_learning(monkeypatch):
     }
 
 
-def test_replacement_budget_and_observed_recovery():
-    from dataclasses import replace
-    from custom_components.pumpsteer.external_heat import NEUTRAL_EXTERNAL_HEAT_STATE
-
-    tracker = ExternalHeatTracker()
-    now = datetime.now(timezone.utc)
-    for minute, temp in [(0, 20), (10, 23)]:
-        now += timedelta(minutes=minute)
-        heat = tracker.update(
-            now, 20, [RoomSourceReading("stove", temp, 0, 0, source_kind="fireplace")]
-        )
-    assert heat.active
-
-    def adjust(state, indoor, demand=0):
-        return tracker.replacement_offset(state, now, indoor, 20, 2, demand, 1, 10)
-
-    assert adjust(heat, 20) == 0
-    assert adjust(heat, 20.25) == pytest.approx(0.5)
-    assert adjust(heat, 20.25, -10) == 0
-    assert adjust(replace(heat, fireplace_gains_c={}), 20.25) == 0
-    tail = replace(heat, active=False, afterheat=True)
-    assert adjust(tail, 20.15) == pytest.approx(0.3)
-    idle = replace(NEUTRAL_EXTERNAL_HEAT_STATE, sensor_health={"stove": "ok"})
-    assert adjust(idle, 19.8) == 0
-    assert adjust(heat, 20.25) == pytest.approx(0.1)
-    restored = ExternalHeatTracker()
-    restored.restore_profiles(tracker.export_profiles())
-    assert restored.profiles["stove"].recovery_shortfall_c == pytest.approx(0.2)
-
-
-@pytest.mark.parametrize("with_power", [False, True])
-def test_fireplace_replacement_through_detector_and_pi(
-    request, monkeypatch, with_power
-):
-    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
-    options = sensor._config_entry.options
-    options.update(
-        {
-            "heps_external_heat_control_enabled": True,
-            "indoor_temp_entity_2": "sensor.cool",
-            "external_heat_sources": [
-                {
-                    "id": "stove",
-                    "kind": "fireplace",
-                    "temp_entity": "sensor.stove",
-                    "power_entity": "sensor.fan" if with_power else None,
-                }
-            ],
-        }
-    )
-    _set_intervals(sensor, [1.5] * 32, clock[0])
-
-    def cycle(warm, cool, stove, fan, contributors=None):
-        clock[0] += timedelta(minutes=10)
-        for entity, value in (
-            ("indoor", warm),
-            ("cool", cool),
-            ("outdoor", 2),
-            ("stove", stove),
-            ("fan", fan),
-        ):
-            states[f"sensor.{entity}"] = SimpleNamespace(
-                state=str(value),
-                attributes={"unit_of_measurement": "W" if entity == "fan" else "°C"},
-                last_reported=clock[0],
-                last_updated=clock[0],
-                last_changed=clock[0],
-            )
-        if contributors:
-            states["sensor.indoor"].attributes["source_weights"] = contributors
-        asyncio.run(sensor.async_update())
-        return sensor.extra_state_attributes["heps_replacement_offset_c"]
-
-    assert cycle(21.3, 20.7, 21, 0) == 0
-    assert cycle(21.3, 20.7, 24, 900) == 0
-    assert cycle(21.6, 21.0, 25, 900) > 0
-    assert sensor.extra_state_attributes["heps_reason"] == "fireplace_replacement"
-
-    # Lose comfort while the stove is still giving off heat.
-    for _ in range(6):
-        cycle(21.6, 21.0, 25, 900)
-    assert cycle(21.1, 20.5, 22.8, 0) == 0
-    assert cycle(21.1, 20.5, 22.4, 0) == 0
-    assert sensor.extra_state_attributes["external_heat_afterheat"]
-    profile = sensor._external_heat.profiles["stove:temp" if with_power else "stove"]
-    assert profile.recovery_shortfall_c == pytest.approx(0.2)
-    cycle(21.4, 20.8, 22.6, 0)
-    assert profile.recovery_shortfall_c == pytest.approx(0.2)
-
-    # Apparent jumps in the weighted mean are not heat spread.
-    assert cycle(21.4, "unavailable", 25, 900) == 0
-    assert cycle(21.4, 20.8, 25, 900) == 0
-    options["indoor_temp_weight_1"] = 5
-    assert cycle(21.4, 20.8, 25, 900) == 0
-    assert cycle(21.8, 20.8, 26, 900, {"sensor.a": 1, "sensor.b": 1}) == 0
-    assert cycle(22.0, 20.8, 27, 900, {"sensor.b": 1}) == 0
-
-
-@pytest.mark.parametrize("afterheat", [False, True])
-def test_switch_replacement_during_fire(request, monkeypatch, afterheat):
-    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
-    entry = sensor._config_entry
-    entry.options.update(
-        {
-            "external_heat_sources": [
-                {"id": "stove", "kind": "fireplace", "temp_entity": "sensor.stove"}
-            ],
-            "indoor_temp_entity_2": "sensor.second",
-        }
-    )
-    _set_intervals(sensor, [1.5] * 40, clock[0])
-
-    def cycle(indoor, stove, *, enabled=None, sources=("a", "b")):
-        clock[0] += timedelta(minutes=10)
-        for key, value in (
-            ("indoor", indoor),
-            ("second", indoor),
-            ("stove", stove),
-            ("outdoor", 2),
-        ):
-            states["sensor." + key] = SimpleNamespace(
-                state=str(value),
-                attributes={"source_weights": dict.fromkeys(sources, 1)}
-                if key == "indoor"
-                else {},
-                last_reported=clock[0],
-                last_updated=clock[0],
-                last_changed=clock[0],
-            )
-        if enabled is None:
-            asyncio.run(sensor.async_update())
-        else:
-            entry.options["heps_external_heat_control_enabled"] = enabled
-            asyncio.run(sensor.async_options_update_listener(sensor.hass, entry))
-        return sensor.extra_state_attributes["heps_replacement_offset_c"]
-
-    cycle(21, 21)
-    for _ in range(7):
-        assert cycle(21, 25) == 0
-    stove = 24 if afterheat else 25
-    assert cycle(21.3, stove) == 0
-    phase = "external_heat_afterheat" if afterheat else "external_heat_active"
-    assert sensor.extra_state_attributes[phase]
-    assert cycle(21.3, stove, enabled=True) == 0
-    assert sensor.extra_state_attributes[phase]
-    if not afterheat:
-        stove += 1
-    assert cycle(21.5, stove) > 0
-    assert cycle(21.5, stove, enabled=False) == 0
-    assert sensor.extra_state_attributes[phase]
-    observed_episode = sensor._external_heat._rooms["stove"].episode
-    assert observed_episode is not None
-    assert cycle(21.65, stove, sources=("b",)) == 0
-    assert sensor._external_heat._rooms["stove"].episode is not observed_episode
-    assert cycle(21.55, stove) == 0
-    assert cycle(21.55, stove, enabled=True) == 0
-    assert cycle(21.55, stove) == 0
-    # Further warming on the same inputs can justify replacement again.
-    cycle(21.55, stove + 2)
-    assert cycle(21.75, stove + 2.5) > 0
-
-
-@pytest.mark.parametrize("tail", [False, True])
-@pytest.mark.parametrize("staggered", [True, False])
-@pytest.mark.parametrize("valid_memory", [True, False])
-def test_fire_restart_requalifies_live_heat_and_retains_reference(
-    request, monkeypatch, tail, valid_memory, staggered
-):
-    from homeassistant.helpers import restore_state
-    from restore_helpers import boot
-
-    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
-    entry = sensor._config_entry
-    entry.options.update(
-        {
-            "external_heat_sources": [
-                {"id": "stove", "kind": "fireplace", "temp_entity": "sensor.stove"}
-            ],
-            "heps_external_heat_control_enabled": True,
-        }
-    )
-    _set_intervals(sensor, [1.5] * 40, clock[0])
-
-    if staggered:
-        entry.options["indoor_temp_entity_2"] = "sensor.other"
-
-    def cycle(indoor, stove, *, report=True, partial=False):
-        clock[0] += timedelta(minutes=5)
-        for key, value in (("indoor", indoor), ("stove", stove), ("outdoor", 2)):
-            if key == "stove" and not report:
-                continue
-            states["sensor." + key] = SimpleNamespace(
-                state=str(value),
-                attributes={},
-                last_reported=clock[0],
-                last_updated=clock[0],
-                last_changed=clock[0],
-            )
-        if staggered:
-            states["sensor.other"] = SimpleNamespace(
-                state="unavailable" if partial else str(indoor),
-                attributes={},
-                last_reported=clock[0],
-                last_changed=clock[0],
-                last_updated=clock[0],
-            )
-        asyncio.run(sensor.async_update())
-        return sensor.extra_state_attributes
-
-    cycle(21, 21)
-    for _ in range(14):
-        cycle(21, 25)
-    stove = 24 if tail else 26
-    phase = "external_heat_afterheat" if tail else "external_heat_active"
-    before = cycle(21.3, stove)
-    assert before[phase] and before["heps_replacement_offset_c"] > 0
-    monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
-    data = json.loads(json.dumps(sensor.extra_restore_state_data.as_dict()))
-    if not valid_memory:
-        data["control_basis"] = "changed"
-    sensor = PumpSteerSensor(sensor.hass, entry)
-    _set_intervals(sensor, [1.5] * 40, clock[0])
-    clock[0] += timedelta(minutes=1)
-    if tail:
-        callbacks = {}
-
-        def listen(event, callback):
-            callbacks[event] = callback
-            return lambda: callbacks.pop(event)
-
-        sensor.hass.is_running = False
-        sensor.hass.bus = SimpleNamespace(async_listen_once=listen)
-        entry.add_update_listener = lambda callback: lambda: None
-        sensor.async_get_last_extra_data = AsyncMock(
-            return_value=SimpleNamespace(as_dict=lambda: data)
-        )
-        sensor.async_get_last_state = AsyncMock(return_value=None)
-        sensor.async_write_ha_state = lambda: None
-        asyncio.run(sensor.async_added_to_hass())
-        sensor.hass.is_running = True
-        asyncio.run(
-            callbacks["homeassistant_started"](SimpleNamespace(time_fired=clock[0]))
-        )
-        assert (
-            sensor.extra_state_attributes["safe_mode_reason"] == "missing_temperatures"
-        )
-        assert not sensor._external_heat._replacement_recovery
-    else:
-        boot(sensor, monkeypatch, data)
-    waiting = cycle(21.4, stove, report=staggered, partial=staggered)
-    assert (
-        not waiting["external_heat_active"] and not waiting["external_heat_afterheat"]
-    )
-    assert waiting["heps_replacement_offset_c"] == 0
-    assert sensor._external_heat.awaiting_observations
-    pending = json.loads(json.dumps(sensor.extra_restore_state_data.as_dict()))
-    assert (
-        pending["thermal_model"]["room_observations_v1"]["stove"]["last"]
-        == data["thermal_model"]["room_observations_v1"]["stove"]["last"]
-    )
-    resumed = cycle(21.4, stove)
-    assert resumed[phase]
-    if valid_memory:
-        assert resumed["heps_replacement_offset_c"] == pytest.approx(0.96)
-        assert resumed["pi_i_term"] <= before["pi_i_term"]
-    else:
-        assert resumed["heps_replacement_offset_c"] == 0
-        assert resumed["heps_replacement_reason"] == "spread"
-    assert not sensor._external_heat.awaiting_observations
-    assert sensor._external_heat._replacement_recovery
-    assert cycle(21.55, stove)["heps_replacement_offset_c"] > 0
-    cycle(20.8, 22.8)
-    profile = sensor._external_heat.profiles["stove"]
-    assert profile.recovery_shortfall_c == pytest.approx(0.2)
-    cycle(21, 21)
-    assert profile.episodes == 0  # No full firing duration or spread across the outage.
-
-
 @pytest.mark.parametrize(
     "change", ["expired", "clock", "composition", "entity", "corrupt", "legacy"]
 )
@@ -1298,148 +1022,6 @@ def test_interrupted_appliance_cycle_does_not_replace_learned_duration():
     assert tracker.profiles["aux"].typical_duration_min == 70
 
 
-def test_restart_resumes_comfort_watch_after_fire_has_ended():
-    from dataclasses import replace
-
-    source = RoomSourceReading(
-        "stove", 21, 0, 0, source_kind="fireplace", entity_id="sensor.stove"
-    )
-    tracker = ExternalHeatTracker()
-    now = datetime.now(timezone.utc)
-
-    def cycle(indoor, stove):
-        nonlocal now
-        now += timedelta(minutes=5)
-        tracker.observe_composition(("room",))
-        result = tracker.update(
-            now,
-            indoor,
-            [replace(source, temp_c=stove, reported_at=now.timestamp())],
-            indoor_report=now.timestamp(),
-        )
-        return tracker.replacement_offset(result, now, indoor, 21, 2, 0, 2, 10)
-
-    cycle(21, 21)
-    cycle(21, 24)
-    assert cycle(21.3, 25) > 0
-    assert cycle(21.3, 21.3) == 0
-    assert tracker._rooms["stove"].episode is None
-    profiles, observations = tracker.export_profiles(), tracker.export_observations()
-    tracker = ExternalHeatTracker()
-    tracker.restore_profiles(profiles)
-    tracker.restore_observations(observations, now)
-    assert cycle(21.2, 21.2) == 0
-    assert cycle(20.8, 20.8) == 0
-    assert tracker.profiles["stove"].recovery_shortfall_c == pytest.approx(0.2)
-
-
-def test_overlapping_fireplaces_share_one_budget_and_keep_recovery():
-    tracker = ExternalHeatTracker()
-    now = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
-
-    def cycle(indoor, kitchen, lounge, *, demand=0, limit=10):
-        nonlocal now
-        now += timedelta(minutes=5)
-        rooms = [
-            RoomSourceReading(
-                name, temp, 0, 0, source_kind="fireplace", entity_id=f"sensor.{name}"
-            )
-            for name, temp in (("kitchen", kitchen), ("lounge", lounge))
-        ]
-        heat = tracker.update(now, indoor, rooms)
-        offset = tracker.replacement_offset(
-            heat, now, indoor, 18, 2.4, demand, 2, limit
-        )
-        return heat, offset
-
-    cycle(18.5, 18.5, 18.5)
-    cycle(18.5, 22, 18.5)
-    assert cycle(18.6, 23, 18.5)[1] == pytest.approx(0.24)
-    heat, offset = cycle(18.7, 23, 25, demand=-1.5)
-    assert heat.primary_source == "lounge"
-    assert offset == pytest.approx(0.48)
-    assert cycle(18.7, 23, 25, demand=-10)[1] == 0
-    assert cycle(18.7, 23, 25, limit=0)[1] == 0
-    for _ in range(10):
-        cycle(18.7, 23, 25, demand=-1.5)
-    cycle(18.65, 22.8, 24.7, demand=-1.5)
-    cycle(18.65, 22.5, 24, demand=-1.5)
-    heat, offset = cycle(18.6, 22, 23, demand=-1.5)
-    assert heat.afterheat
-    assert offset == pytest.approx(0.24)
-    assert cycle(17.8, 21, 22)[1] == 0
-    assert all(p.recovery_shortfall_c >= 0.19 for p in tracker.profiles.values())
-    assert cycle(17.8, 17.8, 17.8)[1] == 0
-
-
-@pytest.mark.parametrize("limit", [2.5, 3.0, 25.0])
-def test_heps_applies_shared_fireplace_replacement_only_during_neutral_pricing(
-    request, monkeypatch, limit
-):
-    sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
-    sensor._config_entry.options.update(
-        {
-            "heps_external_heat_control_enabled": True,
-            "max_simulated_outdoor_temperature": limit,
-            "external_heat_sources": [
-                {"id": name, "kind": "fireplace", "temp_entity": f"sensor.{name}"}
-                for name in ("kitchen", "lounge")
-            ],
-        }
-    )
-
-    def cycle(indoor, kitchen, lounge, prices):
-        clock[0] += timedelta(minutes=5)
-        _set_intervals(sensor, prices, clock[0])
-        for name, value in (
-            ("indoor", indoor),
-            ("outdoor", 2),
-            ("kitchen", kitchen),
-            ("lounge", lounge),
-        ):
-            states[f"sensor.{name}"] = SimpleNamespace(
-                state=str(value),
-                attributes={},
-                last_reported=clock[0],
-                last_updated=clock[0],
-                last_changed=clock[0],
-            )
-        asyncio.run(sensor.async_update())
-        return sensor.extra_state_attributes
-
-    flat = [1.5] * 40
-    cycle(21, 21, 21, flat)
-    cycle(21, 25, 21, flat)
-    shared = cycle(21.3, 25, 26, flat)
-    assert shared["external_heat_source_activity"] == {
-        "kitchen": "active",
-        "lounge": "active",
-    }
-    if limit < 25:
-        assert sensor.state == limit
-        assert shared["signal_limited"]
-        assert shared["price_offset_c"] == 0
-        if limit == 2.5:
-            assert shared["heps_replacement_offset_c"] == 0
-            assert not sensor._external_heat._replacement_recovery
-        else:
-            assert 0 < shared["heps_replacement_offset_c"] <= 0.25
-        return
-    assert shared["heps_replacement_offset_c"] > 0
-    assert shared["price_offset_c"] == 0
-    braking = cycle(21.4, 25, 26, [5.0] * 8 + [1.0] * 32)
-    assert braking["price_offset_c"] > 0
-    assert braking["heps_replacement_offset_c"] == 0
-    assert set(sensor._external_heat._replacement_recovery) == {"kitchen", "lounge"}
-
-    saved = sensor._external_heat.export_observations()
-    assert all(saved[name]["recovery"] for name in ("kitchen", "lounge"))
-    sensor._config_entry.options["heps_external_heat_control_enabled"] = False
-    passive = cycle(21.4, 25, 26, flat)
-    assert passive["heps_replacement_offset_c"] == 0
-    assert not sensor._external_heat._replacement_recovery
-
-
 @pytest.mark.parametrize("reverse", [True, False])
 def test_fireplace_catchup_and_independent_second_fire(reverse):
     tracker = ExternalHeatTracker()
@@ -1459,7 +1041,6 @@ def test_fireplace_catchup_and_independent_second_fire(reverse):
     # Both rise. The colder room has merely approached the building mean.
     heat = sample(40, 22, 19.9)
     assert heat.source_activity == {"a": "active", "b": "idle"}
-    assert "b" not in heat.fireplace_gains_c
     assert tracker.profiles["b"].episodes == 0
     assert sample(45, 22.3, 20.4).source_activity == {"a": "active", "b": "active"}
 
@@ -1523,7 +1104,7 @@ def test_afterheat_with_and_without_residual_pi_demand(
                 last_updated=now,
                 last_changed=now,
             )
-        _set_intervals(s, [0.5] * (8 - m // 15) + [5] * 8 + [1] * 20, now)
+        _set_intervals(s, [0.5] * (6 - m // 15) + [5] * 8 + [1] * 20, now)
         asyncio.run(s.async_update())
         return s.extra_state_attributes
 
@@ -1534,7 +1115,6 @@ def test_afterheat_with_and_without_residual_pi_demand(
     tail = run(70, 21.2, local)
     assert tail["external_heat_afterheat"] and 0 < tail["external_heat_gain_c"] < 1.5
     assert tail["price_offset_c"] == 0
-    assert tail["heps_replacement_offset_c"] > 0
     assert s._price_plan[0]["planned_action"] == "normal"
     s._config_entry.options["heps_external_heat_control_enabled"] = False
     assert run(75, 21.2, local)["preheat_boost_c"] > 0
@@ -1617,7 +1197,6 @@ def test_heat_spread_does_not_start_or_train_second_fireplace():
             ],
         )
         assert state.source_activity["b"] in ("idle", "unknown")
-        assert "b" not in state.fireplace_gains_c
 
     assert tracker.profiles["a"].episodes == 1
     assert tracker.profiles["b"].episodes == 0
@@ -1665,7 +1244,7 @@ def test_primary_dropout_and_delayed_transport_never_train_secondary():
     report(60, 20, 22.7)
     result = report(61, 20, 22.6)
     assert not result.active and result.learning_inhibited
-    assert not result.fireplace_gains_c
+    assert not result.afterheat and result.source_activity["secondary"] == "unknown"
     report(90, 20, 20)
     assert tracker.profiles["secondary"].episodes == 0
     assert tracker.profiles["primary"].episodes == 0
@@ -1787,7 +1366,6 @@ def test_competing_tail_expires_and_allows_secondary_fire_and_baseline():
             ],
         )
     assert st.source_activity["salon"] == "active"
-    assert "salon" in st.fireplace_gains_c
 
 
 def test_source_uncertain_pauses_thermal_model_without_clamping_pi(
@@ -2092,10 +1670,10 @@ def test_weak_second_fire_with_independent_appliance_status():
 
     ambiguous = observe(False)
     assert ambiguous.source_activity["second:temp"] == "unknown"
-    assert set(ambiguous.fireplace_gains_c) == {"primary"}
+    assert ambiguous.source_activity["primary"] == "active"
+    assert len(ambiguous.heat_curves) == 1
     independent = observe(True)
     assert independent.source_activity["second:temp"] == "active"
-    assert set(independent.fireplace_gains_c) == {"primary", "second:temp"}
     assert len(independent.heat_curves) == 2
 
 

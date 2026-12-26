@@ -269,9 +269,7 @@ def test_empty_zone_and_implicit_defaults_remain_absent(flow):
     assert step(flow, "basic_settings", values)["data"] == flow.entry.options
     adv_defaults = {
         "control_strategy": "base",
-        "heps_thermal_coupling_enabled": False,
-        "heps_solar_planning_enabled": False,
-        "heps_external_heat_control_enabled": False,
+        "heps_external_heat_control_enabled": True,
     }
     assert (
         step(flow, "advanced_optimization", adv_defaults)["data"] == flow.entry.options
@@ -316,33 +314,6 @@ def test_duplicate_and_invalid_weight(flow):
             ]
             == reason
         )
-
-
-def test_calibration_uses_current_unit_and_preserves_unrelated_roles(flow):
-    flow.hass.states["sensor.balance"] = SimpleNamespace(
-        state="-15", attributes={"unit_of_measurement": "°min"}
-    )
-    flow.entry.data["heatpump_observations"] = {
-        "balance": "sensor.balance",
-        "future_role": "sensor.other",
-    }
-    form = step(flow, "basic_settings")
-    assert "-15 °min" in form["description_placeholders"]["balance_reading"]
-    saved = step(
-        flow,
-        "basic_settings",
-        {"calibration": {"deficit_start": -10, "deficit_full": -50}},
-    )
-    obs = saved["data"]["heatpump_observations"]
-    assert obs["balance_unit"] == "°min" and obs["future_role"] == "sensor.other"
-    flow.entry.options.update(saved["data"])
-    step(flow, "basic_settings")
-    assert (
-        step(
-            flow, "basic_settings", {"observations": {"balance": "sensor.replacement"}}
-        )["errors"]["base"]
-        == "clear_calibration"
-    )
 
 
 def test_concurrent_change_including_nested_values(flow):
@@ -660,80 +631,6 @@ def test_old_tenths_evidence_does_not_follow_replacement_receiver(flow):
     assert result["data"]["future_setting"] == {"keep": ["me"]}
 
 
-def test_balance_scaling_round_trip(flow):
-    flow.hass.states["sensor.balance"] = SimpleNamespace(
-        state="-661", attributes={"unit_of_measurement": "°min"}
-    )
-    key = "heatpump_observations"
-    flow.entry.data[key] = {"balance": "sensor.balance"}
-
-    def save(calibration):
-        step(flow, "basic_settings")
-        result = step(flow, "basic_settings", {"calibration": calibration})
-        if "data" in result:
-            flow.entry.options.update(result["data"])
-        return result
-
-    assert key not in save({"balance_scale": 1})["data"]
-    for v in (0, -1, float("inf")):
-        assert save({"balance_scale": v})["errors"]["base"] == "positive_number"
-    assert (
-        save({"balance_scale": 0.1, "deficit_start": -50, "deficit_full": -100})[
-            "data"
-        ][key]["balance_scale"]
-        == 0.1
-    )
-    assert (
-        "-66.1 °min"
-        in step(flow, "basic_settings")["description_placeholders"]["balance_reading"]
-    )
-    assert (
-        save({"balance_scale": 1, "deficit_start": -50, "deficit_full": -100})[
-            "errors"
-        ]["base"]
-        == "clear_calibration"
-    )
-    assert save({})["data"][key]["balance_scale"] == 1
-
-
-@pytest.mark.parametrize("scale", [1.0, None, 0.1])
-def test_balance_reconnect_keeps_legacy_store_separate(flow, scale):
-    key = "heatpump_observations"
-    original = {"balance": "sensor.balance", "compressor": "binary_sensor.comp"}
-    flow.entry.data[key] = original.copy()
-
-    def save(roles, calibration):
-        step(flow, "basic_settings")
-        result = step(
-            flow, "basic_settings", {"observations": roles, "calibration": calibration}
-        )
-        flow.entry.options.update(result["data"])
-        return flow.entry.options[key]
-
-    corrected = save(original, {"balance_scale": 0.1})
-    assert save({"compressor": original["compressor"]}, {}) == {
-        "compressor": original["compressor"]
-    }
-    restored = save(original, {} if scale is None else {"balance_scale": scale})
-    assert restored == {**original, "balance_scale": scale or 1.0}
-    assert (restored == corrected) == (scale == 0.1)
-    assert save(original, {"balance_scale": scale or 1.0}) == restored
-
-
-def test_optional_prerequisite_never_supplies_compressor(flow):
-    step(flow, "basic_settings")
-    roles = {"run_prerequisite": "binary_sensor.circulation"}
-    result = step(flow, "basic_settings", {"observations": roles})
-    assert result["data"]["heatpump_observations"] == roles
-    flow.entry.options.update(result["data"])
-    step(flow, "basic_settings")
-    dup = dict(roles, compressor=roles["run_prerequisite"])
-    assert (
-        step(flow, "basic_settings", {"observations": dup})["errors"]["base"]
-        == "duplicate_sensor"
-    )
-
-
 @pytest.mark.parametrize("value", [-1, 25.5, 10.1, True, float("nan"), "wrong"])
 def test_invalid_signal_limit(flow, value):
     assert (
@@ -761,3 +658,44 @@ def test_retired_option_is_opaque_and_never_offered(flow):
     assert key not in schema_keys(step(flow, "advanced_optimization"))
     result = step(flow, "advanced_optimization", {"control_strategy": "heps"})
     assert result["data"][key] is True
+
+
+def test_comfort_bounds_validation_and_persistence(flow):
+    bad = step(
+        flow,
+        "advanced_optimization",
+        {
+            "control_strategy": "heps",
+            "eco_setback_c": 1.5,
+            "max_comfort_drop_c": 1.0,
+            "max_preheat_rise_c": 1.5,
+        },
+    )
+    assert bad["errors"]["base"] == "eco_exceeds_max_drop"
+
+    saved = step(
+        flow,
+        "advanced_optimization",
+        {
+            "control_strategy": "heps",
+            "eco_setback_c": 0.5,
+            "max_comfort_drop_c": 1.0,
+            "max_preheat_rise_c": 1.5,
+        },
+    )["data"]
+    assert saved["eco_setback_c"] == 0.5
+    assert saved["max_comfort_drop_c"] == 1.0
+    assert saved["max_preheat_rise_c"] == 1.5
+
+    cleared = step(
+        flow,
+        "advanced_optimization",
+        {
+            "control_strategy": "heps",
+            "eco_setback_c": None,
+            "max_comfort_drop_c": None,
+            "max_preheat_rise_c": None,
+        },
+    )["data"]
+    for key in ("eco_setback_c", "max_comfort_drop_c", "max_preheat_rise_c"):
+        assert key not in cleared

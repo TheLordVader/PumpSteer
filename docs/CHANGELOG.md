@@ -15,6 +15,16 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.6.0-beta.1] — Comfort bands, economic preheat and cleanup
+
+- Added optional, user-configurable relative comfort bounds (`eco_setback_c`, `max_comfort_drop_c`, `max_preheat_rise_c`) with two-tier HEPS braking: ordinary expensive periods protect the economic setback floor, while extreme price spikes may use the emergency buffer down to the hard comfort floor.
+- Rebuilt HEPS economic preheating with a 6–12 h horizon, best-block arbitrage selection, realistic storage/COP and forecast-uncertainty discounting, currency-scaled minimum arbitrage margin, and target-based driving that is no longer blocked by a stale negative PI integral.
+- Simplified PI recovery in HEPS so deeply negative integrals unwind faster even after fireplace afterheat ends (without resetting mild steady-state integrals; Base strategy unchanged).
+- Unified `ThermalModel` around uninterrupted idle cooling segments that restart cleanly after brief heat-pump pulses during braking, reducing `thermal_*` state attributes from 36 to 8 while retaining `3.5.0-beta.6` restore compatibility.
+- Removed unused passive diagnostic modules (`response_monitor.py`, `power_response.py`, `heatpump_advice.py`), `thermal_shadow`, and the `replacement_offset` fireplace overlay along with redundant `observations`/`calibration` and opt-in coupling/solar toggles.
+
+---
+
 ## [3.5.0-beta.6] — Control memory validity
 
 - Base and HEPS now renew PI memory only after final temperature validation. An interrupted cycle cannot extend the hold period, including during partial sensor recovery or across another restart.

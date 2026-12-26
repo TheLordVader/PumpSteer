@@ -156,21 +156,6 @@ def test_heps_skips_unused_base_outlook(run, monkeypatch):
     assert not calls
 
 
-def test_response_report_is_available_live_without_recording_the_whole_model(run):
-    run(0)
-    run.sensor._response_summary = {"steps": 7, "pending": True}
-    attrs = run.sensor.extra_state_attributes
-    assert attrs["power_response"]["steps"] == 7
-    recorded = attrs.keys() - run.sensor._unrecorded_attributes
-    assert "power_response" not in recorded
-    assert {
-        "heps_reason",
-        "temperature_sources",
-        "price_offset_c",
-        "pi_i_term",
-    } <= recorded
-
-
 def test_primary_keeps_identity_after_repeated_fallback_boot(run):
     run.sensor._pi.restore_integral(-6)
     run(0)
@@ -359,28 +344,40 @@ def test_restart_retains_only_completed_braking_samples(request, monkeypatch):
 
     sensor, _, clock = request.getfixturevalue("setup_sensor")
     model = sensor._thermal_model
-    model.start_validation_session(clock[0], 21, 2)
-    for m in range(1, 16):
-        model.update_validation_session(
-            clock[0] + timedelta(minutes=m), 21 - m * 0.01, 2
+    for m in range(0, 51, 5):
+        model.observe(
+            active=True,
+            now=clock[0] + timedelta(minutes=m),
+            indoor=21.0 - m * 0.01,
+            outdoor=2.0,
         )
-        model.record_temp(clock[0] + timedelta(minutes=m), 21 - m * 0.01)
-        model.collect_braking_sample(21 - m * 0.01, 2)
-    assert model.end_validation_session(clock[0] + timedelta(minutes=15), 20.85)
-    qualified = model.pending_samples
-    assert qualified > 0
-    model.start_validation_session(clock[0] + timedelta(minutes=16), 20.84, 2)
-    assert model.collect_braking_sample(20.84, 2)
+    model.observe(
+        active=False,
+        now=clock[0] + timedelta(minutes=55),
+        indoor=20.45,
+        outdoor=2.0,
+    )
+    qualified = model.clean_session_count
+    assert qualified == 1
+    # Start an incomplete in-progress segment; restart must retain only completed sessions.
+    model.observe(
+        active=True,
+        now=clock[0] + timedelta(minutes=60),
+        indoor=20.45,
+        outdoor=2.0,
+    )
+    assert model.segment_active is True
     monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
     saved = sensor.extra_restore_state_data.as_dict()
     fresh = PumpSteerSensor(sensor.hass, sensor._config_entry)
     boot(fresh, monkeypatch, saved)
     new = fresh._thermal_model
-    assert new.pending_samples == qualified == model.pending_samples - 1
-    assert not new.validation_session_active
-    new.record_temp(clock[0] + timedelta(hours=2), 20)
-    assert not new.collect_braking_sample(20, 2)
-    assert new.export_braking_samples() == model.export_braking_samples()
+    assert new.clean_session_count == qualified == 1
+    assert new.segment_active is False
+    assert (
+        new.export_state()["thermal_clean_sessions_json"]
+        == model.export_state()["thermal_clean_sessions_json"]
+    )
 
 
 @pytest.mark.parametrize("dropout", ["partial_indoor", "backup_outdoor"])

@@ -16,15 +16,16 @@ from .const import (
     AUX_HEAT_STATUS_ENTITY,
     AUX_TEMP_ENTITY_1,
     AUX_TEMP_ENTITY_2,
+    CONF_ECO_SETBACK_C,
     CONF_EXTERNAL_HEAT_SOURCES,
+    CONF_MAX_COMFORT_DROP_C,
+    CONF_MAX_PREHEAT_RISE_C,
     CONTROL_STRATEGY_OPTION,
     DEFAULT_CONTROL_STRATEGY,
     EXTERNAL_HEAT_KIND_FIREPLACE,
     EXTERNAL_HEAT_KINDS,
     HEATPUMP_POWER_ENTITY,
     HEPS_EXTERNAL_HEAT_CONTROL_OPTION,
-    HEPS_SOLAR_PLANNING_OPTION,
-    HEPS_THERMAL_COUPLING_OPTION,
     NAME_KEYS,
     NAME_OPTIONS,
     NOTIFICATION_COOLDOWN_CHOICES,
@@ -38,9 +39,15 @@ from .const import (
     STRATEGY_BASE,
     STRATEGY_HEPS,
 )
-from .settings import MAX_FAKE_TEMP, SIGNAL_LIMIT, valid_signal_limit
+from .settings import (
+    MAX_COMFORT_DROP_C,
+    MAX_ECO_SETBACK_C,
+    MAX_FAKE_TEMP,
+    MAX_PREHEAT_RISE_C,
+    SIGNAL_LIMIT,
+    valid_signal_limit,
+)
 from .external_heat import normalize_external_heat_sources
-from .heatpump_advice import ROLES, scaled_balance, valid_limits
 from .savings import MAX_KWH_PER_C_HOUR, MIN_KWH_PER_C_HOUR
 from .source_names import source_labels
 from .notify import (
@@ -210,15 +217,6 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         def recipient(key):
             return recipient_selector(self.hass, cfg.get(key))
 
-        roles = dict.fromkeys(ROLES, SENSOR)
-        roles.update(
-            run_prerequisite=entity("binary_sensor"),
-            space_heating=entity("binary_sensor"),
-            auxiliary=entity(["sensor", "binary_sensor"]),
-            compressor=entity(["sensor", "binary_sensor", "switch"]),
-            valve=entity(["sensor", "binary_sensor", "select", "switch", "valve"]),
-            valve_heat_state=TEXT,
-        )
         groups = {
             "basic": {
                 **temperature(INDOOR_KEYS[0], INDOOR_WEIGHT_KEYS[0]),
@@ -241,12 +239,6 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                 "modbus_service": TEXT,
                 "modbus_payload_template": selector({"text": {"multiline": True}}),
                 "modbus_interval_minutes": INTERVAL,
-            },
-            "observations": roles,
-            "calibration": {
-                "balance_scale": number(step="any"),
-                "deficit_start": number(step="any"),
-                "deficit_full": number(step="any"),
             },
             "display": {
                 SHOW_PANEL_OPTION: BOOLEAN,
@@ -288,7 +280,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         groups["room_advanced"] = advanced
         return groups
 
-    def _validate(self, cfg, old, obs, previous):
+    def _validate(self, cfg, old):
         required = (INDOOR_KEYS[0], OUTDOOR_KEYS[0], "electricity_price_entity")
         if cfg.get("price_tomorrow_entity"):
             required += ("price_tomorrow_entity",)
@@ -328,46 +320,6 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                 and (safe_float(cfg[key]) or 0) <= 0
             ):
                 errors[key] = "positive_number"
-        used = set()
-        for role in (*ROLES, "run_prerequisite"):
-            if value := obs.get(role):
-                if value in used and obs != previous:
-                    errors[role] = "duplicate_sensor"
-                used.add(value)
-        limits = ("deficit_start", "deficit_full")
-        if not obs.get("balance"):
-            obs.pop("balance_scale", None)
-        elif (
-            obs["balance"] != previous.get("balance")
-            or "balance_scale" in previous
-            or obs.get("balance_scale", 1) != 1
-        ):
-            # Explicit unity on (re)connection or after a correction must not reopen an
-            # old store trained on uncorrected raw readings.
-            obs["balance_scale"] = safe_float(obs.get("balance_scale", 1.0))
-        else:
-            obs.pop("balance_scale", None)
-        if scaled_balance(1, obs) is None:
-            errors["balance_scale"] = "positive_number"
-        changed = any(
-            obs.get(k) != previous.get(k) for k in ("balance", "balance_scale")
-        )
-        if changed or any(obs.get(k) != previous.get(k) for k in limits):
-            if any(obs.get(k) is not None for k in limits):
-                state = (
-                    self.hass.states.get(obs.get("balance"))
-                    if obs.get("balance")
-                    else None
-                )
-                unit = getattr(state, "attributes", {}).get("unit_of_measurement")
-                if changed and any(previous.get(k) is not None for k in limits):
-                    errors["balance"] = "clear_calibration"
-                elif not unit or not valid_limits(*(obs.get(k) for k in limits)):
-                    errors["deficit_start"] = "invalid_calibration"
-                else:
-                    obs["balance_unit"] = unit
-            else:
-                obs.pop("balance_unit", None)
         return errors
 
     async def async_step_init(self, user_input=None):
@@ -398,7 +350,6 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
     async def async_step_basic_settings(self, user_input=None):
         """Edit Base control sources, outputs, notifications, display, and zones."""
         old = self._current
-        previous = old.get(OBSERVATIONS) or {}
         sections = self._sections(old)
         defaults = {
             SHOW_PANEL_OPTION: False,
@@ -436,12 +387,11 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             user_input = None
         if user_input is not None:
             cfg = dict(old)
-            obs = dict(previous)
             for section, fields in sections.items():
                 if section not in user_input:
                     continue
                 submitted = user_input[section]
-                destination = obs if section in ("observations", "calibration") else cfg
+                destination = cfg
                 for key in fields:
                     value = submitted.get(key)
                     if (
@@ -511,32 +461,15 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                         previous=old,
                     )
                 )
-            errors.update(self._validate(cfg, old, obs, previous))
+            errors.update(self._validate(cfg, old))
             if not errors:
                 if cfg.get("ohmigo_entity") != old.get("ohmigo_entity"):
                     # RC.1 evidence belongs only to the original receiver.
                     cfg.pop("ohmigo_tenths", None)
-                if obs or OBSERVATIONS in old:
-                    cfg[OBSERVATIONS] = obs
                 return self._save_cfg(old, cfg)
         self._opened = deepcopy(old)
         names = source_labels(self.hass, old)
-        balance = (
-            self.hass.states.get(previous["balance"])
-            if previous.get("balance")
-            else None
-        )
-        reading = scaled_balance(getattr(balance, "state", None), previous)
         placeholders = {
-            "balance_reading": " ".join(
-                filter(
-                    None,
-                    [
-                        f"{reading:.12g}" if reading is not None else "—",
-                        getattr(balance, "attributes", {}).get("unit_of_measurement"),
-                    ],
-                )
-            ),
             **{
                 f"room_{i}": (
                     " · " + name if (name := names.get(f"zone_{i}_entity")) else ""
@@ -548,7 +481,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         for section, fields in sections.items():
             items = {}
             for key, field in fields.items():
-                saved = previous if section in ("observations", "calibration") else old
+                saved = old
                 values = (user_input or {}).get(section)
                 value = (
                     values.get(key)
@@ -557,8 +490,6 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                         key, saved.get(key, defaults.get(key))
                     )
                 )
-                if key == "balance_scale" and value is None and not user_input:
-                    value = 1.0
                 if key == NOTIFICATION_COOLDOWN_OPTION and value is not None:
                     value = str(value)
                 desc = {"suggested_value": value} if value not in (None, "") else {}
@@ -587,9 +518,7 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
         defaults = {
             SIGNAL_LIMIT: MAX_FAKE_TEMP,
             CONTROL_STRATEGY_OPTION: DEFAULT_CONTROL_STRATEGY,
-            HEPS_THERMAL_COUPLING_OPTION: False,
-            HEPS_SOLAR_PLANNING_OPTION: False,
-            HEPS_EXTERNAL_HEAT_CONTROL_OPTION: False,
+            HEPS_EXTERNAL_HEAT_CONTROL_OPTION: True,
         }
         fields = {
             SIGNAL_LIMIT: number(
@@ -598,8 +527,15 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
             CONTROL_STRATEGY_OPTION: choice(
                 [STRATEGY_BASE, STRATEGY_HEPS], "control_strategy"
             ),
-            HEPS_THERMAL_COUPLING_OPTION: BOOLEAN,
-            HEPS_SOLAR_PLANNING_OPTION: BOOLEAN,
+            CONF_ECO_SETBACK_C: number(
+                min=0.0, max=MAX_ECO_SETBACK_C, step=0.1, unit_of_measurement="°C"
+            ),
+            CONF_MAX_COMFORT_DROP_C: number(
+                min=0.0, max=MAX_COMFORT_DROP_C, step=0.1, unit_of_measurement="°C"
+            ),
+            CONF_MAX_PREHEAT_RISE_C: number(
+                min=0.0, max=MAX_PREHEAT_RISE_C, step=0.1, unit_of_measurement="°C"
+            ),
             HEPS_EXTERNAL_HEAT_CONTROL_OPTION: BOOLEAN,
             SOLAR_RADIATION_ENTITY: SENSOR,
             HEATPUMP_POWER_ENTITY: SENSOR,
@@ -631,6 +567,14 @@ class PumpSteerOptionsFlowHandler(config_entries.OptionsFlow):
                     errors[SIGNAL_LIMIT] = "invalid_signal_limit"
                 elif cfg[SIGNAL_LIMIT] == MAX_FAKE_TEMP:
                     cfg.pop(SIGNAL_LIMIT)
+            eco_val = safe_float(cfg.get(CONF_ECO_SETBACK_C))
+            max_drop_val = safe_float(cfg.get(CONF_MAX_COMFORT_DROP_C))
+            if (
+                eco_val is not None
+                and max_drop_val is not None
+                and eco_val > max_drop_val
+            ):
+                errors[CONF_ECO_SETBACK_C] = "eco_exceeds_max_drop"
             if not errors:
                 return self._save_cfg(old, cfg)
         self._opened_advanced = deepcopy(old)

@@ -1729,38 +1729,11 @@ class PumpSteerPanel extends HTMLElement {
     const rows = [...present, ...unknown].map(({name, label}) =>
       `<li><strong>${esc(name)}</strong><span>${label}</span></li>`).join("");
     const enabled = a.heps_external_heat_control_enabled === true;
-    const offset = enabled ? num(a.heps_replacement_offset_c) : null;
-    const applied = offset > 0;
-    if (!rows && !applied) {
+    if (!rows) {
       return `<div class="hero-heat idle">${this._icon("fire")}<span>${t.optExtHeat} · ${t.heroHeat.idle}</span></div>`;
     }
-    let impact = applied
-      ? `<strong>${t.heroHeat.applied}</strong><span>${this._replacementTemperature(offset)} · ${t.heroHeat.rounding}</span>`
-      : `<span>${enabled ? t.heroHeat.pending : t.heroHeat.observe}</span>`;
-    if (enabled && offset !== null && a.control_strategy === "heps") {
-      const sv = this._lang.startsWith("sv");
-      const reasons = {
-        pi: sv ? "PI täcker redan bidraget" : "PI already covers the contribution",
-        spread: sv ? "Ingen ny uppgång i viktad innetemperatur" : "No new rise in weighted indoor temperature",
-        comfort: sv ? "Komfortmarginal saknas" : "No comfort margin",
-        price: sv ? "Prisstyrningen har företräde" : "Price control takes priority",
-        limit: sv ? "Styrgräns eller otillräckligt underlag" : "Control limit or insufficient data",
-        no_source: sv ? "Ingen kvalificerad eldstad" : "No qualifying fireplace",
-      };
-      const reason = Object.hasOwn(reasons, a.heps_replacement_reason) && reasons[a.heps_replacement_reason];
-      if (!applied && reason) impact = `<span>${sv ? "Inget extra tillägg" : "No additional adjustment"} · ${reason}</span>`;
-      const real = num(a.outdoor_temperature), sent = num(a.fake_outdoor_temperature), demand = num(a.heating_demand_c);
-      if (real !== null && sent !== null && demand !== null) {
-        const net = Math.round((sent - real) * 10) / 10;
-        const pi = (num(a.preheat_boost_c) ?? 0) - demand;
-        const price = num(a.price_offset_c);
-        const priceText = price ? ` · ${sv ? "pris" : "price"} ${this._replacementTemperature(price)}` : "";
-        const label = net > 0 ? (sv ? "Värmedämpning" : "Heating reduction") :
-          net < 0 ? (sv ? "Ökat värmebehov" : "Heating increase") : "Neutral";
-        impact = `<strong>${label} · ${sv ? "utesignal" : "outdoor signal"} ${this._replacementTemperature(net)}</strong><span>PI ${this._replacementTemperature(pi)}${priceText} · ${sv ? "eldstad" : "fireplace"} ${this._replacementTemperature(offset)}</span>${impact}`;
-      }
-    }
-    return `<div class="hero-heat${present.length ? " has-heat" : ""}${applied ? " is-applied" : ""}">
+    const impact = `<span>${enabled ? t.heroHeat.pending : t.heroHeat.observe}</span>`;
+    return `<div class="hero-heat${present.length ? " has-heat" : ""}">
       ${this._icon("fire")}
       <div>
         <h3>${t.optExtHeat}</h3>
@@ -1887,24 +1860,21 @@ class PumpSteerPanel extends HTMLElement {
   _learning(a, cfg) {
     const t = this._t;
     const confidence = num(a.thermal_confidence_percent);
-    const mae = num(a.thermal_prediction_mae_c);
     const isHeps = (a.control_strategy ? a.control_strategy === "heps" : cfg?.control_strategy === "heps") || !!a.heps_reason;
     const preheatEnabled = a.heps_preheat_enabled ?? a.preheat_enabled ?? (this._state("preheat")?.state === "on");
     const preheatActive = a.heps_preheat_active === true || a.mode === "preheating";
     const preheatText = !preheatEnabled
       ? t.hepsPreheatOff
       : (preheatActive ? t.hepsPreheatActive : t.hepsPreheatStandby);
-    const tauVal = num(a.thermal_tau_learned_hours);
-    const couplingOn = a.heps_thermal_coupling_enabled ?? (cfg?.heps_thermal_coupling_enabled === true);
-    const solarOn = a.heps_solar_planning_enabled ?? (cfg?.heps_solar_planning_enabled === true);
+    const tauVal = num(a.thermal_tau_hours ?? a.heps_tau_active_hours);
     const extOn = a.heps_external_heat_control_enabled ?? (cfg?.heps_external_heat_control_enabled === true);
     const stageKey = a.heps_thermal_stage || (a.heps_thermal_active ? "influencing" : (a.thermal_tau_valid ? "learning" : "observing"));
     const stageTxt = t.thermalStages?.[stageKey] || stageKey;
-    const influencesTxt = [
-      `${t.optThermal}: ${a.heps_thermal_active ? t.optActive : (couplingOn ? stageTxt : t.optPassive)}`,
-      `${t.optSolar}: ${solarOn ? t.optEnabled : t.optPassive}`,
-      `${t.optExtHeat}: ${extOn ? t.optEnabled : t.optPassive}`,
-    ].join(" · ");
+    const sv = this._lang.startsWith("sv");
+    const comfortBand = isHeps && num(a.eco_floor_c) !== null && num(a.comfort_floor_c) !== null
+      ? this._stat(sv ? "Komfortband (min / eko / mål / max)" : "Comfort band (min / eco / target / max)",
+          `${this._temp(a.comfort_floor_c)} / ${this._temp(a.eco_floor_c)} / ${this._temp(a.target_temperature)} / ${this._temp(a.preheat_ceiling_c)}`)
+      : "";
     const couplingTxt = a.heps_thermal_active
       ? t.thermalCouplingActive
       : t.thermalCouplingPassive;
@@ -1916,10 +1886,8 @@ class PumpSteerPanel extends HTMLElement {
           `${esc(a.external_heat_source_name || a.external_heat_source || "–")}${num(a.external_heat_gain_c) !== null ? ` (+${this._fmt(a.external_heat_gain_c, 1)} °C)` : ""}${extBasisTxt ? ` · ${esc(extBasisTxt)}` : ""}`
         )
       : (extBasisTxt ? this._stat(t.extBasisLabel, esc(extBasisTxt)) : "");
-    const replacementTxt = extOn && num(a.heps_replacement_offset_c) !== null
-      ? this._stat(t.replacementLabel, this._replacementTemperature(num(a.heps_replacement_offset_c))) : "";
     const hepsBlock = isHeps
-      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${couplingTxt}</p>${this._stat(t.thermalStageLabel, esc(stageTxt))}${this._stat(t.hepsInfluenceLabel, esc(influencesTxt))}${replacementTxt}${extActiveTxt}`
+      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${couplingTxt}</p>${comfortBand}${this._stat(t.thermalStageLabel, esc(stageTxt))}${this._stat(t.optExtHeat, extOn ? t.optEnabled : t.optPassive)}${extActiveTxt}`
       : "";
     const strategy = isHeps ? t.hepsLabel : "Base";
     const quality = confidence === null ? t.waitingEvidence : `${t.confidence} ${this._fmt(confidence, 0)} %`;
@@ -1928,8 +1896,7 @@ class PumpSteerPanel extends HTMLElement {
       `${hepsBlock}<h3>${t.thermalModel}</h3><p class="small muted">${t.thermalHelp}</p>
        ${this._stat(t.confidence, confidence !== null ? `${this._fmt(confidence, 0)} %` : "–")}
        ${isHeps && tauVal !== null ? this._stat(t.thermalTau, `${this._fmt(tauVal, 1)} h${a.thermal_tau_valid ? " ✓" : ""}`) : ""}
-       ${mae !== null ? this._stat(t.maeLabel, `${this._fmt(mae, 2)} °C`) : ""}
-       ${this._stat(t.sessions, this._fmt(a.thermal_validated_sessions, 0))}`, "chart-timeline-variant");
+       ${this._stat(t.sessions, this._fmt(a.thermal_clean_sessions, 0))}`, "chart-timeline-variant");
   }
 
   _technical(ctrl, a, mode) {
@@ -1949,8 +1916,7 @@ class PumpSteerPanel extends HTMLElement {
       : "";
     const body = this._stat(t.recentDecision, esc(updated)) + this._stat(t.status, esc(this._statusText(a) || "–"))
       + (outdoor !== null && signal !== null ? this._stat(t.temperatureDiff, delta(signal - outdoor)) : "")
-      + hepsStats
-      + this._pumpReport(a.heatpump_advice);
+      + hepsStats;
     return this._details("technical", t.tech, "", body, "pulse");
   }
 
@@ -2269,10 +2235,9 @@ class PumpSteerPanel extends HTMLElement {
     if (!a || a.restored || ["unknown","unavailable"].includes(ctrl.state)) return {};
     // Never serialize free text, entity IDs, raw attributes, templates or service data.
     const keys = ["indoor_temperature","target_temperature","outdoor_temperature","fake_outdoor_temperature",
-      "signal_limited","signal_limit_c","heps_replacement_reason","preheat_boost_c","heating_demand_c","pi_p_term","pi_i_term","price_offset_c","heps_applied_strength","heps_replacement_offset_c",
-      "thermal_learning_sessions","thermal_validated_sessions","thermal_confidence_percent",
-      "thermal_prediction_mae_c","thermal_validation_mean_drop_c","thermal_validation_drop_count",
-      "thermal_relative_prediction_error","thermal_expected_drop_c_per_hour"];
+      "signal_limited","signal_limit_c","preheat_boost_c","heating_demand_c","pi_p_term","pi_i_term","price_offset_c","heps_applied_strength",
+      "eco_floor_c","comfort_floor_c","active_comfort_floor_c","preheat_ceiling_c",
+      "thermal_k","thermal_tau_hours","thermal_tau_prior_hours","thermal_clean_sessions","thermal_confidence_percent"];
     const data = Object.fromEntries(keys.filter(k => Number.isFinite(a[k])).map(k => [k,a[k]]));
     const r = a.ohmigo_resolution;
     if (["compatible","legacy","initializing","unavailable","metadata_lost","step","unit","bounds","range"].includes(r?.status)) {
@@ -2283,38 +2248,7 @@ class PumpSteerPanel extends HTMLElement {
     }
     if (Object.hasOwn(this._t.modes,a.mode) && typeof a.mode === "string") data.mode = a.mode;
     if (["base","heps"].includes(a.control_strategy)) data.control_strategy = a.control_strategy;
-    for (const h of [60,120,180]) {
-      const row = a.thermal_shadow?.[h];
-      if (typeof row?.status !== "string" || !Object.hasOwn(this._t.forecastState,row.status)) continue;
-      const summary = {status:row.status};
-      if (["weather_profile","constant"].includes(row.source)) summary.source = row.source;
-      for (const k of ["completed","interrupted","unavailable","predicted_indoor_c","predicted_c",
-        "actual_c","elapsed_min","error_c","mae_c","bias_c","reference_mae_c","skill"]) {
-        if (Number.isFinite(row[k])) summary[k] = row[k];
-      }
-      (data.thermal_shadow ??= {})[h] = summary;
-    }
     return data;
-  }
-
-  _thermalForecast(data) {
-    const t = this._t;
-    if (!data.thermal_shadow) return "";
-    const rows = [60,120,180].map(h => {
-      const row = data.thermal_shadow[h];
-      if (!row) return "";
-      const predicted = row.predicted_indoor_c;
-      const temperature = Number.isFinite(predicted) && ["pending","complete"].includes(row.status)
-        ? " · " + this._fmt(predicted,2) + " °C" : "";
-      const error = row.status === "complete" && Number.isFinite(row.error_c)
-        ? " · " + t.dropError + " " + this._fmt(row.error_c,2) + " °C" : "";
-      return this._stat(h + " min", esc(t.forecastState[row.status] + temperature + error));
-    }).join("");
-    return `<section class="card"><h2>${t.shadowTitle}</h2><p class="muted">${t.shadowHelp}</p>
-      ${rows}
-      ${Number.isFinite(data.thermal_expected_drop_c_per_hour) ? this._stat(t.dropRate, this._fmt(data.thermal_expected_drop_c_per_hour,3) + " °C/h") : ""}
-      ${Number.isFinite(data.thermal_relative_prediction_error) ? this._stat(t.relativeError, this._fmt(data.thermal_relative_prediction_error*100,0) + " %") : ""}
-      </section>`;
   }
 
   _ohmigoStatus(r) {
@@ -2406,11 +2340,9 @@ class PumpSteerPanel extends HTMLElement {
       ${this._stat(t.comfort,this._temp(data.indoor_temperature))}${this._stat(t.activeTarget,this._temp(data.target_temperature))}
       ${this._stat(t.proportional,this._temp(data.pi_p_term))}${this._stat(t.integral,this._temp(data.pi_i_term))}
       ${this._stat(t.priceOffset,this._temp(data.price_offset_c))}
-      ${this._stat(t.verified,esc(data.thermal_validated_sessions ?? "–"))}
+      ${this._stat(t.verified,esc(data.thermal_clean_sessions ?? "–"))}
       <button class="btn" data-action="download-debug">${t.download}</button></section>
       ${this._ohmigoCard(data)}
-      ${this._thermalForecast(data)}
-      ${this._responseCard(a.power_response)}
       <div class="technical">${this._technical(ctrl,a,data.mode || "unknown")}</div>`;
   }
 

@@ -3,11 +3,7 @@ from typing import Final, List
 
 _LOGGER = logging.getLogger(__name__)
 
-PUMPSTEER_VERSION: Final[str] = "3.5.0-beta.6"
-
-# Passive forecasts follow upstream. Allow two minutes of polling jitter.
-THERMAL_SHADOW_HORIZONS: Final = (60, 120, 180)
-THERMAL_SHADOW_TOLERANCE_MINUTES: Final[int] = 2
+PUMPSTEER_VERSION: Final[str] = "3.6.0-beta.1"
 
 # Retain the Base startup grace before accepting already-live temperatures.
 STARTUP_REPORT_GRACE_MINUTES: Final[int] = 5
@@ -64,6 +60,71 @@ COMFORT_FLOOR_BY_AGGRESSIVENESS: Final[List[float]] = [
     2.0,  # 4 — aggressive
     3.0,  # 5 — maximum saving, can get cold
 ]
+
+# Preferred temporary economic setback during normal expensive periods (°C below target).
+# The hard COMFORT_FLOOR / max_comfort_drop_c is reserved for extreme price spikes.
+ECO_SETBACK_BY_AGGRESSIVENESS: Final[List[float]] = [
+    0.0,  # 0 — pure PI, no price logic
+    0.3,  # 1 — very gentle
+    0.5,  # 2 — mild
+    0.8,  # 3 — balanced
+    1.2,  # 4 — aggressive
+    1.8,  # 5 — maximum saving
+]
+
+MAX_ECO_SETBACK_C: Final[float] = 4.0
+MAX_COMFORT_DROP_C: Final[float] = 5.0
+MAX_PREHEAT_RISE_C: Final[float] = 4.0
+
+
+def _finite_float(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    f = float(value)
+    return f if f == f and f not in (float("inf"), float("-inf")) else None
+
+
+def resolve_comfort_band(
+    cfg: dict, target: float, aggressiveness: int
+) -> tuple[float, float, float, float, bool]:
+    """Return (eco_floor, hard_floor, preheat_ceiling, preheat_headroom, custom_active).
+
+    All user overrides are relative °C margins from ``target`` so the comfort
+    band follows changes to ``target_temperature`` and holiday mode seamlessly.
+    """
+    agg = max(0, min(5, int(aggressiveness)))
+    if agg == 0:
+        return target, target, target, 0.0, False
+
+    raw_hard = _finite_float(cfg.get("max_comfort_drop_c"))
+    raw_eco = _finite_float(cfg.get("eco_setback_c"))
+    raw_pre = _finite_float(cfg.get("max_preheat_rise_c"))
+    custom = any(v is not None for v in (raw_hard, raw_eco, raw_pre))
+
+    hard_drop = (
+        max(0.0, min(MAX_COMFORT_DROP_C, raw_hard))
+        if raw_hard is not None
+        else COMFORT_FLOOR_BY_AGGRESSIVENESS[agg]
+    )
+    eco_drop = (
+        max(0.0, min(MAX_ECO_SETBACK_C, raw_eco))
+        if raw_eco is not None
+        else ECO_SETBACK_BY_AGGRESSIVENESS[agg]
+    )
+    eco_drop = min(eco_drop, hard_drop)
+    preheat_rise = (
+        max(0.0, min(MAX_PREHEAT_RISE_C, raw_pre))
+        if raw_pre is not None
+        else PREHEAT_HEADROOM_BY_AGGRESSIVENESS[agg]
+    )
+    return (
+        target - eco_drop,
+        target - hard_drop,
+        target + preheat_rise,
+        preheat_rise,
+        custom,
+    )
+
 
 # === BRAKE TARGET OFFSET ===
 # Full-brake target:
@@ -150,6 +211,8 @@ def validate_core_settings() -> None:
         errors.append("MIN_FAKE_TEMP must be less than MAX_FAKE_TEMP")
     if len(COMFORT_FLOOR_BY_AGGRESSIVENESS) != 6:
         errors.append("COMFORT_FLOOR_BY_AGGRESSIVENESS must have 6 entries (0-5)")
+    if len(ECO_SETBACK_BY_AGGRESSIVENESS) != 6:
+        errors.append("ECO_SETBACK_BY_AGGRESSIVENESS must have 6 entries (0-5)")
     if len(PREHEAT_HEADROOM_BY_AGGRESSIVENESS) != 6:
         errors.append("PREHEAT_HEADROOM_BY_AGGRESSIVENESS must have 6 entries (0-5)")
     if any(value < 0 for value in PREHEAT_HEADROOM_BY_AGGRESSIVENESS):
