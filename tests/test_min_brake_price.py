@@ -119,7 +119,7 @@ def test_external_relief_without_price_brake(request, monkeypatch):
         min_brake_price=1.0,
         heps_external_heat_control_enabled=True,
         external_heat_sources=[
-            dict(id="hp", kind="aux_heatpump", power_entity="sensor.aux")
+            dict(id="fire", kind="fireplace", power_entity="sensor.aux")
         ],
     )
     d["sensor.aux"] = SimpleNamespace(

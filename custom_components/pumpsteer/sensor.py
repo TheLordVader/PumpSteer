@@ -1039,8 +1039,7 @@ class PumpSteerSensor(RestoreEntity):
             if self._get_external_heat_sources(cfg):
                 observed = self._read_external_heat_state(cfg, now, indoor)
                 external_heat_observed = (
-                    observed.active
-                    or observed.uncertain_heat
+                    observed.learning_inhibited
                     or self._external_heat.awaiting_observations
                 )
                 external_afterheat_observed = (

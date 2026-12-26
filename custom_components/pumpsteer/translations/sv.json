@@ -210,7 +210,7 @@
           "control_strategy": "Base bromsar när priset är högt i förhållande till övriga priser. HEPS väger även in priset när värmen behöver tas igen. Båda använder samma komfortmål.",
           "heps_thermal_coupling_enabled": "När detta är av observerar Thermal Intelligence passivt medan HEPS använder inställd tröghet.",
           "heps_solar_planning_enabled": "Aktivera för att väga in väntad solvärme vid planering. Annars används solinformationen endast vid bedömning av avsvalningen.",
-          "heps_external_heat_control_enabled": "Tillåt HEPS att minska ordinarie värme vid tillskott och ta hänsyn till eftervärme vid planering. Källorna observeras bara. Avstängt innebär enbart observation.",
+          "heps_external_heat_control_enabled": "Tillåt HEPS att ta hänsyn till eldning och eftervärme. Elvärme används bara för observation och inlärningsskydd. PumpSteer styr aldrig dessa källor.",
           "solar_radiation_entity": "Utan givare uppskattas solinstrålningen från plats, tid och prognostiserad molnighet. En snötäckt givare kan visa för lite. Vid inlärning används även prognosen för att upptäcka solvärme.",
           "heatpump_power_entity": "Frivillig elmätning för värmepumpen. Hjälper modellen att skilja avsvalning från pågående värmeproduktion.",
           "max_simulated_outdoor_temperature": "Gäller aktiv reglering (0–25 °C i halva grader, standard 25). Välj en individuell marginal under pumpens automatiska värmestopp. PumpSteers sommarlägesgräns styr när verklig utetemperatur skickas vidare. Sommar- och säkerhetsläge går förbi taket. Ett fast tak garanterar inte cirkulation.",

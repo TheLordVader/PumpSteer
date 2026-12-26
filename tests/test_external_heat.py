@@ -31,7 +31,7 @@ from custom_components.pumpsteer.sensor import PumpSteerSensor
 from custom_components.pumpsteer.thermal_model import ThermalModel
 
 
-def test_llvp_crankcase_heater_filtered_and_heating_learned():
+def test_llvp_crankcase_heater_filtered_and_heat_observed_only():
     tracker = ExternalHeatTracker()
     t0 = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
 
@@ -55,7 +55,7 @@ def test_llvp_crankcase_heater_filtered_and_heating_learned():
     assert st_off.learning_inhibited is False
     assert st_off.sensor_health["sensor.aux_hp_power"] == "ok"
 
-    # Active heating at 1315 W across 40 min -> triggers active, then short ~15m tail after shutoff
+    # Active heating at 1315 W across 40 min -> observe without training
     for m in range(5, 45, 5):
         st_on = tracker.update(
             t0 + timedelta(minutes=m),
@@ -73,7 +73,7 @@ def test_llvp_crankcase_heater_filtered_and_heating_learned():
         )
         assert st_on.active is True
         assert st_on.learning_inhibited is True
-        assert st_on.estimated_gain_c > 1.0
+        assert st_on.estimated_gain_c == 0 and not st_on.control_guard
 
     # Turn off -> air-to-air heat pump (LLVP) emits NO synthetic 15-min afterheat tail
     st_tail = tracker.update(
@@ -94,13 +94,7 @@ def test_llvp_crankcase_heater_filtered_and_heating_learned():
     assert st_tail.afterheat is False
     assert st_tail.afterheat_half_life_hours == 0.0
     assert st_tail.estimated_gain_c == 0.0
-    assert st_tail.primary_profile_basis == "partial_learned"
-
-    prof = tracker.profiles["sensor.aux_hp_power"]
-    assert prof.episodes == 1
-    assert prof.profile_basis == "partial_learned"
-    assert prof.typical_peak_kw == pytest.approx(1.315, abs=0.01)
-    assert prof.afterheat_half_life_min == 0.0
+    assert not tracker.profiles
 
 
 def test_frozen_sensor_and_mid_firing_dropout_handled_gracefully():
@@ -841,7 +835,7 @@ def test_aux_classification_strict_precedence_and_per_signal_freshness():
     assert st_setpoint_only.learning_inhibited is False
     assert st_setpoint_only.primary_profile_basis == "heuristic_default"
 
-    # 2. Explicit fresh hvac_action="idle" overrides stale or anomalous high power (900 W)
+    # 2. Idle can be inferred from thermostat demand despite sustained power
     st_idle_override = tracker.update(
         t0 + timedelta(minutes=5),
         indoor_temp=20.0,
@@ -858,7 +852,8 @@ def test_aux_classification_strict_precedence_and_per_signal_freshness():
             )
         ],
     )
-    assert st_idle_override.active is False
+    assert st_idle_override.active and st_idle_override.learning_inhibited
+    assert st_idle_override.sensor_health["llvp_1"] == "conflict"
 
     # 3. Fresh non-active climate status (age=60s) must NOT keep a 5h-old power spike (900W) alive
     st_stale_power = tracker.update(
@@ -928,9 +923,6 @@ def test_two_channels_share_one_gain_and_keep_independent_learning(monkeypatch):
     monkeypatch.setattr(
         tracker, "_update_room", lambda *args: ("ok", True, False, 2, 1, 1)
     )
-    monkeypatch.setattr(
-        tracker, "_update_aux", lambda *args: ("ok", True, False, 1, 1, 1)
-    )
     result = tracker.update(
         datetime.now(timezone.utc),
         20,
@@ -940,12 +932,14 @@ def test_two_channels_share_one_gain_and_keep_independent_learning(monkeypatch):
             )
         ],
         [
-            AuxApplianceReading("stove", source_kind="fireplace"),
-            AuxApplianceReading("second"),
+            AuxApplianceReading(
+                "stove", power_w=300, active_binary=True, source_kind="fireplace"
+            ),
+            AuxApplianceReading("second", power_w=2000),
         ],
     )
-    assert result.estimated_gain_c == 3
-    assert result.heat_curves == ((1, 1), (2, 1))
+    assert result.estimated_gain_c == 2
+    assert result.heat_curves == ((2, 1),)
     assert result.source_profile_basis[channel] == "learned"
     assert result.source_profile_basis["stove"] == "heuristic_default"
     assert result.source_activity == {
@@ -2208,3 +2202,77 @@ def test_post_competing_cooldown_restores_clean_profile_learning_and_blocks_smal
     for minute, temp in ((200, 20.0), (220, 23.0), (260, 21.5), (320, 20.1)):
         report(minute, 20.0, temp)
     assert tracker.profiles["b"].episodes == 1
+
+
+@pytest.mark.parametrize(
+    "mode,action,watts,active,inhibit",
+    [
+        ("heat", "idle", 516, True, True),
+        ("heat", "heating", 9, False, False),
+        ("off", "off", 520, False, True),
+        ("cool", "cooling", 510, False, True),
+        ("dry", "drying", None, False, True),
+        ("heat", "idle", 43, False, False),
+        ("heat", "heating", None, True, True),
+        (None, None, 580, True, True),
+    ],
+)
+def test_appliance_evidence_is_passive(mode, action, watts, active, inhibit):
+    t = ExternalHeatTracker()
+    s = t.update(
+        datetime.now(timezone.utc),
+        18,
+        aux_sources=[
+            AuxApplianceReading(
+                "unit", power_w=watts, climate_state=mode, hvac_action=action
+            )
+        ],
+    )
+    assert s.active is active and s.learning_inhibited is inhibit
+    assert not s.control_guard and not s.controllable_heat
+    assert not s.heat_curves and s.estimated_gain_c == 0
+    assert not t.profiles
+
+
+@pytest.mark.parametrize("kind", ["aux_heatpump", "other"])
+def test_fire_and_tail_are_independent_of_electricity(kind):
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    fire, both = ExternalHeatTracker(), ExternalHeatTracker()
+    phases = set()
+    for m in range(151):
+        room = RoomSourceReading(
+            "stove",
+            20 if m < 10 or m > 100 else 25 if m < 55 else 21,
+            0,
+            0,
+            source_kind="fireplace",
+        )
+        args = (now + timedelta(minutes=m), 20, [room])
+        a = fire.update(*args)
+        b = both.update(
+            *args,
+            aux_sources=[
+                AuxApplianceReading(
+                    "unit",
+                    power_w=550,
+                    climate_state="heat",
+                    hvac_action="idle",
+                    source_kind=kind,
+                )
+            ],
+        )
+        phases.add(b.source_activity["stove"])
+        assert b.source_activity["unit"] == "active" and b.learning_inhibited
+        for key in (
+            "control_guard",
+            "controllable_heat",
+            "afterheat",
+            "heat_curves",
+            "estimated_gain_c",
+            "estimated_remaining_hours",
+            "uncertain_heat",
+        ):
+            assert getattr(a, key) == getattr(b, key)
+    assert {"active", "afterheat"} <= phases
+    assert fire.export_profiles() == both.export_profiles()
+    assert both.profiles["stove"].episodes > 0

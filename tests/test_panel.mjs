@@ -891,3 +891,15 @@ test("the price floor explains a normal cycle in both languages", () => {
     assert.ok(explanation.includes(language==="sv" ? "bromsgräns" : "braking threshold"));
   }
 });
+
+test("electrical heat is observation only even with fireplace control enabled", () => {
+  for (const language of ["sv", "en"]) {
+    const {p} = panel(language);
+    const html = p._heroHeat({
+      heps_external_heat_control_enabled: true, external_heat_source_activity: {hp:"active"},
+      external_heat_relief_c: 0
+    }, {external_heat_sources: [{id:"hp", name:"Aux", kind:"aux_heatpump"}]});
+    assert.ok(html.includes(language === "sv" ? "Endast observation" : "Observation only"));
+    assert.doesNotMatch(html, /is-applied/);
+  }
+});

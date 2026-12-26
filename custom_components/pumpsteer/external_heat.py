@@ -331,6 +331,11 @@ class ExternalHeatState:
     uncertain_heat: bool = False
     cost_kind: str = "none"
 
+    @property
+    def controllable_heat(self) -> bool:
+        """Only attributed room heat can modify an economic decision."""
+        return self.active and self.control_guard
+
 
 NEUTRAL_EXTERNAL_HEAT_STATE = ExternalHeatState(
     active=False,
@@ -375,12 +380,11 @@ class _RoomTrackerState:
 
 
 @dataclass
-class _AuxTrackerState:
+class _StoveState:
     active: bool = False
     start_ts: Optional[float] = None
     observed_idle: bool = False
     peak_kw: float = 0.0
-    afterheat_until_ts: Optional[float] = None
 
 
 class ExternalHeatTracker:
@@ -393,7 +397,7 @@ class ExternalHeatTracker:
         self._indoor_identity = None
         self._profiles: dict[str, ExternalSourceProfile] = {}
         self._rooms: dict[str, _RoomTrackerState] = {}
-        self._aux: dict[str, _AuxTrackerState] = {}
+        self._stoves: dict[str, _StoveState] = {}
 
     @property
     def profiles(self) -> dict[str, ExternalSourceProfile]:
@@ -408,7 +412,7 @@ class ExternalHeatTracker:
             self._profiles.pop(victim, None)
             self._rooms.pop(victim, None)
             self._replacement_recovery.pop(victim, None)
-            self._aux.pop(victim, None)
+            self._stoves.pop(victim, None)
 
     def _get_profile(self, source_id: str, source_kind: str) -> ExternalSourceProfile:
         prof = self._profiles.get(source_id)
@@ -417,7 +421,7 @@ class ExternalHeatTracker:
                 self._evict_if_full()
             else:
                 self._rooms.pop(source_id, None)
-                self._aux.pop(source_id, None)
+                self._stoves.pop(source_id, None)
             default_hl = (
                 _LLVP_DEFAULT_TAIL_MINUTES
                 if source_kind == "aux_heatpump"
@@ -652,6 +656,11 @@ class ExternalHeatTracker:
         self, prof: ExternalSourceProfile, ep: _RoomEpisode, end_ts: float
     ) -> None:
         dur_min = (end_ts - ep.start_ts) / 60.0
+        if prof.source_kind in (
+            EXTERNAL_HEAT_KIND_OTHER,
+            EXTERNAL_HEAT_KIND_AUX_HEATPUMP,
+        ):
+            return
         if ep.interrupted or dur_min < 20.0 or ep.peak_excess < 0.8:
             return
         firing_dur_min = max(15.0, (ep.peak_ts - ep.start_ts) / 60.0 + 10.0)
@@ -973,8 +982,10 @@ class ExternalHeatTracker:
         return "ok", False, True, round(gain_c, 2), round(rem_h, 2), round(hl_h, 2)
 
     @staticmethod
-    def _classify_aux_reading(r: AuxApplianceReading) -> tuple[bool, bool]:
-        """Return (heating_now, any_active_signal_stale) with per-signal age & precedence."""
+    def _classify_aux_reading(r: AuxApplianceReading) -> tuple[bool, str]:
+        """Classify activity for observation. Electrical input is not delivered heat."""
+        if not r.valid:
+            return False, "unavailable"
         c_state = (r.climate_state or "").strip().lower()
         h_act = (r.hvac_action or "").strip().lower()
 
@@ -1006,116 +1017,76 @@ class ExternalHeatTracker:
         status_stale = (r.active_binary is True) and (
             s_age > _APPLIANCE_STATE_STALE_SECONDS
         )
-        any_stale = power_stale or climate_stale or status_stale
-
-        # Explicit non-heating hvac_action (idle/standby/off/cool/fan) or off climate
-        # state without heating hvac_action takes strict precedence over raw power.
-        if h_act in _HVAC_EXPLICIT_NON_HEATING or (
-            c_state in _CLIMATE_EXPLICIT_OFF and h_act not in _HVAC_ACTIVE_HEATING
+        powered = power_over_thr and not power_stale
+        low = (
+            power_finite
+            and not power_over_thr
+            and p_age <= _APPLIANCE_POWER_STALE_SECONDS
+        )
+        requested = h_act in _HVAC_ACTIVE_HEATING or (
+            r.active_binary is True and not status_stale
+        )
+        # Some integrations derive idle from the rounded room temperature.
+        idle_in_heat = c_state == "heat" and h_act == "idle"
+        if h_act in ("cooling", "drying"):
+            return False, "non_heating"
+        if c_state in _CLIMATE_EXPLICIT_OFF or (
+            h_act in _HVAC_EXPLICIT_NON_HEATING and not idle_in_heat
         ):
-            return False, any_stale
+            return False, "conflict" if powered or requested else "ok"
+        if (
+            powered
+            and r.active_binary is False
+            and s_age <= _APPLIANCE_STATE_STALE_SECONDS
+        ):
+            return False, "conflict"
+        if powered and idle_in_heat:
+            return True, "conflict"
+        if low:
+            return False, "ok"
+        active = powered or (requested and not idle_in_heat)
+        return active, "stale" if power_stale or climate_stale or status_stale else "ok"
 
-        # climate_state="heat"/"auto"/"heat_cool" alone without hvac_action="heating"
-        # only proves a configured setpoint mode, never active heat delivery.
-        # Similarly, a fresh power meter reading below threshold overrides a stuck or
-        # fan-only hvac_action="heating" state (e.g. standby/fan draw ~10 W).
-        power_fresh = power_finite and p_age <= _APPLIANCE_POWER_STALE_SECONDS
-        power_active = power_over_thr and not power_stale
-        hvac_heating = (h_act in _HVAC_ACTIVE_HEATING) and not (
-            power_fresh and not power_over_thr
+    def _direct_stove(self, reading, active, status, now_ts):
+        """Keep the legacy direct fireplace profile separate from room channels."""
+        sid = reading.source_id
+        profile = self._get_profile(sid, EXTERNAL_HEAT_KIND_FIREPLACE)
+        st = self._stoves.setdefault(sid, _StoveState())
+        if not active:
+            duration = (now_ts - st.start_ts) / 60 if st.start_ts is not None else 0
+            if status == "ok" and st.active and duration >= 10:
+                alpha = 0.35 if profile.episodes else 1.0
+                profile.typical_peak_kw += alpha * (
+                    st.peak_kw - profile.typical_peak_kw
+                )
+                profile.typical_duration_min += alpha * (
+                    duration - profile.typical_duration_min
+                )
+                profile.episodes += 1
+                profile.profile_basis = "partial_learned"
+            if st.active and status == "ok":
+                profile.afterheat_half_life_min = 0.0
+            self._stoves[sid] = _StoveState(observed_idle=status == "ok")
+            return None
+        watts = reading.power_w
+        kw = max(0, watts / 1000) if watts is not None and math.isfinite(watts) else 1.2
+        if not st.active:
+            st.start_ts = now_ts if st.observed_idle else None
+            st.active = True
+        st.peak_kw = max(st.peak_kw, kw)
+        half = min(0.5, profile.afterheat_half_life_min / 60)
+        remaining = max(0.5, profile.typical_duration_min / 120 + half)
+        return (
+            True,
+            False,
+            round(_clamp(kw * 3, 0.5, 6), 2),
+            round(remaining, 2),
+            round(half, 2),
+            sid,
+            reading.source_kind,
+            reading.source_name or sid,
+            profile.profile_basis,
         )
-        status_active = (
-            (r.active_binary is True)
-            and not status_stale
-            and not (power_fresh and not power_over_thr)
-        )
-        return (power_active or hvac_heating or status_active), any_stale
-
-    @staticmethod
-    def _is_aux_heating(r: AuxApplianceReading) -> bool:
-        heating_now, _ = ExternalHeatTracker._classify_aux_reading(r)
-        return heating_now
-
-    def _update_aux(
-        self, r: AuxApplianceReading, now_ts: float
-    ) -> tuple[str, bool, bool, float, float, float]:
-        prof = self._get_profile(r.source_id, r.source_kind)
-        st = self._aux.setdefault(r.source_id, _AuxTrackerState())
-        if not r.valid:
-            st.active = False
-            st.observed_idle = False
-            st.afterheat_until_ts = None
-            return (
-                "unavailable",
-                False,
-                False,
-                0.0,
-                0.0,
-                prof.afterheat_half_life_min / 60.0,
-            )
-
-        heating_now, any_stale = self._classify_aux_reading(r)
-        if any_stale and not heating_now:
-            st.active = False
-            st.observed_idle = False
-            st.afterheat_until_ts = None
-            return "stale", False, False, 0.0, 0.0, prof.afterheat_half_life_min / 60.0
-        health_status = "stale" if any_stale else "ok"
-        p_kw = (
-            max(0.0, float(r.power_w) / 1000.0)
-            if (r.power_w is not None and math.isfinite(r.power_w))
-            else (1.2 if heating_now else 0.0)
-        )
-
-        if heating_now:
-            if not st.active:
-                st.active = True
-                st.start_ts = now_ts if st.observed_idle else None
-                st.afterheat_until_ts = None
-                st.peak_kw = p_kw
-            else:
-                st.peak_kw = max(st.peak_kw, p_kw)
-            gain_c = min(6.0, max(0.5, p_kw * 3.0))
-            hl_h = (
-                0.0
-                if r.source_kind == EXTERNAL_HEAT_KIND_AUX_HEATPUMP
-                else min(0.5, prof.afterheat_half_life_min / 60.0)
-            )
-            rem_h = max(0.5, (prof.typical_duration_min / 60.0) * 0.5 + hl_h)
-            return (
-                health_status,
-                True,
-                False,
-                round(gain_c, 2),
-                round(rem_h, 2),
-                round(hl_h, 2),
-            )
-
-        # Just stopped heating -> record observed episode duration & peak power;
-        # air-to-air heat pumps (LLVP) have negligible thermal storage after fan stop
-        # so do NOT fabricate a synthetic 15-min masonry afterheat tail.
-        if st.active:
-            st.active = False
-            dur_min = (now_ts - st.start_ts) / 60.0 if st.start_ts is not None else 0.0
-            alpha = 0.5 if prof.episodes == 0 else 0.35
-            if dur_min >= 10.0:
-                if prof.episodes == 0:
-                    prof.typical_peak_kw = st.peak_kw
-                    prof.typical_duration_min = dur_min
-                else:
-                    prof.typical_peak_kw = (
-                        1.0 - alpha
-                    ) * prof.typical_peak_kw + alpha * st.peak_kw
-                    prof.typical_duration_min = (
-                        1.0 - alpha
-                    ) * prof.typical_duration_min + alpha * dur_min
-                prof.episodes += 1
-                prof.profile_basis = "partial_learned"
-            prof.afterheat_half_life_min = 0.0
-            st.afterheat_until_ts = None
-
-        st.observed_idle = True
-        return health_status, False, False, 0.0, 0.0, 0.0
 
     def update(
         self,
@@ -1156,10 +1127,23 @@ class ExternalHeatTracker:
             tuple[bool, bool, float, float, float, str, str, str, str]
         ] = []
 
-        # Snapshot room peaks before updating rooms so results never depend on order.
-        direct = {
-            a.source_id for a in aux_sources if a.valid and self._is_aux_heating(a)
-        }
+        direct = set()
+        observed = None
+        inhibit = False
+        for a in aux_sources:
+            active, status = self._classify_aux_reading(a)
+            health[a.source_id] = status
+            activity[a.source_id] = phase(active, False, status)
+            inhibit |= active or status in ("conflict", "non_heating")
+            if a.source_kind == EXTERNAL_HEAT_KIND_FIREPLACE:
+                stove = self._direct_stove(a, active, status, now_ts)
+                basis_map[a.source_id] = self._profiles[a.source_id].profile_basis
+                if stove:
+                    direct.add(a.source_id)
+                    candidates.append(stove)
+            elif active and observed is None:
+                observed = a
+        # Snapshot peaks before updating rooms. Passive channels must not suppress a fire.
         peaks: dict[str, float] = {}
         for r in room_sources:
             room = self._rooms.setdefault(r.source_id, _RoomTrackerState())
@@ -1179,12 +1163,24 @@ class ExternalHeatTracker:
             key = physical_ids[r.source_id]
             peaks[key] = max(peaks.get(key, 0.0), peak)
 
+        passive_ids = {
+            physical_ids[r.source_id]
+            for r in room_sources
+            if r.source_kind
+            in (EXTERNAL_HEAT_KIND_OTHER, EXTERNAL_HEAT_KIND_AUX_HEATPUMP)
+        }
         for r in room_sources:
+            key = physical_ids[r.source_id]
+            passive = key in passive_ids
             competing = max(
-                (v for key, v in peaks.items() if key != physical_ids[r.source_id]),
+                (
+                    v
+                    for k, v in peaks.items()
+                    if k != key and (k in passive_ids) == passive
+                ),
                 default=0.0,
             )
-            if physical_ids[r.source_id] in direct:
+            if key in direct:
                 competing = 0.0
                 if room := self._rooms.get(r.source_id):
                     room.competing_peak = 0.0
@@ -1205,9 +1201,16 @@ class ExternalHeatTracker:
                 and room.baseline is not None
                 and r.temp_c - indoor_temp - room.baseline >= _AFTERHEAT_MIN_EXCESS_C
             )
-            uncertain_heat |= uncertain
+            if passive:
+                inhibit |= act or ah or uncertain
+                if act and not observed:
+                    observed = r
+            else:
+                uncertain_heat |= uncertain
             activity[r.source_id] = "unknown" if uncertain else phase(act, ah, st_h)
             health[r.source_id] = st_h
+            if passive:
+                continue
             b = self._get_profile(r.source_id, r.source_kind).profile_basis
             basis_map[r.source_id] = b
             if act or ah:
@@ -1231,7 +1234,8 @@ class ExternalHeatTracker:
                 {
                     physical_ids[r.source_id]
                     for r in room_sources
-                    if activity[r.source_id] in ("active", "afterheat")
+                    if physical_ids[r.source_id] not in passive_ids
+                    and activity[r.source_id] in ("active", "afterheat")
                 }
             )
             > 1
@@ -1240,42 +1244,32 @@ class ExternalHeatTracker:
                 if ep := self._rooms[r.source_id].episode:
                     ep.interrupted = True
 
-        for a in aux_sources:
-            st_h, act, ah, gain, rem, hl = self._update_aux(a, now_ts)
-            activity[a.source_id] = phase(act, ah, st_h)
-            health[a.source_id] = st_h
-            b = self._get_profile(a.source_id, a.source_kind).profile_basis
-            basis_map[a.source_id] = b
-            if act or ah:
-                candidates.append(
-                    (
-                        act,
-                        ah,
-                        gain,
-                        rem,
-                        hl,
-                        a.source_id,
-                        a.source_kind,
-                        a.source_name or a.source_id,
-                        b,
-                    )
-                )
-
         if not candidates:
             idle_basis = next(iter(basis_map.values()), "heuristic_default")
             return ExternalHeatState(
-                active=False,
+                active=observed is not None,
                 afterheat=False,
-                learning_inhibited=uncertain_heat,
-                reason="source_uncertain" if uncertain_heat else "none",
+                learning_inhibited=uncertain_heat or inhibit,
+                reason="external_heat_active"
+                if observed
+                else "source_uncertain"
+                if uncertain_heat or inhibit
+                else "none",
                 estimated_gain_c=0.0,
                 estimated_remaining_hours=0.0,
                 afterheat_half_life_hours=0.0,
-                primary_source=None,
-                source_kind="none",
+                primary_source=observed.source_id if observed else None,
+                source_kind=observed.source_kind if observed else "none",
+                cost_kind="purchased"
+                if observed and observed.source_kind == EXTERNAL_HEAT_KIND_AUX_HEATPUMP
+                else "unknown"
+                if observed
+                else "none",
                 sensor_health=health,
-                primary_source_name=None,
-                primary_profile_basis=idle_basis,
+                primary_source_name=(observed.source_name or observed.source_id)
+                if observed
+                else None,
+                primary_profile_basis="observation" if observed else idle_basis,
                 source_profile_basis=basis_map,
                 source_activity=activity,
                 control_guard=False,
@@ -1308,20 +1302,10 @@ class ExternalHeatTracker:
         control_guard = any_active or (
             any_afterheat and total_gain >= _MIN_LEARNING_INHIBIT_GAIN_C
         )
-        learning_inhibited = uncertain_heat or control_guard
+        learning_inhibited = uncertain_heat or control_guard or inhibit
         reason = "external_heat_active" if any_active else "external_afterheat"
 
-        has_free = any(c[6] == EXTERNAL_HEAT_KIND_FIREPLACE for c in candidates)
-        has_purchased = any(c[6] == EXTERNAL_HEAT_KIND_AUX_HEATPUMP for c in candidates)
-        cost_kind = (
-            "unknown"
-            if any(c[6] == EXTERNAL_HEAT_KIND_OTHER for c in candidates)
-            else "mixed"
-            if (has_free and has_purchased)
-            else "purchased"
-            if has_purchased
-            else "free"
-        )
+        cost_kind = "mixed" if observed else "free"
 
         return ExternalHeatState(
             active=any_active,

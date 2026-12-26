@@ -15,6 +15,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.6.0-beta.8] — Electrical heat observation
+
+- Keep electrical heaters visible and protect learning without adding estimated heat to PI or HEPS. Preserve existing profiles for rollback.
+
 ## [3.6.0-beta.7] — Winter stability and comfort during braking
 
 - Pause economic overlays at −20 °C and resume eligibility at −19.5 °C. Remember the cold state across restarts.

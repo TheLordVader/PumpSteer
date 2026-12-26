@@ -167,10 +167,8 @@ def test_configured_meter_gap_is_not_idle(request, monkeypatch, stale):
     assert sensor._thermal_learning_active
 
 
-@pytest.mark.parametrize("initial, expected", [(0, 1.0), (-3.2, 1.0)])
-def test_paid_auxiliary_relief_has_no_shift_credit(
-    request, monkeypatch, initial, expected
-):
+@pytest.mark.parametrize("initial", [0, -3.2])
+def test_paid_auxiliary_observation_only(request, monkeypatch, initial):
     sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
     sensor._config_entry.options.update(
         heps_external_heat_control_enabled=True,
@@ -191,7 +189,7 @@ def test_paid_auxiliary_relief_has_no_shift_credit(
     attrs = sensor.extra_state_attributes
     assert attrs["external_heat_active"]
     assert attrs["external_heat_cost_kind"] == "purchased"
-    assert attrs["external_heat_relief_c"] == expected
+    assert attrs["external_heat_relief_c"] == 0
     assert attrs["price_offset_c"] == 0
 
 
@@ -209,3 +207,61 @@ def test_learned_curve_bias_survives_charge_but_not_invalid_restore(
     assert mem.learned_offset == 0
     mem.discard_pending()
     assert mem.steady_i_samples == 0 and mem.learned_offset == 0
+
+
+@pytest.mark.parametrize(
+    "prices", [[1.5] * 48, [0.25] * 8 + [2.5] * 12 + [0.5] * 28, [3] * 8 + [0.2] * 40]
+)
+def test_heps_electric_heat_is_observation_only(request, monkeypatch, prices):
+    def trace(enabled):
+        s, d, c = _setup_heps(request, monkeypatch, preheat_on=True)
+        s._config_entry.options.update(
+            heps_external_heat_control_enabled=True,
+            external_heat_sources=[
+                dict(
+                    id="hp",
+                    kind="aux_heatpump",
+                    power_entity="sensor.aux",
+                    climate_entity="climate.hp",
+                )
+            ]
+            if enabled
+            else [],
+        )
+        s._pi.restore_integral(-3.2)
+        _set_intervals(s, prices, c[0])
+        rows = []
+        for i in range(10):
+            c[0] += timedelta(seconds=30)
+            for eid in ["sensor.indoor", "sensor.outdoor"]:
+                d[eid].last_reported = c[0]
+            for eid, value, attrs in [
+                ("sensor.aux", "516", {"unit_of_measurement": "W"}),
+                ("climate.hp", "heat", {"hvac_action": "idle"}),
+            ]:
+                d[eid] = NS(
+                    state=value,
+                    attributes=attrs,
+                    last_reported=c[0],
+                    last_updated=c[0],
+                    last_changed=c[0],
+                )
+            asyncio.run(s.async_update())
+            a = s.extra_state_attributes
+            assert a["external_heat_relief_c"] == 0
+            if enabled:
+                assert a["external_heat_active"]
+                assert s._last_external_heat_state.learning_inhibited
+                assert not s._memory.steady_i_samples
+            rows.append(
+                (
+                    s.state,
+                    s._pi.integral,
+                    a["mode"],
+                    a["price_offset_c"],
+                    a["heps_reason"],
+                )
+            )
+        return rows
+
+    assert trace(False) == trace(True)

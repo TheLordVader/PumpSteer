@@ -74,6 +74,7 @@ const TEXT = {
     extBasisLabel: "Profilgrund",
     sourcePhases: {active: "Aktiv", afterheat: "Eftervärme", idle: "Ingen aktivitet detekterad", unknown: "Okänd aktivitet"},
     extBases: {
+      observation: "Endast observation",
       heuristic_default: "Schablon",
       partial_learned: "Delvis inlärd (drifttid)",
       learned: "Inlärd från rumsgivare",
@@ -86,7 +87,7 @@ const TEXT = {
     extHeatActive: "Aktiv extern värmekälla",
     extHeatAfterheat: "Eftervärme observeras",
     extHeatKinds: { fireplace: "Eldstad/kamin", aux_heatpump: "Luft-luftvärmepump", other: "Övrig källa" },
-    extHealthLabels: { frozen: "Frusen givare ignorerad", stale: "Föråldrad", unavailable: "Otillgänglig" },
+    extHealthLabels: { non_heating: "Kylning eller avfuktning", conflict: "Motstridiga signaler", frozen: "Frusen givare ignorerad", stale: "Föråldrad", unavailable: "Otillgänglig" },
     hepsPreheatOn: "HEPS-förvärmning aktiverad via Förvärmning-reglaget.",
     hepsPreheatActive: "HEPS-förvärmning aktiverad och aktiv just nu.",
     hepsPreheatStandby: "HEPS-förvärmning aktiverad (väntar på lönsamt fönster).",
@@ -268,6 +269,7 @@ const TEXT = {
     extBasisLabel: "Profile basis",
     sourcePhases: {active: "Active", afterheat: "Residual heat", idle: "No activity detected", unknown: "Activity unknown"},
     extBases: {
+      observation: "Observation only",
       heuristic_default: "Heuristic default",
       partial_learned: "Partially learned (runtime)",
       learned: "Learned from room sensor",
@@ -280,7 +282,7 @@ const TEXT = {
     extHeatActive: "Active external heat source",
     extHeatAfterheat: "External afterheat observed",
     extHeatKinds: { fireplace: "Fireplace/stove", aux_heatpump: "Air-to-air heat pump", other: "Other source" },
-    extHealthLabels: { frozen: "Frozen sensor ignored", stale: "Stale", unavailable: "Unavailable" },
+    extHealthLabels: { non_heating: "Cooling or drying", conflict: "Conflicting signals", frozen: "Frozen sensor ignored", stale: "Stale", unavailable: "Unavailable" },
     hepsPreheatOn: "HEPS preheating enabled via Preheat boost switch.",
     hepsPreheatActive: "HEPS preheating enabled and active now.",
     hepsPreheatStandby: "HEPS preheating enabled (standby until profitable window).",
@@ -1720,7 +1722,7 @@ class PumpSteerPanel extends HTMLElement {
       // A combined appliance can report its room-temperature phase separately.
       const phases = [activity[id], activity[`${id}:temp`]];
       const phase = ["active", "afterheat", "idle"].find((value) => phases.includes(value)) || "unknown";
-      return {id, name, phase, label: phase === "active" && kind === "fireplace" ? t.heroHeat.fire : t.sourcePhases[phase]};
+      return {id, name, kind, phase, label: phase === "active" && kind === "fireplace" ? t.heroHeat.fire : t.sourcePhases[phase]};
     });
     const extHealth = a.external_heat_sensor_health || {};
     const present = observed.filter(({phase}) => phase === "active" || phase === "afterheat");
@@ -1739,7 +1741,7 @@ class PumpSteerPanel extends HTMLElement {
     const relief = enabled ? num(a.external_heat_relief_c) : null;
     const impact = relief > 0
       ? `<strong>${t.heroHeat.applied} · ${this._replacementTemperature(relief)}</strong>`
-      : `<span>${enabled ? t.heroHeat.pending : t.heroHeat.observe}</span>`;
+      : `<span>${enabled && present.some(s => !s.kind || s.kind === "fireplace") ? t.heroHeat.pending : t.heroHeat.observe}</span>`;
     return `<div class="hero-heat${present.length ? " has-heat" : ""}${relief > 0 ? " is-applied" : ""}">
       ${this._icon("fire")}
       <div>
@@ -1890,7 +1892,7 @@ class PumpSteerPanel extends HTMLElement {
     const extActiveTxt = a.external_heat_active || a.external_heat_afterheat
       ? this._stat(
           a.external_heat_active ? t.extHeatActive : t.extHeatAfterheat,
-          `${esc(a.external_heat_source_name || a.external_heat_source || "–")}${num(a.external_heat_gain_c) !== null ? ` (+${this._fmt(a.external_heat_gain_c, 1)} °C)` : ""}${extBasisTxt ? ` · ${esc(extBasisTxt)}` : ""}`
+          `${esc(a.external_heat_source_name || a.external_heat_source || "–")}${num(a.external_heat_gain_c) > 0 ? ` (+${this._fmt(a.external_heat_gain_c, 1)} °C)` : ""}${extBasisTxt ? ` · ${esc(extBasisTxt)}` : ""}`
         )
       : (extBasisTxt ? this._stat(t.extBasisLabel, esc(extBasisTxt)) : "");
     const hepsBlock = isHeps

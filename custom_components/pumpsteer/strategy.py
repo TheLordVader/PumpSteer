@@ -967,7 +967,7 @@ def _build_heps_context(host: Any, ctx: CycleContext, resumed: Any) -> _HepsCont
         if has_ext or host._external_heat.awaiting_observations
         else NEUTRAL_EXTERNAL_HEAT_STATE
     )
-    eff_active = ext_state.active if ext_enabled else False
+    eff_active = ext_state.controllable_heat if ext_enabled else False
     eff_gain = ext_state.estimated_gain_c if ext_enabled else 0.0
     eff_rem = ext_state.estimated_remaining_hours if ext_enabled else 0.0
     curves = ext_state.heat_curves if ext_enabled else ()
@@ -1138,9 +1138,7 @@ def _record_heps_learning(
         fake_temp=fake_temp,
         solar_wm2=solar_guard,
         external_heat_observed=(
-            hc.ext_state.active
-            or hc.ext_state.uncertain_heat
-            or host._external_heat.awaiting_observations
+            hc.ext_state.learning_inhibited or host._external_heat.awaiting_observations
         ),
         external_afterheat_observed=(
             hc.ext_state.afterheat and hc.ext_state.control_guard
@@ -1224,7 +1222,7 @@ def _build_heps_extra(
                 "external_heat_source_duration_minutes": {
                     key: round(profile.typical_duration_min)
                     for key, profile in host._external_heat.profiles.items()
-                    if key in ext.source_activity and profile.episodes
+                    if key in ext.source_profile_basis and profile.episodes
                 },
                 "external_heat_profile_basis": ext.primary_profile_basis,
             }
@@ -1338,7 +1336,7 @@ def _run_heps_pi_and_overlay(
     ext_relief_cap = 0.0
     if (
         hc.ext_heat_control_enabled
-        and hc.ext_state.active
+        and hc.ext_state.controllable_heat
         and not hc.ext_state.uncertain_heat
         and host._temperature_cycle is not None
         and host._temperature_cycle.complete_indoor
