@@ -30,6 +30,7 @@ from .const import (
 )
 
 # Freshness and fault-detection thresholds
+_SLOPE_MIN_SECONDS = 900.0
 _SLOPE_TARGET_SECONDS = 2400.0
 _SLOPE_WINDOW_SECONDS = 3900.0
 _ROOM_STALE_SECONDS = 86400.0  # 24 hours without updates (tolerates sparse TRVs)
@@ -365,6 +366,7 @@ class _RoomEpisode:
     half_decayed_min: Optional[float] = None
     interrupted: bool = False
     afterheat_min_local: Optional[float] = None
+    phase_peak: Optional[float] = None
 
 
 @dataclass
@@ -598,6 +600,7 @@ class ExternalHeatTracker:
                 peak_ts,
                 indoor,
                 firing=is_firing,
+                phase_peak=excess if is_firing else None,
                 interrupted=True,
                 afterheat_min_local=None if is_firing else r.temp_c,
             )
@@ -638,12 +641,16 @@ class ExternalHeatTracker:
 
     @staticmethod
     def _compute_slope(
-        history: Deque[tuple[float, float, float]], now_ts: float, cur_delta: float
+        history: Deque[tuple[float, float, float]],
+        now_ts: float,
+        cur_delta: float,
+        index: int = 1,
     ) -> float:
         fallback: Optional[float] = None
-        for old_ts, old_delta, _ in history:
+        for point in history:
+            old_ts, old_delta = point[0], point[index]
             dt_s = now_ts - old_ts
-            if 900.0 <= dt_s <= _SLOPE_TARGET_SECONDS:
+            if _SLOPE_MIN_SECONDS <= dt_s <= _SLOPE_TARGET_SECONDS:
                 return (cur_delta - old_delta) / (dt_s / 3600.0)
             if (
                 fallback is None
@@ -651,6 +658,23 @@ class ExternalHeatTracker:
             ):
                 fallback = (cur_delta - old_delta) / (dt_s / 3600.0)
         return fallback if fallback is not None else 0.0
+
+    @staticmethod
+    def _isolated_jump(history):
+        """Keep a single jump from a flat room provisional within the slope interval."""
+        now, _, current = history[-1]
+        first = now
+        for ts, _, local in reversed(history):
+            if local != current:
+                return (
+                    local < current
+                    and now - first < _SLOPE_MIN_SECONDS
+                    and first - ts < _SLOPE_MIN_SECONDS
+                    and ts > history[0][0]
+                    and all(previous >= local for _, _, previous in history)
+                )
+            first = ts
+        return False
 
     def _finalize_room_episode(
         self, prof: ExternalSourceProfile, ep: _RoomEpisode, end_ts: float
@@ -700,7 +724,8 @@ class ExternalHeatTracker:
         r: RoomSourceReading,
         now_ts: float,
         indoor_temp: float,
-        competing_peak: float = 0.0,
+        competing_peak: float,
+        completed: list[tuple[ExternalSourceProfile, _RoomEpisode]],
     ) -> tuple[str, bool, bool, float, float, float]:
         """Return (health, active, afterheat, gain_c, remaining_h, half_life_h)."""
         prof = self._get_profile(r.source_id, r.source_kind)
@@ -867,6 +892,12 @@ class ExternalHeatTracker:
                     st.tail_min_local = None
                     started_from_competing = True
 
+            if (
+                can_start
+                and r.source_kind == EXTERNAL_HEAT_KIND_FIREPLACE
+                and self._isolated_jump(st.history)
+            ):
+                return "uncertain", False, False, 0.0, 0.0, 0.0
             if can_start:
                 st.episode = _RoomEpisode(
                     start_ts=now_ts,
@@ -881,26 +912,28 @@ class ExternalHeatTracker:
             else:
                 return "ok", False, False, 0.0, 0.0, prof.afterheat_half_life_min / 60.0
         else:
-            if excess >= ep.peak_excess:
-                ep.peak_excess = excess
-                ep.peak_ts = now_ts
-            elif ep.firing and excess >= 0.95 * ep.peak_excess and slope >= 0.05:
-                ep.peak_ts = now_ts
+            # Keep the whole fire's maximum for the profile. A smaller
+            # second load cools relative to its own peak.
+            phase_peak = ep.peak_excess if ep.phase_peak is None else ep.phase_peak
+            ep.peak_excess = max(ep.peak_excess, excess)
             ep.peak_indoor = max(ep.peak_indoor, indoor_temp)
-
             if ep.firing:
+                if excess > phase_peak:
+                    phase_peak = ep.phase_peak = excess
+                    ep.peak_ts = now_ts
+                elif excess >= 0.95 * phase_peak and slope >= 0.05:
+                    ep.peak_ts = now_ts
                 peaked_and_cooling = (
-                    (excess <= ep.peak_excess - 0.35 and slope <= -0.10)
+                    (excess <= phase_peak - 0.35 and slope <= -0.10)
                     or (
                         (now_ts - ep.peak_ts) >= 1800.0
                         and slope <= 0.05
-                        and excess < ep.peak_excess - 0.15
+                        and excess < phase_peak - 0.15
                     )
                     or not firing_now
                 )
                 if peaked_and_cooling and not (
-                    slope >= _ACTIVE_SLOPE_MIN_C_PER_H
-                    and excess >= 0.9 * ep.peak_excess
+                    slope >= _ACTIVE_SLOPE_MIN_C_PER_H and excess >= 0.9 * phase_peak
                 ):
                     ep.firing = False
                     ep.afterheat_min_local = r.temp_c
@@ -910,6 +943,7 @@ class ExternalHeatTracker:
                     if ep.afterheat_min_local is None
                     else min(ep.afterheat_min_local, r.temp_c)
                 )
+                local_slope = self._compute_slope(st.history, now_ts, r.temp_c, 2)
                 relight_rise = max(local_rise, r.temp_c - ep.afterheat_min_local)
                 large_step = local_rise >= _ACTIVE_SLOPE_EXCESS_C or math.isclose(
                     local_rise, _ACTIVE_SLOPE_EXCESS_C, rel_tol=0.0, abs_tol=1e-9
@@ -933,9 +967,17 @@ class ExternalHeatTracker:
                     and enough_local_rise
                     and firing_now
                     and excess >= 0.8
+                    # A falling house temperature can exaggerate the relative slope.
+                    and (
+                        large_step
+                        or local_slope
+                        >= (_ACTIVE_MODERATE_SLOPE_C_PER_H if strong_rise else 0.6)
+                    )
                     and (slope >= 0.6 or strong_rise)
+                    and (not large_step or not self._isolated_jump(st.history))
                 ):
                     ep.firing = True
+                    ep.phase_peak = excess
                     ep.peak_ts = now_ts
                     ep.half_decayed_min = None
                     ep.afterheat_min_local = None
@@ -961,7 +1003,7 @@ class ExternalHeatTracker:
                 or afterheat_elapsed_h >= max_ah_h
                 or weak_tail
             ):
-                self._finalize_room_episode(prof, ep, now_ts)
+                completed.append((prof, ep))
                 st.episode = None
                 return "ok", False, False, 0.0, 0.0, hl_h
 
@@ -1003,6 +1045,7 @@ class ExternalHeatTracker:
 
         climate_fresh = c_age <= _APPLIANCE_STATE_STALE_SECONDS
         climate_stale = h_act in _HVAC_ACTIVE_HEATING and not climate_fresh
+        stale_mode = not climate_fresh and bool(c_state or h_act)
         if not climate_fresh:
             c_state = h_act = ""
 
@@ -1030,6 +1073,28 @@ class ExternalHeatTracker:
         idle_in_heat = c_state == "heat" and h_act == "idle"
         if h_act in ("cooling", "drying"):
             return False, "non_heating"
+        if r.source_kind == EXTERNAL_HEAT_KIND_AUX_HEATPUMP:
+            # Power alone cannot distinguish heating from cooling.
+            if (
+                stale_mode
+                and powered
+                and not requested
+                and not (
+                    r.active_binary is False and s_age <= _APPLIANCE_STATE_STALE_SECONDS
+                )
+            ):
+                return True, "direction_unknown"
+            if (
+                c_state in ("cool", "dry")
+                and not h_act
+                and (not low or r.power_w >= _LLVP_ACTIVE_POWER_W_HEAT)
+            ):
+                return False, "uncertain"
+            if c_state == "heat" and h_act in ("", "idle") and not requested:
+                if power_stale and idle_in_heat:
+                    return False, "uncertain"
+                if low and r.power_w >= _LLVP_ACTIVE_POWER_W_HEAT:
+                    return False, "uncertain"
         if c_state in _CLIMATE_EXPLICIT_OFF or (
             h_act in _HVAC_EXPLICIT_NON_HEATING and not idle_in_heat
         ):
@@ -1130,19 +1195,21 @@ class ExternalHeatTracker:
         direct = set()
         observed = None
         inhibit = False
+        passive_tail = None
         for a in aux_sources:
             active, status = self._classify_aux_reading(a)
             health[a.source_id] = status
             activity[a.source_id] = phase(active, False, status)
-            inhibit |= active or status in ("conflict", "non_heating")
+            inhibit |= status in ("conflict", "non_heating", "uncertain")
             if a.source_kind == EXTERNAL_HEAT_KIND_FIREPLACE:
                 stove = self._direct_stove(a, active, status, now_ts)
                 basis_map[a.source_id] = self._profiles[a.source_id].profile_basis
                 if stove:
                     direct.add(a.source_id)
                     candidates.append(stove)
-            elif active and observed is None:
-                observed = a
+            elif active:
+                inhibit = True
+                observed = observed or a
         # Snapshot peaks before updating rooms. Passive channels must not suppress a fire.
         peaks: dict[str, float] = {}
         for r in room_sources:
@@ -1163,6 +1230,7 @@ class ExternalHeatTracker:
             key = physical_ids[r.source_id]
             peaks[key] = max(peaks.get(key, 0.0), peak)
 
+        completed = []
         passive_ids = {
             physical_ids[r.source_id]
             for r in room_sources
@@ -1187,7 +1255,7 @@ class ExternalHeatTracker:
                     room.competing_until_ts = 0.0
                     room.tail_min_local = None
             st_h, act, ah, gain, rem, hl = self._update_room(
-                r, now_ts, indoor_temp, competing
+                r, now_ts, indoor_temp, competing, completed
             )
             room = self._rooms[r.source_id]
             uncertain = (
@@ -1201,8 +1269,12 @@ class ExternalHeatTracker:
                 and room.baseline is not None
                 and r.temp_c - indoor_temp - room.baseline >= _AFTERHEAT_MIN_EXCESS_C
             )
+            if st_h == "uncertain":
+                inhibit = True
             if passive:
                 inhibit |= act or ah or uncertain
+                if ah:
+                    passive_tail = r
                 if act and not observed:
                     observed = r
             else:
@@ -1228,48 +1300,55 @@ class ExternalHeatTracker:
                     )
                 )
 
-        # Overlapping attributed room episodes cannot fit separate duration/spread profiles.
-        if (
-            len(
-                {
-                    physical_ids[r.source_id]
-                    for r in room_sources
-                    if physical_ids[r.source_id] not in passive_ids
-                    and activity[r.source_id] in ("active", "afterheat")
-                }
-            )
-            > 1
-        ):
+        # Fit spread/duration only when the room signal can be attributed.
+        # Direct and room channels of the same stove count once.
+        fires = {physical_ids.get(c[5], c[5]) for c in candidates}
+        if inhibit or len(fires) > 1:
             for r in room_sources:
                 if ep := self._rooms[r.source_id].episode:
                     ep.interrupted = True
 
+        else:
+            # Even the final room sample can be affected by another appliance.
+            for profile, episode in completed:
+                self._finalize_room_episode(profile, episode, now_ts)
+                if profile.source_id in basis_map:
+                    basis_map[profile.source_id] = profile.profile_basis
+
         if not candidates:
             idle_basis = next(iter(basis_map.values()), "heuristic_default")
+            primary = observed or passive_tail
+            primary_id = (
+                physical_ids.get(primary.source_id, primary.source_id)
+                if primary
+                else None
+            )
             return ExternalHeatState(
                 active=observed is not None,
-                afterheat=False,
+                afterheat=observed is None and passive_tail is not None,
                 learning_inhibited=uncertain_heat or inhibit,
                 reason="external_heat_active"
                 if observed
+                else "external_afterheat"
+                if passive_tail
                 else "source_uncertain"
                 if uncertain_heat or inhibit
                 else "none",
                 estimated_gain_c=0.0,
                 estimated_remaining_hours=0.0,
                 afterheat_half_life_hours=0.0,
-                primary_source=observed.source_id if observed else None,
-                source_kind=observed.source_kind if observed else "none",
+                primary_source=primary_id,
+                source_kind=primary.source_kind if primary else "none",
                 cost_kind="purchased"
                 if observed and observed.source_kind == EXTERNAL_HEAT_KIND_AUX_HEATPUMP
                 else "unknown"
                 if observed
                 else "none",
                 sensor_health=health,
-                primary_source_name=(observed.source_name or observed.source_id)
-                if observed
+                primary_source_name=(primary.source_name or primary_id)
+                if primary
                 else None,
-                primary_profile_basis="observation" if observed else idle_basis,
+                primary_profile_basis="observation" if primary else idle_basis,
                 source_profile_basis=basis_map,
                 source_activity=activity,
                 control_guard=False,

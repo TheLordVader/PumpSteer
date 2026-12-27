@@ -903,3 +903,14 @@ test("electrical heat is observation only even with fireplace control enabled", 
     assert.doesNotMatch(html, /is-applied/);
   }
 });
+
+test("power with expired climate mode shows unknown direction", () => {
+  for (const language of ["sv", "en"]) {
+    const {p} = panel(language);
+    const html = p._heroHeat({
+      external_heat_source_activity: {hp:"active"},
+      external_heat_sensor_health: {hp:"direction_unknown"},
+    }, {external_heat_sources:[{id:"hp", name:"Unit", kind:"aux_heatpump"}]});
+    assert.match(html, language === "sv" ? /driftläge okänt/ : /operating mode unknown/);
+  }
+});

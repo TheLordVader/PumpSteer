@@ -87,7 +87,7 @@ const TEXT = {
     extHeatActive: "Aktiv extern värmekälla",
     extHeatAfterheat: "Eftervärme observeras",
     extHeatKinds: { fireplace: "Eldstad/kamin", aux_heatpump: "Luft-luftvärmepump", other: "Övrig källa" },
-    extHealthLabels: { non_heating: "Kylning eller avfuktning", conflict: "Motstridiga signaler", frozen: "Frusen givare ignorerad", stale: "Föråldrad", unavailable: "Otillgänglig" },
+    extHealthLabels: { direction_unknown: "Effekt registrerad, driftläge okänt", uncertain: "Osäker värmekälla", non_heating: "Kylning eller avfuktning", conflict: "Motstridiga signaler", frozen: "Frusen givare ignorerad", stale: "Föråldrad", unavailable: "Otillgänglig" },
     hepsPreheatOn: "HEPS-förvärmning aktiverad via Förvärmning-reglaget.",
     hepsPreheatActive: "HEPS-förvärmning aktiverad och aktiv just nu.",
     hepsPreheatStandby: "HEPS-förvärmning aktiverad (väntar på lönsamt fönster).",
@@ -282,7 +282,7 @@ const TEXT = {
     extHeatActive: "Active external heat source",
     extHeatAfterheat: "External afterheat observed",
     extHeatKinds: { fireplace: "Fireplace/stove", aux_heatpump: "Air-to-air heat pump", other: "Other source" },
-    extHealthLabels: { non_heating: "Cooling or drying", conflict: "Conflicting signals", frozen: "Frozen sensor ignored", stale: "Stale", unavailable: "Unavailable" },
+    extHealthLabels: { direction_unknown: "Power detected, operating mode unknown", uncertain: "Heat source uncertain", non_heating: "Cooling or drying", conflict: "Conflicting signals", frozen: "Frozen sensor ignored", stale: "Stale", unavailable: "Unavailable" },
     hepsPreheatOn: "HEPS preheating enabled via Preheat boost switch.",
     hepsPreheatActive: "HEPS preheating enabled and active now.",
     hepsPreheatStandby: "HEPS preheating enabled (standby until profitable window).",
@@ -1718,13 +1718,13 @@ class PumpSteerPanel extends HTMLElement {
     }] : []);
     if (!sources.length) return "";
 
+    const extHealth = a.external_heat_sensor_health || {};
     const observed = sources.map(({id, name, kind}) => {
       // A combined appliance can report its room-temperature phase separately.
       const phases = [activity[id], activity[`${id}:temp`]];
       const phase = ["active", "afterheat", "idle"].find((value) => phases.includes(value)) || "unknown";
-      return {id, name, kind, phase, label: phase === "active" && kind === "fireplace" ? t.heroHeat.fire : t.sourcePhases[phase]};
+      return {id, name, kind, phase, label: extHealth[id] === "direction_unknown" ? t.extHealthLabels.direction_unknown : phase === "active" && kind === "fireplace" ? t.heroHeat.fire : t.sourcePhases[phase]};
     });
-    const extHealth = a.external_heat_sensor_health || {};
     const present = observed.filter(({phase}) => phase === "active" || phase === "afterheat");
     const unknown = observed.filter(
       ({id, phase}) =>

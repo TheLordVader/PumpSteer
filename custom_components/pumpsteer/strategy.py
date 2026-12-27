@@ -39,7 +39,6 @@ from .settings import (
     PRICE_LOOKAHEAD_HOURS,
     RAMP_MAX_MINUTES,
     RAMP_MIN_MINUTES,
-    RAMP_OUT_FACTOR,
     RAMP_SCALE,
 )
 from .thermal_model import MAX_SAMPLE_GAP_SECONDS
@@ -189,7 +188,8 @@ def resolve_heps_thermal_tau(
             RAMP_MIN_MINUTES,
             min(RAMP_MAX_MINUTES, (tau_active / 20.0) * RAMP_SCALE),
         )
-        ramp_out = max(RAMP_MIN_MINUTES, ramp_in * RAMP_OUT_FACTOR)
+        # Active tau is capped at 100 h, so half the entry ramp never exceeds 15 min.
+        ramp_out = RAMP_MIN_MINUTES
     else:
         tau_active = tau_prior
     if heps_thermal_active:

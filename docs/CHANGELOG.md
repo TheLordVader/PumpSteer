@@ -15,6 +15,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.6.0-beta.9] — Fireplace observation and learning quality
+
+- Check isolated room-temperature jumps and track cooling from the latest load within a fire.
+- Exclude mixed heat episodes from room profile updates. Protect learning when appliance readings are ambiguous.
+- Clarify passive source diagnostics and residual heat. Existing settings and stored profiles carry over.
+
 ## [3.6.0-beta.8] — Electrical heat observation
 
 - Keep electrical heaters visible and protect learning without adding estimated heat to PI or HEPS. Preserve existing profiles for rollback.

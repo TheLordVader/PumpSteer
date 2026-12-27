@@ -2274,5 +2274,90 @@ def test_fire_and_tail_are_independent_of_electricity(kind):
         ):
             assert getattr(a, key) == getattr(b, key)
     assert {"active", "afterheat"} <= phases
-    assert fire.export_profiles() == both.export_profiles()
-    assert both.profiles["stove"].episodes > 0
+    assert fire.profiles["stove"].episodes == 1
+    assert both.profiles["stove"].episodes == 0
+
+
+@pytest.mark.parametrize(
+    "mode,action,watts,p_age,c_age,health",
+    [
+        ("cool", None, 180, 0, 0, "uncertain"),
+        ("dry", None, None, 0, 0, "uncertain"),
+        ("heat", "idle", 550, 12000, 0, "uncertain"),
+        ("heat", "idle", 150, 0, 0, "uncertain"),
+        ("heat", "idle", 249, 0, 0, "uncertain"),
+        ("cool", "cooling", 510, 0, 44000, "direction_unknown"),
+    ],
+)
+def test_ambiguous_electrical_source(mode, action, watts, p_age, c_age, health):
+    tr = ExternalHeatTracker()
+    now = datetime.now(timezone.utc)
+    reading = AuxApplianceReading(
+        "hp", watts, mode, action, power_age_seconds=p_age, climate_age_seconds=c_age
+    )
+    s = tr.update(now, 18, aux_sources=[reading])
+    assert s.learning_inhibited and s.sensor_health["hp"] == health
+    assert not s.control_guard and not s.heat_curves and not s.estimated_gain_c
+    assert s.active == (health == "direction_unknown")
+    clear = tr.update(
+        now + timedelta(seconds=30),
+        18,
+        aux_sources=[AuxApplianceReading("hp", 9, "heat", "idle")],
+    )
+    assert not clear.learning_inhibited and not clear.active
+
+
+def test_isolated_kitchen_pulse_then_sustained_rise():
+    tr = ExternalHeatTracker()
+
+    def report(m, t):
+        return tr.update(
+            datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(minutes=m),
+            18,
+            [RoomSourceReading("fire", t, 0, 0, source_kind="fireplace")],
+        )
+
+    for m in range(30):
+        report(m, 18)
+    for m in range(30, 35):
+        s = report(m, 20)
+        assert not s.control_guard and s.learning_inhibited and not s.active
+    assert not report(35, 18).afterheat
+    assert not report(36, 18).active
+    assert not report(37, 20).active
+    assert report(38, 20.2).active
+
+
+@pytest.mark.parametrize("kind", ["other", "aux_heatpump"])
+def test_room_only_residual_is_passive_and_uses_physical_identity(kind):
+    tr = ExternalHeatTracker()
+
+    def report(m, t):
+        return tr.update(
+            datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(minutes=m),
+            18,
+            [
+                RoomSourceReading(
+                    "unit:temp", t, 0, 0, source_kind=kind, physical_source_id="unit"
+                )
+            ],
+            [AuxApplianceReading("unit", 10, "off", "off", source_kind=kind)],
+        )
+
+    report(0, 18)
+    assert report(30, 23).primary_source == "unit"
+    s = report(80, 20)
+    assert s.reason == "external_afterheat" and s.afterheat and s.learning_inhibited
+    assert s.primary_source == "unit" and not s.control_guard and not s.heat_curves
+
+
+def test_mixed_last_sample_cannot_teach_spread():
+    tracker = ExternalHeatTracker()
+    for m, t in [(0, 18), (20, 23), (65, 21), (90, 18)]:
+        tracker.update(
+            datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(minutes=m),
+            18 if m < 90 else 19,
+            [RoomSourceReading("stove", t, 0, 0, source_kind="fireplace")],
+            [AuxApplianceReading("hp", 516 if m == 90 else 9, "heat", "idle")],
+        )
+    assert tracker.profiles["stove"].episodes == 0
