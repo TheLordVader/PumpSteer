@@ -15,6 +15,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.6.0-beta.10] — Passive low-load observations
+
+- Track one subsequent hour of room temperature response after the first half hour of sustained low power or a reported compressor stop. A price peak is unnecessary.
+- Retain the last 30 completed observations and their prior median forecasts for offline evaluation. Interrupted windows are discarded. The outcome includes residual heat and does not qualify the building model or change heating, fireplace control or price decisions.
+- No new settings. Without suitable telemetry this observation remains inactive.
+
+---
+
 ## [3.6.0-beta.9] — Fireplace observation and learning quality
 
 - Check isolated room-temperature jumps and track cooling from the latest load within a fire.

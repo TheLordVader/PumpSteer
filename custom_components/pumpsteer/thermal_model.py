@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import math
+from statistics import median
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Mapping, Optional
@@ -65,6 +66,14 @@ def _weighted_median(items: list[tuple[float, float]]) -> float:
         if acc >= half:
             return val
     return ordered[-1][0]
+
+
+def _localized_heat(rises: list[float]) -> bool:
+    return (
+        len(rises) >= 2
+        and max(rises) >= 0.40
+        and max(rises) - min(rises) >= MAX_SENSOR_SPREAD_JUMP_C
+    )
 
 
 def _finite(value: Any) -> Optional[float]:
@@ -162,11 +171,31 @@ class CleanSession:
         return None
 
 
+@dataclass
+class _LowLoad:
+    """One conditional forecast per uninterrupted low-load spell."""
+
+    start: float
+    last: float
+    initial: float
+    minimum: float
+    rooms: dict[str, float]
+    origin: float | None = None
+    indoor: float = 0.0
+    delta: float = 0.0
+    predicted: float | None = None
+    done: bool = False
+
+
 class ThermalModel:
     """Single clean RC cooling estimator backed by uninterrupted idle segments."""
 
     def __init__(self) -> None:
         self._prior_tau_hours: float = DEFAULT_TAU_HOURS
+        self._low: _LowLoad | None = None
+        # Forecast UTC epoch, elapsed seconds, initial drop, starting indoor–outdoor
+        # difference, observed and previously predicted cooling rates (°C/h).
+        self._outcomes: list[list[float | None]] = []
         self._sessions: list[CleanSession] = []
         self._scores: list[tuple[float, float, float]] = []
         self._segment: Optional[_CleanSegment] = None
@@ -484,12 +513,9 @@ class ThermalModel:
             for eid in seg.sensor_lasts
             if eid in seg.sensor_starts
         ]
-        if len(shared_deltas) >= 2:
-            max_rise = max(shared_deltas)
-            min_rise = min(shared_deltas)
-            if max_rise >= 0.40 and (max_rise - min_rise) >= MAX_SENSOR_SPREAD_JUMP_C:
-                self.cancel_segment("localized_heat")
-                return
+        if _localized_heat(shared_deltas):
+            self.cancel_segment("localized_heat")
+            return
 
         dt_h = (now_ts - seg.last_ts) / 3600.0
         seg.indoor_area_h += 0.5 * (seg.last_indoor + indoor) * dt_h
@@ -501,6 +527,64 @@ class ThermalModel:
         if solar_mild:
             seg.solar_downweight_samples += 1
 
+    def end_low_load(self) -> None:
+        self._low = None
+
+    def observe_low_load(
+        self, now: datetime, indoor: float, outdoor: float, rooms: Mapping[str, float]
+    ) -> None:
+        """Observe the combined system including residual radiator heat.
+
+        This signed response is never a clean cooling session, a source of k
+        or an input to control. Keep flat and rising outcomes too.
+        """
+        ts = now.timestamp()
+        if (
+            not all(math.isfinite(v) for v in (ts, indoor, outdoor, *rooms.values()))
+            or indoor - outdoor < MIN_DELTA_T_C
+        ):
+            self.end_low_load()
+            return
+        w = self._low
+        if (
+            w is None
+            or not 0 <= ts - w.last <= MAX_SAMPLE_GAP_SECONDS
+            or w.rooms.keys() != rooms.keys()
+        ):
+            self._low = _LowLoad(ts, ts, indoor, indoor, dict(rooms))
+            return
+        if ts == w.last:
+            return
+        w.last = ts
+        if w.done:
+            return
+        w.minimum = min(w.minimum, indoor)
+        rises = [v - w.rooms[k] for k, v in rooms.items()]
+        if indoor - w.minimum > MAX_INTRA_WARMING_C or _localized_heat(rises):
+            w.done = True
+            return
+        if w.origin is None:
+            # Score a later hour separately from the transient first half hour.
+            if ts - w.start >= 1800:
+                w.origin, w.indoor, w.delta = ts, indoor, indoor - outdoor
+                if self._outcomes:
+                    # Do not train or score overlapping windows after clock rollback.
+                    if ts < self._outcomes[-1][0] + self._outcomes[-1][1]:
+                        w.done = True
+                        return
+                    w.predicted = median(row[4] for row in self._outcomes)
+            return
+        elapsed = ts - w.origin
+        if elapsed >= 3600:
+            # First actual sample at/after the horizon. Record duration and
+            # compare rates per hour, without inventing a boundary reading.
+            drop = (w.indoor - indoor) * 3600 / elapsed
+            self._outcomes.append(
+                [w.origin, elapsed, w.initial - w.indoor, w.delta, drop, w.predicted]
+            )
+            del self._outcomes[:-MAX_CLEAN_SESSIONS]
+            w.done = True
+
     def cancel_segment(self, reason: str = "interrupted") -> None:
         """Discard an in-progress segment (e.g. sensor swap or safe mode)."""
         if self._segment is not None:
@@ -511,6 +595,7 @@ class ThermalModel:
 
     def export_state(self) -> dict[str, Any]:
         return {
+            "low_load_v1": [row.copy() for row in self._outcomes],
             "thermal_k_restore": round(self._k_cached, 6),
             "thermal_k_valid": self.tau_valid,
             "seeded": self._k_seeded is not None,
@@ -528,6 +613,28 @@ class ThermalModel:
         src = data if isinstance(data, dict) else {}
         attrs = fallback_attrs if isinstance(fallback_attrs, dict) else {}
         self._segment = None
+        self.end_low_load()
+        self._outcomes = []
+        history = src.get("low_load_v1")
+        if isinstance(history, list):
+            for row in history[-MAX_CLEAN_SESSIONS:]:
+                if (
+                    isinstance(row, list)
+                    and len(row) == 6
+                    and all(
+                        type(v) in (float, int) and -1e12 < v < 1e12
+                        for v in (row[:5] if row[5] is None else row)
+                    )
+                    and row[0] > 0
+                    and (
+                        not self._outcomes
+                        or row[0] >= self._outcomes[-1][0] + self._outcomes[-1][1]
+                    )
+                    and 3600 <= row[1] <= 3600 + MAX_SAMPLE_GAP_SECONDS
+                    and MIN_DELTA_T_C <= row[3] < 200
+                    and all(abs(v) < 100 for v in (row[2], row[4], row[5] or 0))
+                ):
+                    self._outcomes.append(row.copy())
         self._k_seeded = None
         versioned = "sessions" in src
         rows = src.get("sessions")

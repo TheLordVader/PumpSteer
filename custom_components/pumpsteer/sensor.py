@@ -31,7 +31,7 @@ from .temperature_inputs import (
     read_inputs,
     report_cutoff,
 )
-from .thermal_model import ThermalModel
+from .thermal_model import SOLAR_DOWNWEIGHT_WM2, ThermalModel
 
 from .const import (
     CONF_EXTERNAL_HEAT_SOURCES,
@@ -1074,6 +1074,7 @@ class PumpSteerSensor(RestoreEntity):
         reason_code: str | None = None,
     ) -> None:
         self._comfort_sample = None
+        self._thermal_model.end_low_load()
         self._thermal_model.cancel_segment(reason_code or "safe_mode")
         self._thermal_learning_active = False
         self._external_heat.observe_composition(None)
@@ -1212,6 +1213,7 @@ class PumpSteerSensor(RestoreEntity):
             else None
         )
         if previous and inputs.source_identity != previous.source_identity:
+            self._thermal_model.end_low_load()
             self._thermal_model.cancel_segment("temperature_sources_changed")
         self._temperature_cycle = inputs
         return inputs
@@ -1439,6 +1441,7 @@ class PumpSteerSensor(RestoreEntity):
                 except Exception as err:
                     error_now = dt_util.now()
                     self._clear_input_temperatures()
+                    self._thermal_model.end_low_load()
                     self._thermal_model.cancel_segment("update_error")
                     self._thermal_learning_active = False
                     self._thermal_learning_reason = "update_error"
@@ -1459,6 +1462,7 @@ class PumpSteerSensor(RestoreEntity):
                 if not self._options_update_pending:
                     break
         except asyncio.CancelledError:
+            self._thermal_model.end_low_load()
             self._memory.clear_heps_runtime()
             self._clear_input_temperatures()
             raise
@@ -1938,6 +1942,37 @@ class PumpSteerSensor(RestoreEntity):
             return True, "confirmed_output_estimate"
         return True, "dispatched_output_estimate"
 
+    def _observe_low_load(self, now, inputs, extra):
+        """Use only the current cycle's observations. Never advance the detector here."""
+        cfg = self._entry_options()
+        if not inputs.complete_indoor or not telemetry.low_load_observed(
+            self.hass, cfg, now
+        ):
+            return False
+        if (
+            self._get_external_heat_sources(cfg)
+            or self._external_heat.awaiting_observations
+        ):
+            ext = self._last_external_heat_state
+            if (
+                "external_heat_active" not in extra
+                or ext is None
+                or ext.learning_inhibited
+                or ext.afterheat
+                or self._external_heat.awaiting_observations
+            ):
+                return False
+        _, solar = self._current_solar_wm2(cfg, now)
+        if solar is not None and solar >= SOLAR_DOWNWEIGHT_WM2:
+            return False
+        self._thermal_model.observe_low_load(
+            now,
+            inputs.indoor,
+            inputs.outdoor,
+            {key: v for key, _, v in inputs.rows if v is not None},
+        )
+        return True
+
     async def _set_state(
         self,
         fake_temp: float,
@@ -2080,8 +2115,17 @@ class PumpSteerSensor(RestoreEntity):
             accounting_basis=accounting_basis,
         )
 
-        if self._attributes.get("status") != "ok":
-            return
+        try:
+            if (
+                not validated
+                or self._attributes.get("status") != "ok"
+                or mode not in (MODE_PI, MODE_BRAKING, MODE_BRAKE_HOLD, MODE_PREBRAKE)
+                or not self._observe_low_load(now, inputs, extra)
+            ):
+                self._thermal_model.end_low_load()
+        except Exception:
+            self._thermal_model.end_low_load()
+            _LOGGER.debug("Skipped passive low-load observation", exc_info=True)
 
 
 class PumpSteerInputTemperatureSensor(SensorEntity):

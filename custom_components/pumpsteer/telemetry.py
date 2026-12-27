@@ -69,7 +69,9 @@ def read_state_timing(
     return st, age_s, unch_s, valid
 
 
-def recent_witness(hass, entity_id, now, *, power=False, confirmed_idle=False):
+def recent_witness(
+    hass, entity_id, now, *, power=False, confirmed_idle=False, low_load_only=False
+):
     """An event-driven sum can be unchanged while its channels report."""
     state, age, _, valid = read_state_timing(hass, entity_id, now, None)
     if not valid:
@@ -79,6 +81,7 @@ def recent_witness(hass, entity_id, now, *, power=False, confirmed_idle=False):
         return age <= MAX_SAMPLE_GAP_SECONDS
     total = 0.0
     live = False
+    quiet_zero = False
     for member in members:
         if not isinstance(member, str) or member == entity_id:
             return False
@@ -88,7 +91,9 @@ def recent_witness(hass, entity_id, now, *, power=False, confirmed_idle=False):
             return False
         if elapsed <= MAX_SAMPLE_GAP_SECONDS:
             live = True
-        elif not (confirmed_idle and watts == 0):
+        elif watts == 0 and (confirmed_idle or low_load_only):
+            quiet_zero = True
+        else:
             # Neither a changing sum nor a silence policy proves that
             # a quiet phase is idle. Require independent confirmation.
             return False
@@ -97,6 +102,10 @@ def recent_witness(hass, entity_id, now, *, power=False, confirmed_idle=False):
     # A rounded aggregate and its channels must agree about activity.
 
     limit = ACTIVE_HEATPUMP_POWER_KW * 1000
+    if low_load_only and quiet_zero and not confirmed_idle:
+        # A live non-zero channel can support descriptive low-load data
+        # alongside quiet zeros. It cannot certify compressor standstill.
+        return reported is not None and 0 < reported < limit and 0 < total < limit
     return live and reported is not None and (total >= limit) == (reported >= limit)
 
 
@@ -166,6 +175,29 @@ def read_heatpump_power_and_compressor(
         else None
     )
     return sh_power_kw, compressor_on
+
+
+def low_load_observed(hass, cfg, now):
+    """Require a reporting meter or a recent explicit compressor stop."""
+    meter = cfg.get(HEATPUMP_POWER_ENTITY)
+    comp = compressor_entity(cfg)
+    if not (meter or comp):
+        return False
+    power, running = read_heatpump_power_and_compressor(hass, cfg)
+    if comp and (running is not False or not recent_witness(hass, comp, now)):
+        return False
+    return not meter or (
+        power is not None
+        and power < ACTIVE_HEATPUMP_POWER_KW
+        and recent_witness(
+            hass,
+            meter,
+            now,
+            power=True,
+            confirmed_idle=running is False,
+            low_load_only=True,
+        )
+    )
 
 
 def read_external_heat_state(
