@@ -494,7 +494,7 @@ class ResponseHistory:
         # of receipt. A changed value cannot reconstruct an earlier endpoint.
         for token, waiting in list(self.pending.items()):
             for k, item in list(waiting.items()):
-                value, track, rt = item
+                value, track, rt, allow_watch = item
                 if reports.get(k, 0) <= token[1] and rooms[k] == value:
                     continue
                 del waiting[k]
@@ -521,10 +521,17 @@ class ResponseHistory:
                     )
                     e.confirmed_at = t
                     if (
-                        not is_active
+                        allow_watch
+                        and not is_active
                         and e in self.events
                         and e.kind in ("release", "high")
                         and rid not in self.room_watches
+                        and not any(
+                            ae.kind in ("release", "high")
+                            and ae.start > e.start
+                            and ae._room_targets.get(k) is not None
+                            for ae in self.active.values()
+                        )
                     ):
                         max_drop = r_copy.get("ld", r_copy.get("d", 0))
                         below = rt is not None and r_copy["s"] - max_drop < rt
@@ -535,6 +542,27 @@ class ResponseHistory:
                     self._invalidate()
             if not waiting:
                 del self.pending[token]
+
+    def _cancel_pending_watches(self):
+        for waiting in self.pending.values():
+            for k, (value, track, rt, _) in list(waiting.items()):
+                waiting[k] = (value, track, rt, False)
+
+    def _has_pending_target_watch(self, k):
+        for token, waiting in self.pending.items():
+            if token[0] not in ("release", "high") or k not in waiting:
+                continue
+            _, track, rt, allow_watch = waiting[k]
+            if not allow_watch or rt is None or "rt" in track:
+                continue
+            if not any(
+                ev.kind == token[0] and ev.start == token[1] for ev in self.events
+            ):
+                continue
+            max_drop = track.get("ld", track.get("d", 0))
+            if track["s"] - max_drop < rt:
+                return True
+        return False
 
     def _start(self, kind, t, indoor, outdoor, target, rooms):
         rows = self._pred_rows(kind)
@@ -584,7 +612,11 @@ class ResponseHistory:
         e._room_targets = {
             k: (
                 None
-                if kind == "high" and self.room_ids[k] in self.room_watches
+                if kind == "high"
+                and (
+                    self.room_ids[k] in self.room_watches
+                    or self._has_pending_target_watch(k)
+                )
                 else target
             )
             for k in rooms
@@ -707,6 +739,7 @@ class ResponseHistory:
                     rooms[k],
                     r,
                     e._room_targets.get(k, e._room_target),
+                    True,
                 )
                 continue
             if e.target is not None:
@@ -868,7 +901,7 @@ class ResponseHistory:
             if (
                 active_high is not None
                 and not active_high.changes
-                and t - active_high.start < _MAX_PRESTART_SECONDS
+                and t - active_high.start <= _MAX_PRESTART_SECONDS
             ):
                 # Discard a brief unconfirmed threshold pulse when returning to idle.
                 self.active.pop("high", None)
@@ -894,11 +927,18 @@ class ResponseHistory:
                 if (
                     active_high is not None
                     and not active_high.changes
-                    and self.restart_origin is not None
-                    and 0 < t - self.restart_origin <= _MAX_PRESTART_SECONDS
+                    and t - active_high.start <= _MAX_PRESTART_SECONDS
                 ):
                     self.active.pop("high", None)
-                    self.pending_start = self.restart_origin
+                    if (
+                        self.restart_origin is not None
+                        and 0 < t - self.restart_origin <= _MAX_PRESTART_SECONDS
+                    ):
+                        self.pending_start = self.restart_origin
+                    else:
+                        self.pending_start = None
+                        self.restart_origin = None
+                        self.restart_long_idle = False
                 else:
                     self.pending_start = None
                     self.restart_origin = None
@@ -1049,6 +1089,7 @@ class ResponseHistory:
             self.active.pop("pi", None)
             self.watch = None
             self.room_watches = {}
+            self._cancel_pending_watches()
             self.active.pop("high", None)
             self._close_low("low_short_events")
             self._drop_pending_low()

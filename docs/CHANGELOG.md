@@ -15,6 +15,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.7.0-beta.9] — Order-independent qualification, fresh idle start guard, single-owner recovery, and pre-start pulse boundary
+
+- Make `ThermalModel` qualification (`_active_scores_valid`, `_score_group_beats`) strictly independent of room-ID sort order by evaluating both all active scores and each active room's recent validation window with `math.fsum` aggregation across active rooms, while keeping retired sensors excluded and `forward_errors` invalidation intact. Also use `math.fsum` in building inertia, confidence, and episode score averaging for permutation-invariant rounding.
+- Guard idle-cooling start points with `MAX_START_REPORT_AGE_SECONDS` (15 min), separate from the active-control sensor max-age setting. Stale pre-idle readings never anchor fake cooling; deferred rooms can re-anchor on their first fresh report while peer rooms proceed unaffected. Measure intra-segment report gaps strictly from `seg.last_report_ts` without masking via `max(seg.start_ts, ...)`.
+- Prevent double-counted target recoveries in `ResponseHistory` when a superseded `"release"` or `"high"` event confirms late: track pending watch eligibility (`allow_watch`), cancel pending watch ownership on new braking, suppress duplicate target ownership in `_start()` when an earlier pending event still owns recovery, and prevent late `_confirm()` from stealing recovery from a newer active event.
+- Align the unconfirmed-pulse boundary in `ResponseHistory._transition()` to `<= _MAX_PRESTART_SECONDS` (300 s) on both `"low"` and `"starting"` exits so a brief `250 W` pulse after a 300 s brine-pump pre-start followed by a post-run tail never registers a fake restart, while genuine bounces within 300 s and established heating follow-ups remain intact. Keep active regulation, comfort weights, safety guards, settings, and `beta.10` rollback compatibility unchanged.
+
+---
+
 ## [3.7.0-beta.8] — Preserve prior idle duration, KB post-run follow-ups, pulse rejection, and fault separation
 
 - Preserve verified preceding low-load duration (`restart_long_idle`, `>= 45 min` strictly before pre-start) across `run_prerequisite` pre-starts and brief startup bounces in `ResponseHistory`, so natural restarts retain `long_idle` and feed later economic-release comparisons (`prior_pairs`). Uncertain pre-start time is never counted toward idle duration.
