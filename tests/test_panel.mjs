@@ -935,3 +935,18 @@ test("passive shadow distinguishes no eligible brakes, proposals and measured re
     assert.ok(!p._learning({...a,control_strategy:"base"},{}).includes(proposal));
   }
 });
+
+test("response evidence is independent by track and empty tracks stay honest", () => {
+  for (const lang of ["en","sv"]) {
+    const {p} = panel(lang);
+    const response = {cooling:{qualified:true, reason:"ready", verified:6, mae:.025, outside_min:-10, outside_max:4},
+      restart:{verified:0, reason:"paused"}, reason:"evidence", low:8, low_full:7, low_60:-.09, high:0,
+      unresolved:2, tracking:1, recovered:1, recovery_min:512};
+    const {preview,body} = p._responseLearning(response,true);
+    assert.ok(preview.includes("6 "));
+    for (const text of (lang==="sv" ? ["Låg värmeproduktion · Kvalificerad", "Naturlig återstart · Pausad", "Efter prisbroms · Samlar", "Avbrutna"] :
+      ["Low heat output · Qualified", "Natural restart · Paused", "After price braking · Collecting", "Interrupted"])) assert.ok(body.includes(text),text);
+    assert.match(body,/512 min/);
+    assert.doesNotMatch(body,/undefined|NaN|kWh/);
+  }
+});

@@ -135,6 +135,7 @@ class OhmigoRelayGuard:
         written_at: datetime | None = None,
         renewal: bool = False,
         source_entities: tuple[str, ...] | None = None,
+        source_event: Callable | None = None,
     ):
         """Latch source changes from before number dispatch through ACTIVE."""
         interrupted = False
@@ -142,11 +143,13 @@ class OhmigoRelayGuard:
         @callback
         def changed(event):
             nonlocal interrupted
-            if interrupted:
-                return
-            # Revoke first so a failed callback cannot leave a valid grant.
+            # Revoke first. Even after revocation a later sensor loss must
+            # reach the controller, including a loss followed by recovery.
+            revoked = interrupted
             interrupted = True
-            if _report_clock_only(event) and check():
+            if source_event is not None:
+                source_event(event)
+            if not revoked and _report_clock_only(event) and check():
                 interrupted = False
 
         def valid():

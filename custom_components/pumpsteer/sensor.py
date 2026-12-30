@@ -28,6 +28,7 @@ from .external_heat import (
     normalize_external_heat_sources,
 )
 from .temperature_inputs import (
+    observation_reports,
     read_inputs,
     report_cutoff,
 )
@@ -115,7 +116,7 @@ from .settings import (
     RAMP_SCALE,
     resolve_comfort_band,
 )
-from .utils import safe_float, temperature_report_time
+from .utils import safe_float, temperature_reading
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1261,12 +1262,19 @@ class PumpSteerSensor(RestoreEntity):
         self._input_temperatures = {}
         self._input_temperature_attributes = {}
 
-    async def _temperature_interrupted(self, cfg, previous=None) -> None:
+    async def _temperature_interrupted(
+        self, cfg, previous=None, *, source_fault=False
+    ) -> None:
         # A newer valid sample invalidates the grant, not the physical history.
         # Don't run the controller twice. Publish the last completed result as
         # unconfirmed until the next regular calculation, not the pending one.
         cycle = self._temperature_cycle
-        if not self._temperature_unloaded and cycle and self._cfg() == cfg:
+        if (
+            not source_fault
+            and not self._temperature_unloaded
+            and cycle
+            and self._cfg() == cfg
+        ):
             current = self._read_temperature_inputs(
                 cfg,
                 prefer_backup=cycle.outdoor_entity == cfg.get("outdoor_temp_entity_2"),
@@ -1276,7 +1284,6 @@ class PumpSteerSensor(RestoreEntity):
                 and current.indoor_composition == cycle.indoor_composition
                 and current.indoor is not None
                 and current.outdoor is not None
-                and (current.indoor, current.outdoor) != (cycle.indoor, cycle.outdoor)
                 and self._attributes.get("mode") != MODE_SAFE
             ):
                 if previous is not None:
@@ -1314,6 +1321,36 @@ class PumpSteerSensor(RestoreEntity):
         if not cfg.get("ohmigo_entity") and not cfg.get("modbus_service"):
             return True
         interrupted = False
+
+        source_fault = False
+
+        def source_event(event):
+            # Inspect the event itself. HA may already show the next reading.
+            nonlocal source_fault
+            if source_fault:
+                return
+            source_fault = True
+            data = getattr(event, "data", {})
+            old, new = data.get("old_state"), data.get("new_state")
+            if old is None or new is None:
+                return
+            cycle = self._temperature_cycle
+            outdoor = bool(cycle and data.get("entity_id") == cycle.outdoor_entity)
+            _, issue = temperature_reading(
+                new, self._temperature_cutoff(cfg, outdoor=outdoor)
+            )
+            if issue:
+                return
+
+            def channel(state):
+                attrs = state.attributes
+                return (
+                    attrs.get("selected_source"),
+                    attrs.get("source_weights"),
+                    set(attrs.get("source_temperatures_used") or {}),
+                )
+
+            source_fault = channel(old) != channel(new)
 
         def interrupt():
             nonlocal interrupted
@@ -1369,6 +1406,7 @@ class PumpSteerSensor(RestoreEntity):
                 or retry
                 or bool(release),
                 on_interrupted=interrupt,
+                source_event=source_event,
                 temperature_check=check,
                 temperature_sources=(
                     self._temperature_cycle.guard_sources
@@ -1402,7 +1440,9 @@ class PumpSteerSensor(RestoreEntity):
                 )
             self._ohmigo_last_push = pushed
         if not check():
-            await self._temperature_interrupted(cfg, previous)
+            await self._temperature_interrupted(
+                cfg, previous, source_fault=source_fault
+            )
             return False
         return True
 
@@ -2028,30 +2068,36 @@ class PumpSteerSensor(RestoreEntity):
             load = telemetry.response_load(self.hass, cfg, now, low)
             target = extra.get("target_temperature")
             heps = self._control_strategy == STRATEGY_HEPS
+            # Compare physical signals, not labels, menu order or setpoints.
+            # A changed target ends an open window in the observer.
+            obs = cfg.get("heatpump_observations") or {}
             source = (
                 inputs.indoor_composition,
                 inputs.source_identity,
-                target,
                 heps,
                 cfg.get(HEATPUMP_POWER_ENTITY),
                 telemetry.compressor_entity(cfg),
-                cfg.get("heatpump_observations"),
-                self._get_external_heat_sources(cfg),
-                extra.get("eco_floor_c"),
-                extra.get("comfort_floor_c"),
+                tuple(obs.get(k) for k in ("valve", "valve_heat_state", "auxiliary")),
+                sorted(
+                    json.dumps(
+                        {k: v for k, v in row.items() if k not in ("name", "id")},
+                        sort_keys=True,
+                    )
+                    for row in self._get_external_heat_sources(cfg)
+                ),
             )
             key = hashlib.sha256(
                 json.dumps(source, sort_keys=True).encode()
             ).hexdigest()[:16]
-            report = None
-            if self._response.current and self._response.current.kind == "release":
-                reports = (
-                    temperature_report_time(self.hass.states.get(k))
-                    for k, _, _ in inputs.rows
-                )
-                report = min((v.timestamp() if v else 0 for v in reports), default=0)
+            cutoff = report_cutoff(
+                cfg,
+                now,
+                self._temperature_reported_after,
+                outdoor=False,
+                require_age=True,
+            )
             self._response.observe(
-                indoor_report=report,
+                reports=observation_reports(self.hass, inputs, cutoff),
                 t=now.timestamp(),
                 key=key,
                 indoor=inputs.indoor,

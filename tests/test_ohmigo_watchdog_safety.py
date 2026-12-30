@@ -813,3 +813,66 @@ def test_interrupted_write_revalidates_once_even_if_value_recovers(
         assert not listeners
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "event", ["bounce", "linkquality", "loss", "composition", "invalid_after_tick"]
+)
+def test_dispatch_bounce_never_confirms_or_hides_a_real_fault(rig, monkeypatch, event):
+    s, states, clock, guard, receiver = rig
+    listeners = []
+
+    def track(hass, entities, callback):
+        listeners.append(callback)
+        return lambda: listeners.remove(callback)
+
+    monkeypatch.setattr(relay_guard, "async_track_state_change_event", track)
+    dispatch = s.hass.services.async_call
+
+    async def write(domain, service, data, blocking=False):
+        await dispatch(domain, service, data, blocking)
+        if domain != "number":
+            return
+        key = "sensor.outdoor"
+        old = states[key]
+        for x in ["bounce", "loss"] if event == "invalid_after_tick" else [event]:
+            new = SimpleNamespace(
+                state={"bounce": "5.2", "loss": "unavailable"}.get(x, old.state),
+                attributes={
+                    **old.attributes,
+                    **{
+                        "linkquality": {"linkquality": 112},
+                        "composition": {"selected_source": "other"},
+                    }.get(x, {}),
+                },
+                last_reported=clock[0],
+            )
+            for state in [new, old]:
+                previous = states[key]
+                states[key] = state
+                for cb in list(listeners):
+                    cb(
+                        SimpleNamespace(
+                            data=dict(
+                                entity_id=key, old_state=previous, new_state=state
+                            )
+                        )
+                    )
+
+    async def scenario():
+        await update(s, guard)
+        prior = s.state
+        assert prior is not None
+        clock[0] += timedelta(minutes=5)
+        s.hass.services.async_call = write
+        await update(s, guard)
+        assert s.extra_state_attributes["temperature_input_status"] == "interrupted"
+        assert not guard.confirms_output(s._ohmigo_last_push, clock[0])
+        if event in ("bounce", "linkquality"):
+            assert s.state == prior
+            assert s.extra_state_attributes["receiver_state"] == "unverified"
+        else:
+            assert s.state is None
+            assert s.extra_state_attributes["mode"] == "safe_mode"
+
+    asyncio.run(scenario())

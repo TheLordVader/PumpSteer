@@ -389,6 +389,7 @@ async def async_push_ohmigo(
     temperature_check: Optional[Callable[[], bool]] = None,
     temperature_sources: tuple[str, ...] | None = None,
     on_interrupted: Optional[Callable[[], None]] = None,
+    source_event: Optional[Callable] = None,
 ) -> Optional[datetime]:
     """Push fake_temp to GOS and, when configured, to an Ohmigo number entity."""
     runtime = _runtime(hass, entry)
@@ -472,6 +473,7 @@ async def async_push_ohmigo(
             output_check,
             written_at=now,
             source_entities=temperature_sources,
+            source_event=source_event,
             renewal=renewal,
         )
         if guard is not None and temperature_check is not None

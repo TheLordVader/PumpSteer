@@ -15,6 +15,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.6.0-beta.12] — Independent observation checks and safe dispatch
+
+- Keep controller history when valid sensor readings change and return during a write. Revoke the write receipt even when the final reading is identical. A transient fault still interrupts the cycle.
+- Score low load, natural restart and price release separately. Track late recoveries and include the actual release ramp in passive comparisons.
+- Preserve cold-weather evidence within the existing row limits. Compare a separate long-idle estimate against actual price releases.
+- Show coverage, forecast errors, missing evidence and hypothetical decisions under Learning in English and Swedish.
+
+---
+
 ## [3.6.0-beta.11] — Control continuity and passive temperature response
 
 - Preserve ongoing observations and ramps when a valid replacement reading arrives during dispatch. A superseded command loses verification. A fresh control cycle is still required.

@@ -171,6 +171,21 @@ def _indoor_report_time(hass, entity, contributors, cutoff):
     return oldest
 
 
+def observation_reports(hass, inputs, cutoff):
+    """Reuse the oldest represented report, also for composite room sensors."""
+    stamps = {}
+    for entity, _, _ in inputs.rows:
+        attrs = hass.states.get(entity).attributes
+        contributors = (
+            attrs.get("source_weights") or attrs.get("source_temperatures_used") or {}
+        )
+        stamp = _indoor_report_time(hass, entity, contributors, cutoff)
+        if stamp is None or stamp <= cutoff.timestamp():
+            return {}
+        stamps[entity] = stamp
+    return stamps
+
+
 def indoor_slots(cfg, multiple):
     """Use the same slot and weight pairing in the panel and control cycle."""
     for key, weight_key in zip(INDOOR_KEYS, INDOOR_WEIGHT_KEYS, strict=True):
