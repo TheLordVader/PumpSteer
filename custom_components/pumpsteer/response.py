@@ -591,18 +591,21 @@ class ResponseHistory:
         else:
             e.path.append([round(minute, 2), *point])
 
+    def _drop_pending_low(self):
+        for token in [k for k in self.pending if k[0] == "low"]:
+            del self.pending[token]
+
     @staticmethod
     def _return(room, value, minute, target):
         max_drop = room.get("ld", room.get("d", 0))
-        if not max_drop:
-            return False
-        elapsed = round(minute - room.get("lb", room["b"]), 2)
-        if value >= room["s"]:
+        bottom = room.get("lb", room.get("b", 0.0))
+        elapsed = round(minute - bottom, 2)
+        if max_drop > 0 and value >= room["s"]:
             room.setdefault("r", elapsed)
         below = target is not None and room["s"] - max_drop < target
         if below and value >= target:
             room.setdefault("rt", elapsed)
-        return "r" not in room or (below and "rt" not in room)
+        return (max_drop > 0 and "r" not in room) or (below and "rt" not in room)
 
     def _advance(self, e, t, indoor, rooms, reports, indoor_report):
         minutes = (t - e.start) / 60
@@ -743,9 +746,10 @@ class ResponseHistory:
                         continue
                     r = saved.rooms.get(rid)
                     rt = e._room_targets.get(k, e._room_target)
-                    if r and r.get("d"):
-                        below = rt is not None and r["s"] - r.get("ld", r["d"]) < rt
-                        if "r" not in r or (below and "rt" not in r):
+                    if r:
+                        max_drop = r.get("ld", r.get("d", 0))
+                        below = rt is not None and r["s"] - max_drop < rt
+                        if (max_drop > 0 and "r" not in r) or (below and "rt" not in r):
                             self.room_watches[rid] = (saved, rt)
                 if e.below and e.recovered is None and self.watch is None:
                     self.watch = saved
@@ -765,14 +769,13 @@ class ResponseHistory:
                     continue
                 minutes = (t - e.start) / 60
                 changed = False
-                if r.get("d"):
-                    late_drop = round(r["s"] - val, 4)
-                    if late_drop > r.get("ld", r["d"]) + 1e-6:
-                        # Keep scored 2h drop/bottom frozen; follow deeper trough
-                        # only for post-horizon recovery timing.
-                        r["ld"] = late_drop
-                        r["lb"] = round(minutes, 2)
-                        changed = True
+                late_drop = round(r["s"] - val, 4)
+                if late_drop > r.get("ld", r.get("d", 0)) + 1e-6:
+                    # Keep scored 2h drop/bottom frozen; follow deeper trough
+                    # (including first post-horizon dip) for recovery timing.
+                    r["ld"] = late_drop
+                    r["lb"] = round(minutes, 2)
+                    changed = True
                 size = len(r)
                 pending = self._return(r, val, minutes, room_target)
                 if changed or len(r) != size:
@@ -836,9 +839,8 @@ class ResponseHistory:
                 and (reports is None or any(reports[k] > ended.start for k in rooms))
             ):
                 self._advance(ended, t, indoor, rooms, reports, indoor_report)
-            ended = self._close_low("low_short_events")
-            if ended:
-                self.pending.pop(("low", ended.start), None)
+            self._close_low("low_short_events")
+            self._drop_pending_low()
             if load == "high" and previous_load == "low" and "high" not in self.active:
                 self._start("high", t, indoor, outdoor, target, rooms)
             self.low_since = None
@@ -952,6 +954,7 @@ class ResponseHistory:
             self.room_watches = {}
             self.active.pop("high", None)
             self._close_low("low_short_events")
+            self._drop_pending_low()
             self.low_since = None
             if load == "low":
                 # Clean braking idle feeds ThermalModel; ResponseHistory keeps
@@ -1135,6 +1138,8 @@ class ResponseHistory:
             prior_mae=round(sum(prior) / len(prior), 3) if prior else None,
             unverified=sum(len(e.changes) == 5 and not e.checked for e in release),
             low_15=middle([e.changes[0] for e in low]),
+            low_30=sum(len(e.changes) >= 2 for e in low),
+            low_30_change=middle([e.changes[1] for e in low if len(e.changes) >= 2]),
             high_15=middle([e.changes[0] for e in high]),
             low_60=middle([e.changes[2] for e in low_ok]),
             high_60=middle([e.changes[2] for e in high_ok]),

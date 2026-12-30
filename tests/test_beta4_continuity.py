@@ -96,12 +96,12 @@ def test_witness_chain(request, monkeypatch, kind):
             d["binary_sensor.c"] = NS(
                 state="on" if kind.endswith("on") else "off",
                 attributes={},
-                last_reported=now if kind == "fresh_on" else old,
+                last_reported=now if kind in ("sum", "fresh_on") else old,
             )
             s._update_thermal_learning(
                 active=t <= 90, reason="probe", now=now, indoor=20 - t / 120, outdoor=0
             )
-    good = kind in ("sum", "old_on")
+    good = kind == "sum"
     assert s._thermal_model.clean_session_count == (3 if good else 0)
     assert s._thermal_model.tau_valid == good
 

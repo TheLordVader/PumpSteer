@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -182,52 +183,139 @@ def read_heatpump_power_and_compressor(
     return sh_power_kw, compressor_on
 
 
-def classify_load(
-    hass: Any, cfg: Dict[str, Any], now: datetime
-) -> Tuple[Optional[str], bool, Optional[float]]:
-    """Classify heat-pump electrical load separately from thermal disturbances.
+_AUX_NUMERIC_UNITS = ("", "%", "w", "kw", "a", "step", "steps")
 
-    Returns (load_state, disturbed, power_kw):
-      - disturbed=True only for active DHW valve, auxiliary electric heat, or
-        unavailable/invalid configured disturbance sensors.
-      - load_state is "low" | "high" | "unknown_meter" | None (no meter/comp).
-      - A silent/stale power meter yields "unknown_meter" with power_kw=None:
-        never fabricates 0 W and never forces valid temperature learning off.
-    """
+
+@dataclass(frozen=True)
+class PlantState:
+    """Unified passive plant assessment shared by ThermalModel and ResponseHistory."""
+
+    load: Optional[str]  # None | "low" | "high" | "unknown_meter" | "unknown"
+    disturbed: bool
+    power_kw: Optional[float]
+    confirmed_idle: bool
+    has_telemetry: bool
+    reason: str
+
+
+def _auxiliary_inactive(state: Any) -> bool:
+    """Accept explicit 'off' or finite exact zero on numeric auxiliary signals."""
+    raw = str(getattr(state, "state", "")).strip().lower()
+    if raw == "off":
+        return True
+    if raw == "on":
+        return False
+    val = safe_float(raw)
+    if val is None or not math.isfinite(val) or val != 0.0:
+        return False
+    unit = (
+        str((getattr(state, "attributes", None) or {}).get("unit_of_measurement", ""))
+        .strip()
+        .lower()
+    )
+    return unit in _AUX_NUMERIC_UNITS
+
+
+def assess_plant_state(hass: Any, cfg: Dict[str, Any], now: datetime) -> PlantState:
+    """Evaluate disturbances, load, and idle corroboration once for all learners."""
     obs = cfg.get("heatpump_observations") or {}
-    for role, expected in (
-        ("valve", obs.get("valve_heat_state")),
-        ("auxiliary", "off"),
-    ):
-        if obs.get(role) and expected:
-            state, _, _, valid = read_state_timing(hass, obs[role], now, None)
-            if not valid or state.state != expected:
-                return "unknown", True, None
-
     meter = cfg.get(HEATPUMP_POWER_ENTITY)
     comp = compressor_entity(cfg)
-    if not meter and not comp:
-        return None, False, None
+    has_tel = bool(meter or comp)
+
+    if obs.get("valve") and obs.get("valve_heat_state"):
+        state, _, _, valid = read_state_timing(hass, obs["valve"], now, None)
+        if not valid or state.state != obs["valve_heat_state"]:
+            return PlantState("unknown", True, None, False, has_tel, "valve_disturbed")
+    if obs.get("auxiliary"):
+        state, _, _, valid = read_state_timing(hass, obs["auxiliary"], now, None)
+        if not valid or not _auxiliary_inactive(state):
+            return PlantState(
+                "unknown", True, None, False, has_tel, "auxiliary_disturbed"
+            )
+    if not has_tel:
+        return PlantState(None, False, None, False, False, "no_telemetry")
 
     power, running = read_heatpump_power_and_compressor(hass, cfg)
     if comp and (running is None or not recent_witness(hass, comp, now)):
-        return "unknown_meter", False, None
+        return PlantState(
+            "unknown_meter", False, None, False, True, "compressor_stale_or_invalid"
+        )
+
+    prereq_eid = obs.get("run_prerequisite")
+    prereq_on = prereq_off = prereq_invalid = False
+    if prereq_eid:
+        pst, _, _, pvalid = read_state_timing(hass, prereq_eid, now, None)
+        praw = str(getattr(pst, "state", "")).strip().lower() if pst is not None else ""
+        if not pvalid or praw not in ("on", "off"):
+            prereq_invalid = True
+        elif praw == "on":
+            prereq_on = True
+        else:
+            prereq_off = True
+    idle_witness = (running is False) or prereq_off
+
     if meter:
         if power is None:
-            return "unknown_meter", False, None
+            return PlantState(
+                "unknown_meter", False, None, False, True, "meter_invalid"
+            )
         high = power >= ACTIVE_HEATPUMP_POWER_KW
-        if (comp and high != running) or not recent_witness(
+        if comp and high != running:
+            return PlantState(
+                "unknown_meter", False, None, False, True, "compressor_mismatch"
+            )
+        if not high and prereq_eid and (prereq_on or prereq_invalid):
+            return PlantState(
+                "unknown_meter",
+                False,
+                None,
+                False,
+                True,
+                "run_prerequisite_conflict",
+            )
+        strict_ok = recent_witness(
             hass,
             meter,
             now,
             power=True,
-            confirmed_idle=running is False,
-            low_load_only=not high,
-        ):
-            return "unknown_meter", False, None
-    else:
-        high = running
-    return ("high" if high else "low"), False, power
+            confirmed_idle=idle_witness,
+            low_load_only=False,
+        )
+        desc_ok = strict_ok or (
+            not high
+            and recent_witness(
+                hass,
+                meter,
+                now,
+                power=True,
+                confirmed_idle=idle_witness,
+                low_load_only=True,
+            )
+        )
+        if not desc_ok:
+            return PlantState("unknown_meter", False, None, False, True, "meter_stale")
+        if high:
+            return PlantState("high", False, power, False, True, "active_load")
+        return PlantState(
+            "low",
+            False,
+            power,
+            strict_ok,
+            True,
+            "verified_idle" if strict_ok else "descriptive_low_load",
+        )
+    return PlantState(
+        "high" if running else "low", False, None, not running, True, "compressor"
+    )
+
+
+def classify_load(
+    hass: Any, cfg: Dict[str, Any], now: datetime
+) -> Tuple[Optional[str], bool, Optional[float]]:
+    """Classify heat-pump load via shared assess_plant_state()."""
+    ps = assess_plant_state(hass, cfg, now)
+    return ps.load, ps.disturbed, ps.power_kw
 
 
 def read_external_heat_state(

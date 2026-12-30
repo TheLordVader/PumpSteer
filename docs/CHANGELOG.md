@@ -15,6 +15,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.7.0-beta.6] — Unified plant assessment, weight-independent selection, 30-min cooling observations, and recovery fixes
+
+- Add unified `PlantState` / `assess_plant_state()` in `telemetry.py` shared by `ThermalModel` and `ResponseHistory`. Accept exact numeric `0.0` (with valid auxiliary units such as `%`, `W`, `kW`, `A`) as inactive while rejecting any positive, negative, non-finite, or invalid auxiliary value. Support optional `run_prerequisite` (e.g., brine pump) strictly for idle corroboration and conflict detection alongside a power meter — never as a standalone compressor clock.
+- Eliminate the remaining selection-bias coupling in `ThermalModel`: when load telemetry is configured, idle cooling observation follows physical `PlantState.confirmed_idle` independently of comfort weights, braking strength, or `MODE_BRAKING`. Scope building aggregation strictly to currently active room sensors, mark legacy weighted imports `weight_independent: False` / `basis: "legacy_weighted"`, expose `rooms_covered / rooms_total` and `full_coverage`, and require fresh room reports inside each cooling segment (`MAX_ROOM_SILENCE_SECONDS = 90 min`).
+- Fix `ResponseHistory` below-target recovery timing even without a prior decline (including first post-horizon dips) and clear all pending `"low"` confirmations on exit from low load or braking. Surface preliminary per-room 30-minute low-load observations (`low_30_count`, `cooling_30m`) strictly separated from 60-minute stats and physical inertia.
+- Streamline `thermal_model.py` and `sensor.py` (removing duplicated telemetry checks) while keeping active PI, HEPS, comfort limits, safety guards, settings, and `beta.10` rollback compatibility unchanged.
+
+---
+
 ## [3.7.0-beta.5] — Weight-independent per-room thermal inertia, recovery fixes E–H, and cooling diagnostics
 
 - Make `ThermalModel` learn physical cooling rate (`k_r`, `tau_r`) and forward scores strictly per physical room sensor, aggregated with equal weight across rooms. Identical physical room traces now yield identical building inertia across any comfort weights (`60/30/10`, `60/25/15`, `60/20/20`), with optional on-demand comfort-weighted projection and preserved `beta.10` / `3.5` rollback sessions.

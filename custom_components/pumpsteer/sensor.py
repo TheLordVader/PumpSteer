@@ -970,49 +970,56 @@ class PumpSteerSensor(RestoreEntity):
         solar_wm2: Optional[float] = None,
         external_heat_observed: bool = False,
         external_afterheat_observed: bool = False,
+        idle_driven: bool = False,
+        summer_threshold: Optional[float] = None,
     ) -> None:
-        """Observe uninterrupted idle cooling segments during braking."""
+        """Observe clean idle cooling using shared assess_plant_state()."""
         del target_temp, fake_temp
-        # Observations are intentionally excluded from the PI fingerprint.
-        # Read the original entry here, not the filtered control options.
         cfg = self._entry_options()
-        sh_power_kw, compressor_on = telemetry.read_heatpump_power_and_compressor(
-            self.hass, cfg
-        )
-        # A missing configured witness is different from an installation
-        # without telemetry. A frozen low wattage cannot certify a longer
-        # cooling segment than the model permits between observations.
-        if active:
-            meter = cfg.get(HEATPUMP_POWER_ENTITY)
-            comp = telemetry.compressor_entity(cfg)
-            if comp and not telemetry.recent_witness(self.hass, comp, now):
-                compressor_on = None
-            if (
-                meter
-                and (
-                    sh_power_kw is None
-                    or not telemetry.recent_witness(
-                        self.hass,
-                        meter,
-                        now,
-                        power=True,
-                        confirmed_idle=compressor_on is False,
-                    )
-                )
-            ) or (not meter and comp and compressor_on is None):
+        plant = telemetry.assess_plant_state(self.hass, cfg, now)
+        if plant.disturbed:
+            self._thermal_model.cancel_segment("heatpump_disturbance")
+            self._thermal_learning_active = False
+            self._thermal_learning_reason = plant.reason
+            return
+        if plant.has_telemetry:
+            basis = "verified_idle"
+            if plant.load == "unknown_meter":
                 self._thermal_model.cancel_segment("heatpump_unknown")
                 active, reason = False, "heatpump_unknown"
+            elif idle_driven:
+                cool_enough = (
+                    summer_threshold is None or outdoor <= summer_threshold - 2.0
+                )
+                active = bool(plant.confirmed_idle and cool_enough)
+                reason = (
+                    "verified_idle"
+                    if active
+                    else ("outdoor_too_warm" if not cool_enough else plant.reason)
+                )
+        else:
+            basis = "commanded_brake"
         cycle = self._temperature_cycle
         room_ids: Dict[str, str] = {}
-        if active and cycle is not None:
-            if not cycle.complete_indoor:
+        room_reports: Optional[Dict[str, float]] = None
+        if cycle is not None:
+            room_ids, _ = room_identities(self.hass, cycle)
+            self._thermal_model.set_active_rooms(room_ids)
+            if active and not cycle.complete_indoor:
                 self._thermal_model.cancel_segment("temperature_sources_changed")
                 active, reason = False, "temperature_sources_changed"
             if sensor_temps is None:
                 sensor_temps = {
                     eid: temp for eid, _, temp in cycle.rows if temp is not None
                 }
-            room_ids, _ = room_identities(self.hass, cycle)
+            cutoff = report_cutoff(
+                cfg,
+                now,
+                self._temperature_reported_after,
+                outdoor=False,
+                require_age=True,
+            )
+            room_reports = observation_reports(self.hass, cycle, cutoff)
         if active and self._control_strategy == STRATEGY_BASE:
             _, solar_wm2 = self._current_solar_wm2(cfg, now)
             if self._get_external_heat_sources(cfg):
@@ -1031,11 +1038,17 @@ class PumpSteerSensor(RestoreEntity):
             outdoor=outdoor,
             sensor_temps=sensor_temps,
             room_ids=room_ids or None,
+            room_reports=room_reports or None,
             solar_wm2=solar_wm2,
-            sh_power_kw=sh_power_kw,
-            compressor_on=compressor_on,
+            sh_power_kw=plant.power_kw,
+            compressor_on=(
+                True
+                if plant.load == "high"
+                else (False if plant.confirmed_idle else None)
+            ),
             external_heat_observed=external_heat_observed,
             external_afterheat_observed=external_afterheat_observed,
+            basis=basis,
         )
 
         self._thermal_learning_active = self._thermal_model.segment_active
@@ -2040,7 +2053,10 @@ class PumpSteerSensor(RestoreEntity):
             heps,
             cfg.get(HEATPUMP_POWER_ENTITY),
             telemetry.compressor_entity(cfg),
-            tuple(obs.get(k) for k in ("valve", "valve_heat_state", "auxiliary")),
+            tuple(
+                obs.get(k)
+                for k in ("valve", "valve_heat_state", "auxiliary", "run_prerequisite")
+            ),
             sorted(
                 json.dumps(
                     {k: v for k, v in row.items() if k not in ("name", "id")},
@@ -2282,18 +2298,9 @@ class PumpSteerSensor(RestoreEntity):
                     rooms_detail = detail.setdefault("rooms", {})
                     for eid, info in room_inertia.items():
                         rooms_detail.setdefault(eid, {})["inertia"] = info
-                if self._thermal_model.clean_session_count > 0:
-                    detail["building_inertia"] = {
-                        "tau_hours": round(self._thermal_model.tau_hours, 2),
-                        "tau_learned_hours": (
-                            round(self._thermal_model.tau_learned_hours, 2)
-                            if self._thermal_model.tau_learned_hours is not None
-                            else None
-                        ),
-                        "sessions": self._thermal_model.clean_session_count,
-                        "valid": self._thermal_model.tau_valid,
-                        "weight_independent": True,
-                    }
+                bi = self._thermal_model.building_summary(room_ids)
+                if bi["sessions"] > 0:
+                    detail["building_inertia"] = bi
                 self._attributes["response_detail"] = detail
                 self._attributes["thermal_response"] = summary
         except Exception:

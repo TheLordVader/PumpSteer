@@ -397,6 +397,8 @@ def _pause_learning(host: Any, ctx: CycleContext, reason: str) -> None:
         now=ctx.now,
         indoor=ctx.indoor,
         outdoor=ctx.outdoor,
+        idle_driven=True,
+        summer_threshold=ctx.summer_threshold,
     )
 
 
@@ -776,6 +778,8 @@ def _base_expensive_step(host: Any, ctx: CycleContext) -> StepResult:
             now=ctx.now,
             indoor=ctx.indoor,
             outdoor=ctx.outdoor,
+            idle_driven=True,
+            summer_threshold=ctx.summer_threshold,
         )
         host._memory.was_braking_last_cycle = True
         mode = MODE_BRAKING
@@ -1144,6 +1148,8 @@ def _record_heps_learning(
         external_afterheat_observed=(
             hc.ext_state.afterheat and hc.ext_state.control_guard
         ),
+        idle_driven=True,
+        summer_threshold=ctx.summer_threshold,
     )
     if mode == MODE_BRAKING:
         host._memory.was_braking_last_cycle = True

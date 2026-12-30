@@ -1946,7 +1946,8 @@ class PumpSteerPanel extends HTMLElement {
           change(room.change) + celsius("Avvikelse från dåvarande mål","Difference from target at the time",room.offset),room.pi_eval);
         if (count(room.comparable)) detail += this._stat(tr("Under ekonomigränsen när snittet höll","Below the limit while the average held"),
           count(room.below) + " / " + count(room.comparable));
-        detail += area(tr("Låg last","Low load"),room.low_count,change(room.cooling_1h),room.cooling_eval)
+        detail += area(tr("Preliminär låg last (30 min)","Preliminary low load (30 min)"),room.low_30_count,change(room.cooling_30m),null)
+          + area(tr("Låg last (60 min)","Low load (60 min)"),room.low_count,change(room.cooling_1h),room.cooling_eval)
           + area(tr("Efter återstart","After restart"),room.high_count,change(room.restart_1h)
             + time("Åter till rummets starttemp","Return to room start temp",room.restart_recovery_start_min)
             + time("Åter till börvärde","Return to target",room.restart_recovery_target_min),room.restart_eval)
@@ -1964,12 +1965,24 @@ class PumpSteerPanel extends HTMLElement {
     }
     const bi = r.building_inertia;
     if (bi && num(bi.tau_learned_hours) !== null) {
-      body += group("inertia", tr("Byggnadens tröghet (viktoberoende)","Building inertia (weight-independent)"),
+      const basisLabel = {
+        verified_idle: tr("Verifierad vila","Verified idle"),
+        commanded_brake: tr("Beordrad broms (utan pumptelemetri)","Commanded brake (no pump telemetry)"),
+        legacy_weighted: tr("Äldre viktad historik","Legacy weighted history"),
+      }[bi.basis] || tr("Okänd grund","Unknown basis");
+      const cov = num(bi.rooms_total) ? `${count(bi.rooms_covered)} / ${count(bi.rooms_total)}` : null;
+      const covNote = bi.full_coverage === false
+        ? tr(" Otillräcklig rumstäckning – byggnadens sammanfattning speglar bara rummen med egna sessioner.", " Incomplete room coverage – building summary reflects only rooms with sessions.")
+        : "";
+      body += group("inertia", tr("Byggnadens tröghet","Building inertia"),
         "τ " + this._fmt(bi.tau_learned_hours,1) + " h",
-        stat("Lika-viktad tidskonstant (τ)","Equal-weight time constant (τ)",bi.tau_learned_hours," h",1)
+        stat("Tidskonstant (τ)","Time constant (τ)",bi.tau_learned_hours," h",1)
+        + this._stat(tr("Underlag","Basis"), basisLabel)
+        + this._stat(tr("Viktoberoende","Weight-independent"), bi.weight_independent ? tr("Ja","Yes") : tr("Nej (äldre import)","No (legacy import)"))
+        + (cov ? this._stat(tr("Täckta rum","Rooms covered"), cov) : "")
         + stat("Sessioner (max per rum)","Sessions (max per room)",bi.sessions)
         + this._stat(tr("Kvalificerad tröghetsmodell","Qualified inertia model"), bi.valid ? tr("Ja","Yes") : tr("Nej","No"))
-        + note(tr("Byggs av de enskilda rummens rena avkylningsperioder under broms. Komfortvikter påverkar inte skattningen.", "Built from individual rooms' clean cooling periods during braking. Comfort weights never alter this estimate.")));
+        + note(tr("Byggs av aktiva rums rena avkylningsperioder.", "Built from active rooms' clean cooling periods.") + covNote));
     }
     const cd = r.cooling_diag;
     if (count(r.low) || count(r.high)) {
@@ -1983,6 +1996,7 @@ class PumpSteerPanel extends HTMLElement {
       if (!cd.has_load_telemetry) reasons.push(tr("Ingen effekt- eller kompressorgivare rapporterar.", "No power or compressor sensor is reporting."));
       if (count(cd.meter_silent_steps)) reasons.push(tr("Effektmätaren har varit tyst eller motstridig ("+count(cd.meter_silent_steps)+" steg).", "Power meter was silent or inconsistent ("+count(cd.meter_silent_steps)+" steps)."));
       if (count(cd.low_short_events)) reasons.push(tr("Kortare låglastperioder än 60 min: "+count(cd.low_short_events)+" st.", "Low-load spells shorter than 60 min: "+count(cd.low_short_events)+"."));
+      if (count(r.low_30)) reasons.push(tr("Preliminära 30-minutersförlopp registrerade: "+count(r.low_30)+" st.", "Preliminary 30-minute low-load spells recorded: "+count(r.low_30)+"."));
       if (count(cd.braking_low_steps)) reasons.push(tr("Låglast under prisbroms ("+count(cd.braking_low_steps)+" steg) följs i tröghetsmodellen i stället.", "Low load during braking ("+count(cd.braking_low_steps)+" steps) is tracked in the inertia model instead."));
       if (reasons.length) body += group("missing", tr("Vad som saknas och varför","What is missing and why"), tr("Låg last: 0 timmar","Low load: 0 hours"), note(reasons.join(" ")));
     }

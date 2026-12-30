@@ -1012,18 +1012,33 @@ test("weight-independent room inertia, building inertia, and missing-data diagno
     const {body} = p._responseLearning({
       pi: {verified: 2, reason: "evidence"},
       low_full: 0,
-      building_inertia: {tau_learned_hours: 56.4, sessions: 4, valid: true, weight_independent: true},
+      low_30: 3,
+      building_inertia: {
+        tau_learned_hours: 56.4,
+        sessions: 4,
+        valid: false,
+        weight_independent: true,
+        basis: "verified_idle",
+        rooms_covered: 2,
+        rooms_total: 3,
+        full_coverage: false,
+      },
       cooling_diag: {has_load_telemetry: true, meter_silent_steps: 120, low_short_events: 6, braking_low_steps: 40},
       rooms: {
         "sensor.hall": {
           count: 10,
+          low_30_count: 3,
+          cooling_30m: -0.05,
           inertia: {tau_hours: 24.5, sessions: 4, confidence_percent: 66.7, valid: true},
         },
       },
     }, true, [{entity_id: "sensor.hall", name: "Hall"}]);
     assert.match(body, /56[.,]4 h/);
     assert.match(body, /24[.,]5 h/);
-    assert.match(body, language === "sv" ? /Byggnadens tröghet \(viktoberoende\)/ : /Building inertia \(weight-independent\)/);
+    assert.match(body, /2 \/ 3/);
+    assert.match(body, language === "sv" ? /Byggnadens tröghet/ : /Building inertia/);
+    assert.match(body, language === "sv" ? /Verifierad vila/ : /Verified idle/);
+    assert.match(body, language === "sv" ? /Preliminär låg last \(30 min\)/ : /Preliminary low load \(30 min\)/);
     assert.match(body, language === "sv" ? /Vad som saknas och varför/ : /What is missing and why/);
     assert.match(body, /120/);
     assert.doesNotMatch(body, /undefined|NaN/);

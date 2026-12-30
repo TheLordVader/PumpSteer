@@ -285,7 +285,15 @@ def summarize_room_tracks(events, room_ids):
         by_kind = {}
         for e, r, y in _records(events, rid):
             by_kind.setdefault(e.kind, []).append((e, r, y))
-        if not by_kind:
+        # Preliminary 30-min low-load observations (never mixed into 60-min stats).
+        low_30_vals = [
+            r["c"][1]
+            for e in events
+            if e.kind == "low"
+            and isinstance(r := e.rooms.get(rid), dict)
+            and len(r.get("c", ())) >= 2
+        ]
+        if not by_kind and not low_30_vals:
             continue
         pi = by_kind.get("pi", [])
         joint = [
@@ -306,6 +314,9 @@ def summarize_room_tracks(events, room_ids):
             below=sum(joint) if joint else None,
             comparable=len(joint),
         )
+        if low_30_vals:
+            info["low_30_count"] = len(low_30_vals)
+            info["cooling_30m"] = middle(low_30_vals)
         for kind, rows in by_kind.items():
             label = {"low": "cooling", "high": "restart"}.get(kind, kind)
             scores = _room_scores(rows)

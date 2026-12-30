@@ -176,7 +176,10 @@ def observation_reports(hass, inputs, cutoff):
     """Reuse the oldest represented report, also for composite room sensors."""
     stamps = {}
     for entity, _, _ in inputs.rows:
-        attrs = hass.states.get(entity).attributes
+        state = hass.states.get(entity)
+        if state is None:
+            return {}
+        attrs = getattr(state, "attributes", None) or {}
         contributors = (
             attrs.get("source_weights") or attrs.get("source_temperatures_used") or {}
         )
