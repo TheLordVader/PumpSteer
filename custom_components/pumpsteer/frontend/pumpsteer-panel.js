@@ -1880,8 +1880,14 @@ class PumpSteerPanel extends HTMLElement {
       under: tr("Ett temperaturfall har underskattats eller en uppvärmning överskattats med mer än 0,1 °C. Fler träffsäkra prognoser behövs.", "A fall was underestimated or warming overestimated by more than 0.1 °C. More accurate forecasts are needed."),
       skill: tr("Prognosen behöver oftare slå antagandet att temperaturen står still.", "The forecast needs to beat an unchanged temperature more consistently."),
       reference: tr("En enkel tumregel eller tidigare median fungerar lika bra eller bättre.", "A rule of thumb or the historical median works as well or better."),
-      ready_simple: tr("En enkel historisk median eller trend klarar säkerhetskraven och slår oförändrad temperatur.", "A simple historical median or trend passes the safety checks and beats an unchanged temperature."),
+      ready_simple: tr("Prognosen klarar säkerhetskraven och slår oförändrad temperatur, i nivå med enkla referenser.", "The forecast passes the safety checks and beats an unchanged temperature, matching simple baselines."),
       ready: tr("Prognoserna har klarat jämförelsen vid liknande temperaturer.", "Forecasts passed the checks at similar temperatures."),
+    };
+    const methodLabel = {
+      gradient: tr("Temperaturskillnad", "Gradient"),
+      median: tr("Historisk median", "Historical median"),
+      trend: tr("Trend", "Trend"),
+      flat: tr("Oförändrad", "Flat"),
     };
     const stat = (sv,en,v,unit="",digits=0) => num(v) === null ? "" :
       this._stat(tr(sv,en), this._fmt(v,digits) + unit);
@@ -1897,12 +1903,17 @@ class PumpSteerPanel extends HTMLElement {
       if (count(n)) html += stat("Uppmätta förlopp","Observed events",n) + measured;
       html += stat("Prövade prognoser","Forecasts checked",count(q.verified));
       if (count(q.verified)) {
+        if (q.method && methodLabel[q.method])
+          html += this._stat(tr("Använd prognosmetod","Forecast method used"), methodLabel[q.method]);
         html += celsius("Genomsnittligt absolut fel","Mean absolute error",q.mae)
           + stat("Förbättring mot bästa enkla metod","Improvement over best simple estimate",q.improvement," %");
         if (num(q.outside_min) !== null && num(q.outside_max) !== null)
           html += this._stat(tr("Utomhus vid prövning","Outdoor range tested"),
             this._fmt(q.outside_min,1) + tr(" till "," to ") + this._fmt(q.outside_max,1) + " °C");
       }
+      if (id === "release" && r.control_benefit)
+        html += this._stat(tr("Styrnytta styrkt","Control benefit proven"),
+          r.control_benefit.proven ? tr("Ja","Yes") : tr("Nej (passiv)","No (passive)"));
       return group(id,title+" · "+label(q), "",html + note(help));
     };
     const change = v => celsius("Typisk förändring på en timme","Typical change in one hour",v);
@@ -1922,8 +1933,10 @@ class PumpSteerPanel extends HTMLElement {
           + change(room.change) + celsius("Avvikelse från dåvarande mål","Difference from target at the time",room.offset)
           + celsius("Avsvalning per timme (låg last)","Cooling per hour (low load)",room.cooling_1h)
           + celsius("Uppvärmning per timme (återstart)","Warming per hour (restart)",room.restart_1h)
+          + stat("Bromssläpp observerade","Brake releases observed",room.release_count)
           + celsius("Fall efter bromssläpp","Drop after brake release",room.release_drop)
-          + time("Återhämtning efter bromssläpp","Recovery after brake release",room.release_recovery_min);
+          + time("Åter till rummets starttemp","Return to room start temp",room.release_recovery_start_min ?? room.release_recovery_min)
+          + time("Åter till börvärde","Return to target",room.release_recovery_target_min);
         if (count(room.comparable)) rooms += this._stat(tr("Under ekonomigränsen när snittet höll","Below the limit while the average held"),
           count(room.below) + " / " + count(room.comparable));
       }

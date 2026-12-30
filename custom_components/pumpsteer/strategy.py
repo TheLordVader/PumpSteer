@@ -363,6 +363,31 @@ def _clamp_fake(value: float) -> float:
     return max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, value))
 
 
+def _overlay_brake(pi_fake: float, brake_temp: float, factor: float) -> float:
+    return _clamp_fake(pi_fake + (brake_temp - pi_fake) * factor)
+
+
+def _apply_signal_cap(
+    fake_temp: float,
+    pi_fake: float,
+    signal_cap: float,
+    applied: float,
+    outdoor: float,
+) -> tuple[float, float, float, float, float, bool]:
+    """Clamp both trajectories to signal_cap and return consistent diagnostics."""
+    limited = max(fake_temp, pi_fake) > signal_cap
+    effective = effective_factor(applied, fake_temp, pi_fake, signal_cap)
+    fake_temp = min(fake_temp, signal_cap)
+    pi_fake = min(pi_fake, signal_cap)
+    price_offset_c = fake_temp - pi_fake
+    pi_demand = outdoor - pi_fake
+    return fake_temp, pi_fake, price_offset_c, pi_demand, effective, limited
+
+
+def _ramp(x: float, lo: float, hi: float) -> float:
+    return max(0.0, min(1.0, (x - lo) / (hi - lo)))
+
+
 def _pause_learning(host: Any, ctx: CycleContext, reason: str) -> None:
     host._update_thermal_learning(
         active=False,
@@ -464,12 +489,9 @@ def _evaluate_plain_pi_mode(host: Any, ctx: CycleContext) -> StepResult:
         output = min(MAX_FAKE_TEMP, ctx.outdoor + reduction)
     else:
         output = _clamp_fake(ctx.outdoor - demand)
-    extra = host._base_attrs(
-        ctx.indoor,
-        ctx.target,
-        ctx.outdoor,
-        ctx.current_cat,
-        ctx.aggressiveness,
+    extra = _step_extra(
+        host,
+        ctx,
         ctx.outdoor - output if cold else demand,
     )
     if cold:
@@ -655,8 +677,7 @@ def evaluate_base_step(
                 freeze_integral=True,
             )
             pi_fake = _clamp_fake(ctx.outdoor - pi_demand)
-            brake_temp = host._brake_temp(ctx.outdoor)
-            fake_temp = _clamp_fake(pi_fake + (brake_temp - pi_fake) * factor)
+            fake_temp = _overlay_brake(pi_fake, host._brake_temp(ctx.outdoor), factor)
             return StepResult(
                 fake_temp=fake_temp,
                 mode=MODE_PREBRAKE,
@@ -725,7 +746,7 @@ def _base_expensive_step(host: Any, ctx: CycleContext) -> StepResult:
         pi_demand = _pi_demand(host, ctx, freeze_integral=True)
         pi_fake = _clamp_fake(ctx.outdoor - pi_demand)
         brake_temp = host._brake_temp(ctx.outdoor, delta_c=brake_delta)
-        fake_temp = pi_fake + (brake_temp - pi_fake) * factor
+        fake_temp = _overlay_brake(pi_fake, brake_temp, factor)
         effective = effective_factor(factor, fake_temp, pi_fake, ctx.signal_cap)
         learning_active = (
             brake_requested
@@ -870,9 +891,7 @@ def _base_normal_step(
         host._finish_brake()
         fake_temp = pi_fake
     else:
-        fake_temp = _clamp_fake(
-            pi_fake + (host._brake_temp(ctx.outdoor) - pi_fake) * factor
-        )
+        fake_temp = _overlay_brake(pi_fake, host._brake_temp(ctx.outdoor), factor)
 
     mode = (
         MODE_HOLIDAY
@@ -1009,15 +1028,14 @@ def _plan_and_cache_heps(host: Any, ctx: CycleContext, hc: _HepsContext) -> Any:
         heat_curves=hc.curves,
         preheat_headroom_c=ctx.preheat_headroom,
     )
-    intent = plan_economic_step(
+    decision = plan_economic_step(
         "heps",
         intervals=host._heps_intervals,
         now=ctx.now,
         external_heat_active=hc.supplied,
         **planning,
     )
-    decision = intent.decision
-    host._price_reference = intent.reference_price
+    host._price_reference = decision.reference_price
     cache_key = (
         ctx.now.replace(minute=0, second=0, microsecond=0).isoformat(),
         tuple(host._heps_intervals),
@@ -1266,20 +1284,13 @@ def _run_heps_pi_and_overlay(
             ),
         )
         fake_temp = _clamp_fake(ctx.outdoor - (pi_demand + preheat_boost_c))
-        limited = max(fake_temp, pi_fake) > ctx.signal_cap
-        effective = effective_factor(
-            mem.heps_applied, fake_temp, pi_fake, ctx.signal_cap
-        )
-        fake_temp, pi_fake = (
-            min(fake_temp, ctx.signal_cap),
-            min(pi_fake, ctx.signal_cap),
-        )
-        price_offset_c = fake_temp - pi_fake
-        if limited:
-            preheat_boost_c, pi_demand = (
-                max(0.0, -price_offset_c),
-                ctx.outdoor - pi_fake,
+        fake_temp, pi_fake, price_offset_c, capped_demand, effective, limited = (
+            _apply_signal_cap(
+                fake_temp, pi_fake, ctx.signal_cap, mem.heps_applied, ctx.outdoor
             )
+        )
+        if limited:
+            preheat_boost_c, pi_demand = max(0.0, -price_offset_c), capped_demand
         return (
             fake_temp,
             pi_fake,
@@ -1354,12 +1365,13 @@ def _run_heps_pi_and_overlay(
         if ext_relief_c > 0.0:
             fake_temp = _clamp_fake(fake_temp + ext_relief_c)
 
-    limited = max(fake_temp, pi_fake) > ctx.signal_cap
-    effective = effective_factor(mem.heps_applied, fake_temp, pi_fake, ctx.signal_cap)
-    fake_temp, pi_fake = min(fake_temp, ctx.signal_cap), min(pi_fake, ctx.signal_cap)
-    price_offset_c = fake_temp - pi_fake
+    fake_temp, pi_fake, price_offset_c, capped_demand, effective, limited = (
+        _apply_signal_cap(
+            fake_temp, pi_fake, ctx.signal_cap, mem.heps_applied, ctx.outdoor
+        )
+    )
     if limited:
-        preheat_boost_c, pi_demand = max(0.0, -price_offset_c), ctx.outdoor - pi_fake
+        preheat_boost_c, pi_demand = max(0.0, -price_offset_c), capped_demand
         ext_relief_c = max(0.0, min(ext_relief_c, max(0.0, price_offset_c)))
     # Relief and price shifting are mutually exclusive. Only the latter
     # belongs in the savings ledger, including when a signal cap applies.
@@ -1419,27 +1431,26 @@ def _braking_temperature(host: Any, ctx: CycleContext) -> float:
 
 
 def _capacity_headroom_factor(host: Any, ctx: CycleContext, hc: _HepsContext) -> float:
-    """Dimensionless, physics-based braking taper near heat-pump capacity limits.
+    """Continuous, dimensionless braking taper near heat-pump capacity limits.
 
-    Uses zero hardcoded universal outdoor temperature limits:
-      1) PI curve saturation reserve: backs off economic braking smoothly when
-         normal PI demand approaches pid_output_clamp or MIN_FAKE_TEMP.
-      2) Relative heat-loss jump reserve: when forecasted outdoor cold raises
-         heat-loss gradient by >= 35% inside the next 18 h AND indoor is below
-         target, tapers braking to protect thermal buffer.
+    Zero hardcoded outdoor temperature thresholds and zero discontinuous cliffs:
+      1) PI curve & signal-floor saturation: ramps smoothly across sat_demand
+         and the signal floor margin (never jumps at a fixed threshold).
+      2) Relative heat-loss jump reserve: scales smoothly with indoor deficit
+         below target when forecasted outdoor cold raises heat-loss gradient
+         by >= 35% inside the next 18 h.
     """
     out_clamp = max(1.0, float(ctx.cfg.get("pid_output_clamp", 12.0)))
     pi_fake_now = _clamp_fake(ctx.outdoor - hc.preview_demand)
     sat_demand = max(0.0, hc.preview_demand / out_clamp)
-    sat_floor = (
-        max(0.0, (MIN_FAKE_TEMP + 4.0 - pi_fake_now) / 4.0)
-        if sat_demand >= 0.50
-        else 0.0
-    )
-    sat = max(sat_demand, sat_floor)
-    cap_factor = 1.0 if sat <= 0.70 else max(0.0, min(1.0, (1.0 - sat) / 0.30))
+    raw_floor = _ramp(MIN_FAKE_TEMP + 4.0 - pi_fake_now, 0.0, 4.0)
+    demand_weight = _ramp(sat_demand, 0.25, 0.75)
+    sat = max(sat_demand, raw_floor * demand_weight)
+    cap_factor = 1.0 - _ramp(sat, 0.50, 0.95)
 
-    if ctx.weather_available and ctx.indoor < ctx.target:
+    active_floor = getattr(hc, "eco_floor", ctx.eco_floor) or ctx.comfort_floor
+    deficit_w = _ramp(ctx.target - ctx.indoor, 0.0, max(0.2, ctx.target - active_floor))
+    if ctx.weather_available and deficit_w > 0.0:
         intervals = getattr(host, "_heps_intervals", None) or ()
         cutoff = ctx.now.timestamp() + 18 * 3600
         fut_temps = [
@@ -1450,10 +1461,8 @@ def _capacity_headroom_factor(host: Any, ctx: CycleContext, hc: _HepsContext) ->
         if fut_temps:
             now_grad = max(4.0, ctx.target - ctx.outdoor)
             fut_grad = max(0.0, ctx.target - min(fut_temps))
-            ratio = fut_grad / now_grad
-            if ratio >= 1.35:
-                jump_scale = max(0.0, min(1.0, 1.0 - (ratio - 1.35) / 0.65))
-                cap_factor = min(cap_factor, jump_scale)
+            raw_jump = 1.0 - _ramp(fut_grad / now_grad, 1.35, 2.00)
+            cap_factor = min(cap_factor, 1.0 - deficit_w * (1.0 - raw_jump))
     return cap_factor
 
 

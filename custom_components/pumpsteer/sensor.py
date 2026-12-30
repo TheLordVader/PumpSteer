@@ -353,9 +353,6 @@ class PumpSteerSensor(RestoreEntity):
     _heps_preheat_used_minutes = _delegate("_memory.preheat_budget", "used_minutes")
     _heps_savings_reference_price = _delegate("_memory", "heps_savings_reference_price")
 
-    def _thermal_restore_attributes(self):
-        return self._thermal_model.export_state()
-
     @property
     def extra_restore_state_data(self):
         """Snapshot controller memory and independent restore payloads."""
@@ -1960,16 +1957,18 @@ class PumpSteerSensor(RestoreEntity):
                 )
             if pi is not None:
                 reference = pi
-        # Show relief after the signal cap and the same rounding as the output.
-        if extra.get("external_heat_relief_c") and reference is not None:
+
+        def _grid_diff(a: float, b: float) -> float:
             if "ohmigo" in paths:
                 tenths = uses_tenths(self.hass, self._config_entry, cfg)
-                diff = ohmigo_setpoint(fake_temp, tenths) - ohmigo_setpoint(
-                    reference, tenths
-                )
-            else:
-                diff = round(fake_temp, 1) - round(reference, 1)
-            extra["external_heat_relief_c"] = round(max(0.0, diff), 2)
+                return ohmigo_setpoint(a, tenths) - ohmigo_setpoint(b, tenths)
+            return round(a, 1) - round(b, 1)
+
+        # Show relief after the signal cap and the same rounding as the output.
+        if extra.get("external_heat_relief_c") and reference is not None:
+            extra["external_heat_relief_c"] = round(
+                max(0.0, _grid_diff(fake_temp, reference)), 2
+            )
         # Compare braking on the receiver grid even without a price floor.
         # Preserve uncapped preheat requests for the existing budget logic.
         if (
@@ -1977,15 +1976,9 @@ class PumpSteerSensor(RestoreEntity):
             and extra.get("price_offset_c")
             and (extra["price_offset_c"] > 0 or extra.get("signal_limited"))
         ):
-            if "ohmigo" in paths:
-                tenths = uses_tenths(self.hass, self._config_entry, cfg)
-                diff = ohmigo_setpoint(fake_temp, tenths) - ohmigo_setpoint(
-                    reference, tenths
-                )
-            elif not paths:
-                diff = round(fake_temp, 1) - round(reference, 1)
-            else:
+            if "ohmigo" not in paths and paths:
                 return fake_temp  # Arbitrary template, unknown resolution.
+            diff = _grid_diff(fake_temp, reference)
             extra["price_offset_c"] = round(diff, 2)
             if extra.get("preheat_boost_c"):
                 extra["preheat_boost_c"] = round(max(0.0, -diff), 2)
@@ -2064,11 +2057,11 @@ class PumpSteerSensor(RestoreEntity):
         target = extra.get("target_temperature")
         heps = self._control_strategy == STRATEGY_HEPS
         # Weight-independent physical key: changing comfort weights (e.g.
-        # 60/30/10 -> 60/25/15) preserves all per-room learning & enables
-        # immediate simultaneous weighted reconstruction!
+        # 60/30/10 -> 60/25/15 -> 60/20/20) keeps the same physical key so
+        # prior per-room trajectories are reweighted instead of partitioned!
         obs = cfg.get("heatpump_observations") or {}
         source = (
-            inputs.source_identity,
+            inputs.physical_identity or inputs.source_identity,
             heps,
             cfg.get(HEATPUMP_POWER_ENTITY),
             telemetry.compressor_entity(cfg),

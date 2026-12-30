@@ -72,6 +72,7 @@ class TemperatureInputs:
     indoor_configured_weights: tuple[tuple[str, float], ...] = ()
     indoor_composition: tuple = ()
     issues: tuple = ()
+    physical_identity: tuple = ()
 
     @property
     def complete_indoor(self):
@@ -271,6 +272,7 @@ def read_inputs(
         HEPS_EXTERNAL_HEAT_CONTROL_OPTION
     )
     indoor_composition = components
+    physical_indoor = []
     for entity, _, _ in rows:
         attrs = hass.states.get(entity).attributes
         weights = attrs.get("source_weights")
@@ -279,6 +281,7 @@ def read_inputs(
             isinstance(k, str) for k in sources
         ):
             sources = {}
+        physical_indoor.append((entity, tuple(sorted(sources.keys()))))
         if sources:
             composition = tuple(sorted(sources.items() if weights else sources))
             indoor_composition = (
@@ -292,6 +295,11 @@ def read_inputs(
     if control_tracks_composition:
         components = indoor_composition
     identity = (components, selected, outdoor_attrs.get("selected_source"))
+    physical_identity = (
+        tuple(sorted(physical_indoor)),
+        selected,
+        outdoor_attrs.get("selected_source"),
+    )
     indoor_report_time = min(evidence) if evidence and None not in evidence else None
     return TemperatureInputs(
         indoor,
@@ -307,4 +315,5 @@ def read_inputs(
         tuple(configured_weights),
         indoor_composition,
         tuple(issues.items()),
+        physical_identity,
     )

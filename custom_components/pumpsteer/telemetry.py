@@ -99,14 +99,19 @@ def recent_witness(
             return False
         total += watts
     reported = _parse_power_watts(state)
-    # A rounded aggregate and its channels must agree about activity.
-
+    # A rounded aggregate and its channels must agree on BOTH activity state
+    # and numerical magnitude so a stale aggregate cannot contaminate power cost.
+    if reported is None:
+        return False
     limit = ACTIVE_HEATPUMP_POWER_KW * 1000
+    consistent = abs(reported - total) <= max(50.0, 0.15 * max(reported, total))
+    if not consistent:
+        return False
     if low_load_only and quiet_zero and not confirmed_idle:
         # A live non-zero channel can support descriptive low-load data
         # alongside quiet zeros. It cannot certify compressor standstill.
-        return reported is not None and 0 < reported < limit and 0 < total < limit
-    return live and reported is not None and (total >= limit) == (reported >= limit)
+        return 0 < reported < limit and 0 < total < limit
+    return live and (total >= limit) == (reported >= limit)
 
 
 def _utc_hour(dt: datetime) -> datetime:

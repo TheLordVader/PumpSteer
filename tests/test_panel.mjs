@@ -971,17 +971,24 @@ test("ready_simple forecast and per-room cooling/release metrics render in both 
     const {p} = panel(language);
     const res = p._responseLearning({
       verified: 7, qualified: true, forecast_reliable: true, beats_reference: false,
-      reason: "ready_simple", mae: 0.04, releases: 7,
-      pi: {verified: 7, qualified: true, reason: "ready_simple"},
+      reason: "ready_simple", method: "gradient", mae: 0.04, releases: 7,
+      control_benefit: {evaluated: 0, earlier: 0, proposed_min: 0, partial_brakes: 0, proven: false},
+      pi: {verified: 7, qualified: true, reason: "ready_simple", method: "median"},
       rooms: {
         "sensor.hall": {
           count: 5, change: -0.12, offset: -0.45,
-          cooling_1h: -0.22, restart_1h: 0.35, release_drop: 0.28, release_recovery_min: 42,
+          cooling_1h: -0.22, restart_1h: 0.35, release_drop: 0.28,
+          release_count: 3, release_recovery_start_min: 42, release_recovery_target_min: 95,
         },
       },
     }, true, [{entity_id: "sensor.hall", name: "Hall"}]);
     assert.match(res.body, language === "sv" ? /Tillförlitlig enkel prognos/ : /Reliable simple forecast/);
+    assert.match(res.body, language === "sv" ? /Temperaturskillnad/ : /Gradient/);
+    assert.match(res.body, language === "sv" ? /Nej \(passiv\)/ : /No \(passive\)/);
+    assert.match(res.body, language === "sv" ? /Åter till rummets starttemp/ : /Return to room start temp/);
+    assert.match(res.body, language === "sv" ? /Åter till börvärde/ : /Return to target/);
     assert.match(res.body, /[-−]0[.,]22/);
     assert.match(res.body, /0[.,]28/);
+    assert.doesNotMatch(res.body, language === "sv" ? /En enkel historisk median eller trend/ : /A simple historical median or trend/);
   }
 });

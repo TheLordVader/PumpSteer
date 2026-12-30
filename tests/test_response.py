@@ -489,7 +489,9 @@ def test_sensor_context_does_not_discard_observations_on_ordinary_edits(
         indoor_temp_weight_2=40,
     )
     assert other and other != initial
-    assert tick(indoor_temp_weight_2=30) != other
+    # beta.3 (Finding 2): comfort-weight changes preserve the physical key
+    # while sensor swaps still change it.
+    assert tick(indoor_temp_weight_2=30) == other
 
 
 def test_summary_is_not_mutated_by_a_later_interruption():

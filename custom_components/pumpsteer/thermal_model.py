@@ -266,12 +266,6 @@ class ThermalModel:
         consistency = max(0.25, min(1.0, 1.0 - rel_spread * 2.0))
         return round(min(1.0, count_score * consistency), 3)
 
-    def expected_drop_rate(self, indoor: float, outdoor: float) -> Optional[float]:
-        dt = indoor - outdoor
-        if dt <= 0.0:
-            return 0.0
-        return round(self._k_cached * dt, 4)
-
     def set_prior_tau_hours(self, tau_hours: float) -> None:
         val = _finite(tau_hours)
         if val is None or val <= 0.0:

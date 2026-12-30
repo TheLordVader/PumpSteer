@@ -15,6 +15,18 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.7.0-beta.3] — Continuous cold taper, verified per-room reweighting, and architectural cleanup
+
+- Replace the discontinuous `sat_demand >= 0.50` step in `_capacity_headroom_factor` with a continuous, dimensionless saturation and heat-loss jump taper (zero abrupt jumps across PI demand or outdoor floor boundaries).
+- Separate physical sensor identity (`TemperatureInputs.physical_identity`) from comfort weights so weight changes (`60/25/15` → `60/20/20` → `60/25/15`) preserve the same physical key and project prior aligned room trajectories onto active weights without mixing incompatible averages or reusing old-weight qualification.
+- Store each room's own starting temperature (`"s"`), zero-drop release outcomes (`"d": 0.0`), and separate recovery times to room start (`"r"`) and target setpoint (`"rt"`), including late recovery tracking past 120 minutes; evaluate every room using its own `T_room - T_out` gradient across `pi`, `low`, `high`, and `release`.
+- Fix `StatisticsError` in `_eval_room_forecast` when no prior `ΔT >= MIN_DELTA_T_C` history exists yet; confirm verified unchanged sparse rooms across all four event types without fabricating curves on value changes; reset `forecast_reliable=False` when interrupted/paused.
+- Require numerical consistency between channel-backed aggregate power sensors and their live member channels in `recent_witness` so stale aggregates cannot contaminate diagnostic brake costs.
+- Update the Learning panel to display the actual forecast method (`gradient`/`median`/`trend`/`flat`), neutral `ready_simple` copy, separate passive control-benefit status, and explicit room-start vs setpoint recovery labels.
+- Unify `EconomicIntent` and `HEPSDecision` into one dataclass in `price_planner.py`, consolidate duplicated overlay/signal-cap helpers in `strategy.py` and receiver-grid diff logic in `sensor.py`, and remove dead methods (`_thermal_restore_attributes`, `expected_drop_rate`).
+
+---
+
 ## [3.7.0-beta.2] — Weight-independent per-room learning, decoupled telemetry, and unified planning contract
 
 - Track time-aligned per-room trajectories across all four passive event types (`pi`, `low`, `high`, `release`), including per-room cooling, restart, overshoot, minimum time, recovery time, and simple out-of-sample evaluation.
