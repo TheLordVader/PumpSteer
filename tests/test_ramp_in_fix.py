@@ -132,7 +132,7 @@ def test_brake_holds_during_short_dip():
             hold_minutes=30.0,
         )
 
-    assert s._brake_ramp == 1.0
+    assert s._memory.brake_ramp == 1.0
 
     # Short dip
     factor = s._update_brake_ramp(

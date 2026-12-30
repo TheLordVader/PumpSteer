@@ -549,13 +549,13 @@ def test_safe_mode_resets_pi_and_brake():
 
     s = PumpSteerSensor(DummyHass(), DummyConfigEntry())
     t = now_utc()
-    s._brake_ramp = 1.0
-    s._brake_last_t = t
-    s._brake_last_expensive_t = t
+    s._memory.brake_ramp = 1.0
+    s._memory.brake_last_t = t
+    s._memory.brake_last_expensive_t = t
     asyncio.run(s._enter_safe_mode("test", outdoor=5.0, now=t))
-    assert s._brake_ramp == 0.0
-    assert s._brake_last_t is None
-    assert s._brake_last_expensive_t is None
+    assert s._memory.brake_ramp == 0.0
+    assert s._memory.brake_last_t is None
+    assert s._memory.brake_last_expensive_t is None
     assert s._pi._integral == 0.0
 
 

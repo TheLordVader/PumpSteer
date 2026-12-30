@@ -122,7 +122,7 @@ def test_no_price_peak(request, monkeypatch, case):
     if case in ("on", "stale_off"):
         opts["heatpump_compressor_entity"] = "binary_sensor.c"
     if case == "exc":
-        monkeypatch.setattr(telemetry, "low_load_observed", lambda *a: 1 / 0)
+        monkeypatch.setattr(telemetry, "classify_load", lambda *a: 1 / 0)
     if case == "solar":
         monkeypatch.setattr(s, "_current_solar_wm2", lambda *a: (0, 200))
     if case in ("mixed", "aux_idle"):

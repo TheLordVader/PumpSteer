@@ -69,11 +69,11 @@ def test_actual_expensive_phase_allows_flat_bridge(monkeypatch):
     sensor, _ = _sensor()
     for minute in (15, 16, 17):
         assert _cycle(sensor, monkeypatch, minute)["mode"] == MODE_BRAKING
-    factor = sensor._brake_ramp
+    factor = sensor._memory.brake_ramp
     for minute in (45, 46, 47):
         sample = _cycle(sensor, monkeypatch, minute)
         assert sample["mode"] == MODE_BRAKE_HOLD
-        assert sensor._brake_ramp == factor
+        assert sensor._memory.brake_ramp == factor
 
 
 def test_precool_is_not_proof_of_expensive_braking(monkeypatch):

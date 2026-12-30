@@ -25,6 +25,7 @@ from .price_planner import (
     HEPS_ETA_COP,
     build_heps_price_plan,
     plan_economic_step,
+    tau_from_inertia,
 )
 from .savings import price_scale_to_currency
 from .settings import (
@@ -40,6 +41,7 @@ from .settings import (
     RAMP_MAX_MINUTES,
     RAMP_MIN_MINUTES,
     RAMP_SCALE,
+    resolve_comfort_band,
 )
 from .thermal_model import MAX_SAMPLE_GAP_SECONDS
 from .utils import safe_float
@@ -83,7 +85,7 @@ class CycleContext:
     current_slot: int
     preheat_dt_seconds: float
     preheat_enabled: bool = False
-    preheat_headroom: float = 0.0
+    preheat_headroom: float | None = None
     headroom_factor: float = 0.0
     eco_floor: float = 0.0
     custom_comfort_bounds: bool = False
@@ -177,7 +179,7 @@ def resolve_heps_thermal_tau(
     enabled: bool = True,
 ) -> tuple[float, float, float, float, bool, str]:
     """Resolve prior/active thermal time constant, ramp times, and learning stage."""
-    tau_prior = max(15.0, min(100.0, 20.0 * float(house_inertia)))
+    tau_prior = tau_from_inertia(house_inertia)
     tau_learned = model.tau_learned_hours
     heps_thermal_active = bool(enabled and model.tau_valid and tau_learned is not None)
     if heps_thermal_active and tau_learned is not None:
@@ -551,8 +553,11 @@ def evaluate_control_step(
         return _evaluate_plain_pi_mode(host, ctx)
 
     host._prev_aggressiveness = ctx.aggressiveness
-    headroom = host._preheat_headroom(ctx.aggressiveness)
     floor = safe_float(ctx.cfg.get(CONF_MIN_BRAKE_PRICE))
+    # Standalone callers can supply raw options without a resolved band.
+    headroom = ctx.preheat_headroom
+    if headroom is None:
+        headroom = resolve_comfort_band(ctx.cfg, ctx.target, ctx.aggressiveness)[3]
     ctx = replace(
         ctx,
         preheat_enabled=host._preheat_enabled(ctx.cfg),

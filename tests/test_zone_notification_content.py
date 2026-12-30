@@ -415,10 +415,7 @@ def test_controller_sends_one_combined_alert_and_one_recovery(
                 all_states[entity].last_reported = clock[0]
             await sensor.async_update()
             await asyncio.gather(
-                *(
-                    task
-                    for _, task in getattr(sensor, "_zone_notify_tasks", {}).values()
-                )
+                *(task for _, task in sensor._zone_controller._notify_tasks.values())
             )
         messages = [
             c[2]["message"] for c in sensor.hass.services.calls if c[0] == "notify"
@@ -431,7 +428,9 @@ def test_controller_sends_one_combined_alert_and_one_recovery(
             assert call[1] == "family" and "entity_id" not in call[2]
         assert messages[0].startswith(f"{alias or 'Annex'}: Temperaturlarm")
         assert "20,0 °C" not in messages[0]
-        assert sensor._zone_diagnostics["1"]["notifications_sent"]["heat_shortage"]
+        assert sensor._zone_controller.diagnostics["1"]["notifications_sent"][
+            "heat_shortage"
+        ]
         clock[0] += timedelta(minutes=1)
         _report(all_states, clock)
         all_states["sensor.zone"].state = "11"
@@ -439,7 +438,7 @@ def test_controller_sends_one_combined_alert_and_one_recovery(
             all_states[entity].last_reported = clock[0]
         await sensor.async_update()
         await asyncio.gather(
-            *(task for _, task in getattr(sensor, "_zone_notify_tasks", {}).values())
+            *(task for _, task in sensor._zone_controller._notify_tasks.values())
         )
         messages = [
             c[2]["message"] for c in sensor.hass.services.calls if c[0] == "notify"
@@ -494,9 +493,13 @@ def test_controller_recovers_after_alarm_delivery_finishes_late(control, monkeyp
         await sensor.async_update()
         assert len(sent) == 1
         release.set()
-        await asyncio.gather(*(task for _, task in sensor._zone_notify_tasks.values()))
+        await asyncio.gather(
+            *(task for _, task in sensor._zone_controller._notify_tasks.values())
+        )
         await sensor.async_update()
-        await asyncio.gather(*(task for _, task in sensor._zone_notify_tasks.values()))
+        await asyncio.gather(
+            *(task for _, task in sensor._zone_controller._notify_tasks.values())
+        )
         assert len(sent) == 2
         assert "Temperaturlarm" in sent[0] and "Återhämtning" in sent[1]
 
@@ -508,7 +511,7 @@ def test_four_zone_options_edit_preserves_pi_memory_and_base_outputs(control):
     options = sensor._config_entry.options
     asyncio.run(sensor.async_options_update_listener(sensor.hass, sensor._config_entry))
     base_config = sensor._cfg()
-    memory = sensor._control_memory.copy()
+    memory = sensor._memory.snapshot.copy()
     calls = list(sensor.hass.services.calls)
     for slot in range(1, 5):
         entity = f"sensor.room_{slot}"
@@ -536,7 +539,7 @@ def test_four_zone_options_edit_preserves_pi_memory_and_base_outputs(control):
     ]
     assert [zone["threshold"] for zone in zones.values()] == [5, 5, 11, 18]
     assert sensor._cfg() == base_config
-    assert sensor._control_memory == memory
+    assert sensor._memory.snapshot == memory
     assert sensor.hass.services.calls == calls
     for key in list(options):
         if key.startswith("zone_"):
@@ -602,7 +605,9 @@ def test_controller_restores_delivered_episode_and_requires_new_report(
         states["sensor.garage"].last_reported = clock[0]
         _report(states, clock)
         await sensor.async_update()
-        await asyncio.gather(*(t for _, t in sensor._zone_notify_tasks.values()))
+        await asyncio.gather(
+            *(t for _, t in sensor._zone_controller._notify_tasks.values())
+        )
         await sensor.async_update()
         sent = [call for call in sensor.hass.services.calls if call[0] == "notify"]
         assert len(sent) == 1 and sent[0][1] == "household"
@@ -622,8 +627,8 @@ def test_malformed_zone_state_cannot_prevent_brake_snapshot(control, monkeypatch
 
     sensor, _, _ = control
     monkeypatch.setattr(restore_state, "ExtraStoredData", object, raising=False)
-    sensor._brake_ramp = 0.5
-    sensor._zone_restore = {
+    sensor._memory.brake_ramp = 0.5
+    sensor._zone_controller.restore = {
         "1": {"entity": [], "events": 3},
         "2": {"entity": "sensor.test", "last_event_at": "x" * 65536, "events": []},
         "3": ["not a record"],
@@ -670,7 +675,9 @@ def test_zone_delivery_failure_retries_and_unload_cancels_pending_retry(
         clock[0] += timedelta(minutes=1)
         room.last_reported = clock[0]
         await sensor.async_update()
-        await asyncio.gather(*(task for _, task in sensor._zone_notify_tasks.values()))
+        await asyncio.gather(
+            *(task for _, task in sensor._zone_controller._notify_tasks.values())
+        )
         assert not sensor.extra_state_attributes["extra_temperature_zones"]["1"][
             "notification_sent"
         ]
@@ -678,7 +685,7 @@ def test_zone_delivery_failure_retries_and_unload_cancels_pending_retry(
         await asyncio.wait_for(entered.wait(), 1)
         await sensor.async_will_remove_from_hass()
         assert cancelled.is_set()
-        assert not sensor._zone_notify_tasks
+        assert not sensor._zone_controller._notify_tasks
         assert attempts == ["family", "family"]
         assert all(call[0] != "climate" for call in sensor.hass.services.calls)
         assert not sensor.extra_state_attributes["extra_temperature_zones"]["1"][
@@ -708,22 +715,19 @@ def test_fault_notification_requires_opt_in_and_is_sent_once(control, enabled):
         sensor._observe_zones()
         clock[0] += timedelta(hours=2)
         sensor._observe_zones()
-        assert not sensor._zone_diagnostics["1"]["events"]["sensor_fault"]
+        assert not sensor._zone_controller.diagnostics["1"]["events"]["sensor_fault"]
         room.state = "unavailable"
         for _ in range(2):
             sensor._observe_zones()
             await asyncio.gather(
-                *(
-                    task
-                    for _, task in getattr(sensor, "_zone_notify_tasks", {}).values()
-                )
+                *(task for _, task in sensor._zone_controller._notify_tasks.values())
             )
-        assert sensor._zone_diagnostics["1"]["events"]["sensor_fault"]
+        assert sensor._zone_controller.diagnostics["1"]["events"]["sensor_fault"]
         room.state = "8"
         room.last_reported = clock[0]
         sensor._observe_zones()
         await asyncio.gather(
-            *(task for _, task in getattr(sensor, "_zone_notify_tasks", {}).values())
+            *(task for _, task in sensor._zone_controller._notify_tasks.values())
         )
         messages = [
             data["message"]
@@ -782,7 +786,7 @@ def test_zone_timer_and_state_changes_without_a_second_low_report(
         if "alarm" in timers:
             timers["alarm"](clock[0])
         await asyncio.gather(
-            *(task for _, task in getattr(sensor, "_zone_notify_tasks", {}).values())
+            *(task for _, task in sensor._zone_controller._notify_tasks.values())
         )
         messages = [
             data["message"]

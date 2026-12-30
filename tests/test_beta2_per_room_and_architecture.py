@@ -14,8 +14,8 @@ from custom_components.pumpsteer.price_planner import (
 from custom_components.pumpsteer.response import ResponseHistory, _Event
 from custom_components.pumpsteer.response_metrics import (
     _quality,
+    project_event,
     weighted_event_changes,
-    weighted_event_drop,
 )
 from custom_components.pumpsteer.savings import integrate_tariff_interval
 from custom_components.pumpsteer.strategy import CycleContext, _capacity_headroom_factor
@@ -148,7 +148,7 @@ def test_per_room_tracks_all_four_event_types_and_survives_weight_changes():
     assert s_before["rooms"]["hall"]["cooling_1h"] < -0.10
     assert s_before["rooms"]["hall"]["restart_1h"] > 0.10
     assert s_before["rooms"]["hall"]["release_drop"] >= 0.30
-    assert s_before["rooms"]["hall"]["release_recovery_min"] is not None
+    assert s_before["rooms"]["hall"]["release_recovery_start_min"] is not None
 
     # Change weights 60/30/10 -> 60/25/15 -> 60/20/20 (SAME physical key!)
     w2 = {"living": 0.60, "office": 0.25, "hall": 0.15}
@@ -210,7 +210,14 @@ def test_simultaneous_weighted_reconstruction_never_sums_staggered_worst_cases()
     w = {"l": 0.60, "o": 0.25, "h": 0.15}
     ch = weighted_event_changes(e, w, rids)
     assert ch == [-0.24, -0.1, -0.06, 0.0, 0.0]
-    assert weighted_event_drop(e, w, rids) == 0.24
+    # Missing synchronous samples in older records must not imply a
+    # precisely reconstructed minimum. Add the joint samples in room-id order.
+    for room in e.rooms.values():
+        room["s"] = 18.0
+    assert project_event(e, w, rids, "new") is None
+    e.path = [[15, 0, -0.40, 0], [30, 0, 0, -0.40], [60, -0.40, 0, 0]]
+    projected = project_event(e, w, rids, "new")
+    assert (projected.drop, projected.bottom) == (0.24, 15)
 
 
 def test_silent_power_meter_preserves_temperature_learning_without_fake_transitions():

@@ -75,11 +75,11 @@ def _start_braking(sensor, monkeypatch):
 def test_integral_frozen_during_successive_hold_cycles(setup_sensor, monkeypatch):
     sensor, _ = setup_sensor
     integral = _start_braking(sensor, monkeypatch)
-    factor = sensor._brake_ramp
+    factor = sensor._memory.brake_ramp
     for minute in (90, 91, 92):
         sample = _cycle(sensor, monkeypatch, minute)
         assert sample["brake_should_hold"] is True
-        assert sensor._brake_ramp == factor
+        assert sensor._memory.brake_ramp == factor
         assert sensor._pi._integral == integral
         assert sample["pi_i_term"] == round(integral, 3)
 
@@ -95,7 +95,7 @@ def test_integral_frozen_until_price_ramp_out_finishes(setup_sensor, monkeypatch
         assert sensor._pi._integral == integral
     _cycle(sensor, monkeypatch, 92)
     _cycle(sensor, monkeypatch, 93)
-    assert sensor._brake_ramp == 0.0
+    assert sensor._memory.brake_ramp == 0.0
     assert sensor._pi._integral > integral
 
 
@@ -103,16 +103,16 @@ def test_comfort_floor_releases_hold_and_pi_resumes(setup_sensor, monkeypatch):
     sensor, states = setup_sensor
     integral = _start_braking(sensor, monkeypatch)
     states["sensor.indoor"].state = "10"
-    previous_factor = sensor._brake_ramp
+    previous_factor = sensor._memory.brake_ramp
     for minute in (90, 91):
         sample = _cycle(sensor, monkeypatch, minute)
         assert sample["brake_should_hold"] is False
-        assert 0.0 < sensor._brake_ramp < previous_factor
-        previous_factor = sensor._brake_ramp
+        assert 0.0 < sensor._memory.brake_ramp < previous_factor
+        previous_factor = sensor._memory.brake_ramp
         assert sensor._pi._integral == integral
     _cycle(sensor, monkeypatch, 92)
     _cycle(sensor, monkeypatch, 93)
-    assert sensor._brake_ramp == 0.0
+    assert sensor._memory.brake_ramp == 0.0
     assert sensor._pi._integral > integral
 
 

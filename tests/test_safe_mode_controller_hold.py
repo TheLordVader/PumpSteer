@@ -25,7 +25,7 @@ def ctl(request):
 def _brake(sensor, monkeypatch, minutes):
     for minute in minutes:
         assert _cycle(sensor, monkeypatch, minute)["mode"] == "braking"
-    return sensor._brake_ramp
+    return sensor._memory.brake_ramp
 
 
 # ── Short outages ─────────────────────────────────────────────────────────────
@@ -40,14 +40,14 @@ def test_short_sensor_dropout_during_braking_keeps_brake(monkeypatch):
     sample = _cycle(sensor, monkeypatch, 70)
     assert sample["mode"] == "safe_mode"
     assert sample["controller_state"] == "held"
-    assert sensor._brake_ramp == factor
-    assert sensor._was_braking_last_cycle is True
+    assert sensor._memory.brake_ramp == factor
+    assert sensor._memory.was_braking_last_cycle is True
 
     states["sensor.indoor"].state = "20.5"
     sample = _cycle(sensor, monkeypatch, 71)
     assert sample["mode"] == "braking"
     # The ramp continues by one capped step instead of restarting from zero.
-    assert factor < sensor._brake_ramp <= factor + 1 / 15 + 1e-9
+    assert factor < sensor._memory.brake_ramp <= factor + 1 / 15 + 1e-9
 
 
 def test_short_outage_keeps_pi_integral_without_integrating_the_gap(ctl):
@@ -96,9 +96,9 @@ def test_long_outage_resets_controller_state(monkeypatch):
         assert _cycle(sensor, monkeypatch, minute)["controller_state"] == "held"
     sample = _cycle(sensor, monkeypatch, 100)  # 31 min after the last control
     assert sample["controller_state"] == "reset"
-    assert sensor._brake_ramp == 0.0
-    assert sensor._brake_last_expensive_t is None
-    assert sensor._was_braking_last_cycle is False
+    assert sensor._memory.brake_ramp == 0.0
+    assert sensor._memory.brake_last_expensive_t is None
+    assert sensor._memory.was_braking_last_cycle is False
     assert sensor._pi._integral == 0.0
 
 
@@ -112,8 +112,8 @@ def test_long_gap_before_recovery_also_resets(monkeypatch):
     states["sensor.indoor"].state = "20.5"
     sample = _cycle(sensor, monkeypatch, 105)
     assert sample["mode"] == "normal"
-    assert sensor._brake_ramp == 0.0
-    assert sensor._was_braking_last_cycle is False
+    assert sensor._memory.brake_ramp == 0.0
+    assert sensor._memory.was_braking_last_cycle is False
 
 
 def test_large_clock_jump_is_not_a_short_outage(monkeypatch):
@@ -163,11 +163,11 @@ def test_restart_during_braking_continues_restored_brake(monkeypatch, with_contr
         sensor._enter_safe_mode("Waiting for Home Assistant startup", None, now)
     )
     assert sensor.extra_state_attributes["controller_state"] == "held"
-    assert sensor._brake_ramp == 0.8
+    assert sensor._memory.brake_ramp == 0.8
 
     sample = _cycle(sensor, monkeypatch, 71)
     assert sample["mode"] == "braking"
-    assert sensor._brake_ramp >= 0.8
+    assert sensor._memory.brake_ramp >= 0.8
 
 
 def test_restart_after_long_downtime_starts_clean(monkeypatch):
@@ -177,14 +177,14 @@ def test_restart_after_long_downtime_starts_clean(monkeypatch):
         sensor._enter_safe_mode("Waiting for Home Assistant startup", None, now)
     )
     assert sensor.extra_state_attributes["controller_state"] == "reset"
-    assert sensor._brake_ramp == 0.0
+    assert sensor._memory.brake_ramp == 0.0
 
 
 def test_restart_straight_into_valid_control_checks_age(monkeypatch):
     sensor, _ = _restarted(monkeypatch, _stored(0.8, 120))
     sample = _cycle(sensor, monkeypatch, 71)
     assert sample["mode"] == "braking"
-    assert sensor._brake_ramp == pytest.approx(1 / 15)  # fresh ramp-in
+    assert sensor._memory.brake_ramp == pytest.approx(1 / 15)  # fresh ramp-in
 
 
 def test_last_control_time_is_persisted(monkeypatch):
@@ -208,14 +208,14 @@ def test_invalid_saved_clocks_start_a_new_brake(monkeypatch, key, bad_time):
     saved = {**_stored(0.8, 2), key: bad_time}
     sensor, _ = _restarted(monkeypatch, saved)
     sample = _cycle(sensor, monkeypatch, 71)
-    assert sensor._brake_ramp == pytest.approx(1 / sample["ramp_in_minutes"])
+    assert sensor._memory.brake_ramp == pytest.approx(1 / sample["ramp_in_minutes"])
 
 
 def test_long_downtime_uses_base_ramp_with_retired_option(monkeypatch):
     sensor, _ = _restarted(monkeypatch, _stored(0.8, 120))
     sensor._config_entry.options["adaptive_control_enabled"] = True
     sample = _cycle(sensor, monkeypatch, 71)
-    assert sensor._brake_ramp == pytest.approx(1 / sample["ramp_in_minutes"])
+    assert sensor._memory.brake_ramp == pytest.approx(1 / sample["ramp_in_minutes"])
 
 
 # ── Midnight price rollover ───────────────────────────────────────────────────

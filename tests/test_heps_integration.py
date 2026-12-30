@@ -132,7 +132,7 @@ def test_heps_preheat_on_preheats_clears_negative_integral_and_non_stacks(
 
     # Simulate stale negative PI integral from prior overshoot, then step into braking below target
     sensor._pi._integral = -3.0
-    sensor._heps_had_preheat = True
+    sensor._memory.heps_had_preheat = True
     _set_intervals(sensor, [5.0] * 8 + [1.0] * 16, clock[0])
     states["sensor.indoor"].state = "20.5"
     for _ in range(5):
@@ -173,8 +173,8 @@ def test_heps_preheat_ceiling_and_safe_mode_clear_immediately(request, monkeypat
     states["sensor.indoor"].state = "unavailable"
     asyncio.run(sensor.async_update())
     assert sensor.extra_state_attributes["mode"] == MODE_SAFE
-    assert sensor._heps_applied == 0.0
-    assert sensor._heps_last_t is None
+    assert sensor._memory.heps_applied == 0.0
+    assert sensor._memory.heps_last_t is None
 
 
 def test_savings_estimator_respects_shift_efficiency():
@@ -193,8 +193,8 @@ def test_savings_estimator_respects_shift_efficiency():
 def test_heps_cross_sign_guards_always_precede_applied_state(request, monkeypatch):
     # 1. Active brake (+0.8) + comfort_floor + cheap preheat desired -> never keep positive brake
     sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=True)
-    sensor._heps_applied = 0.8
-    sensor._heps_last_t = clock[0] - timedelta(minutes=1)
+    sensor._memory.heps_applied = 0.8
+    sensor._memory.heps_last_t = clock[0] - timedelta(minutes=1)
     states["sensor.indoor"].state = "19.5"  # comfort_floor = 21.0 - 1.5 = 19.5
     _set_intervals(sensor, [0.4] * 4 + [5.0] * 4 + [1.5] * 16, clock[0])
     asyncio.run(sensor.async_update())
@@ -205,8 +205,8 @@ def test_heps_cross_sign_guards_always_precede_applied_state(request, monkeypatc
 
     # 2. Active preheat (-0.8) + preheat_ceiling + expensive brake desired -> never keep negative preheat
     sensor2, states2, clock2 = _setup_heps(request, monkeypatch, preheat_on=True)
-    sensor2._heps_applied = -0.8
-    sensor2._heps_last_t = clock2[0] - timedelta(minutes=1)
+    sensor2._memory.heps_applied = -0.8
+    sensor2._memory.heps_last_t = clock2[0] - timedelta(minutes=1)
     states2["sensor.indoor"].state = "21.8"  # ceiling = 21.0 + 0.7 = 21.7
     _set_intervals(sensor2, [5.0] * 8 + [1.0] * 16, clock2[0])
     asyncio.run(sensor2.async_update())
@@ -217,8 +217,8 @@ def test_heps_cross_sign_guards_always_precede_applied_state(request, monkeypatc
 
     # 3. Active preheat (-0.8) + preheat switch turned OFF + expensive brake desired -> never keep negative preheat
     sensor3, states3, clock3 = _setup_heps(request, monkeypatch, preheat_on=False)
-    sensor3._heps_applied = -0.8
-    sensor3._heps_last_t = clock3[0] - timedelta(minutes=1)
+    sensor3._memory.heps_applied = -0.8
+    sensor3._memory.heps_last_t = clock3[0] - timedelta(minutes=1)
     states3["sensor.indoor"].state = "21.0"
     _set_intervals(sensor3, [5.0] * 8 + [1.0] * 16, clock3[0])
     asyncio.run(sensor3.async_update())
@@ -234,7 +234,7 @@ def test_clear_negative_integral_scoped_to_prior_preheat_and_pi_preview_matches_
     # Without prior preheat, braking below target must preserve legitimate negative PI integral
     sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=False)
     sensor._pi._integral = -2.0
-    sensor._heps_had_preheat = False
+    sensor._memory.heps_had_preheat = False
     states["sensor.indoor"].state = "20.5"
     _set_intervals(sensor, [5.0] * 8 + [1.0] * 16, clock[0])
     asyncio.run(sensor.async_update())
@@ -327,58 +327,58 @@ def test_heps_resets_state_on_error_and_strategy_switch_preserving_base_restore(
     request, monkeypatch
 ):
     sensor, states, clock = _setup_heps(request, monkeypatch, preheat_on=True)
-    sensor._heps_applied = 0.65
-    sensor._heps_last_t = clock[0]
-    sensor._heps_preheat_used_minutes = 30.0
-    sensor._heps_had_preheat = True
+    sensor._memory.heps_applied = 0.65
+    sensor._memory.heps_last_t = clock[0]
+    sensor._memory.preheat_budget.used_minutes = 30.0
+    sensor._memory.heps_had_preheat = True
 
     # Unexpected error during _do_update() clears transient HEPS state and orphaned budget.
     monkeypatch.setattr(
         sensor, "_do_update", AsyncMock(side_effect=RuntimeError("boom"))
     )
     asyncio.run(sensor.async_update())
-    assert sensor._heps_applied == 0.0
-    assert sensor._heps_last_t is None
-    assert sensor._heps_preheat_used_minutes == 0.0
-    assert sensor._heps_had_preheat is False
+    assert sensor._memory.heps_applied == 0.0
+    assert sensor._memory.heps_last_t is None
+    assert sensor._memory.preheat_budget.used_minutes == 0.0
+    assert sensor._memory.heps_had_preheat is False
 
     # A valid future peak budget survives an internal update error while runtime state clears.
-    sensor._heps_applied = 0.65
-    sensor._heps_last_t = clock[0]
-    sensor._heps_preheat_block_start = clock[0] + timedelta(hours=2)
-    sensor._heps_preheat_block_end = clock[0] + timedelta(hours=3)
-    sensor._heps_preheat_used_minutes = 30.0
-    sensor._heps_had_preheat = True
+    sensor._memory.heps_applied = 0.65
+    sensor._memory.heps_last_t = clock[0]
+    sensor._memory.preheat_budget.block_start = clock[0] + timedelta(hours=2)
+    sensor._memory.preheat_budget.block_end = clock[0] + timedelta(hours=3)
+    sensor._memory.preheat_budget.used_minutes = 30.0
+    sensor._memory.heps_had_preheat = True
     asyncio.run(sensor.async_update())
-    assert sensor._heps_applied == 0.0
-    assert sensor._heps_last_t is None
-    assert sensor._heps_had_preheat is False
-    assert sensor._heps_preheat_used_minutes == 30.0
+    assert sensor._memory.heps_applied == 0.0
+    assert sensor._memory.heps_last_t is None
+    assert sensor._memory.heps_had_preheat is False
+    assert sensor._memory.preheat_budget.used_minutes == 30.0
 
     # Switching heps -> base -> heps resets HEPS and Base ramp state cleanly
     sensor2, states2, clock2 = _setup_heps(request, monkeypatch, preheat_on=False)
-    sensor2._heps_applied = 0.7
-    sensor2._heps_last_t = clock2[0]
+    sensor2._memory.heps_applied = 0.7
+    sensor2._memory.heps_last_t = clock2[0]
     sensor2._handle_strategy_transition("base", clock2[0])
     assert sensor2._control_strategy == "base"
-    assert sensor2._heps_applied == 0.0
-    assert sensor2._heps_last_t is None
+    assert sensor2._memory.heps_applied == 0.0
+    assert sensor2._memory.heps_last_t is None
 
-    sensor2._brake_ramp = 0.9
-    sensor2._was_braking_last_cycle = True
+    sensor2._memory.brake_ramp = 0.9
+    sensor2._memory.was_braking_last_cycle = True
     sensor2._handle_strategy_transition("heps", clock2[0] + timedelta(minutes=1))
     assert sensor2._control_strategy == "heps"
-    assert sensor2._brake_ramp == 0.0
-    assert sensor2._was_braking_last_cycle is False
+    assert sensor2._memory.brake_ramp == 0.0
+    assert sensor2._memory.was_braking_last_cycle is False
 
     # Base entry initialized with strategy='base' keeps restored _brake_ramp on first update
     base, states_b, clock_b = request.getfixturevalue("setup_sensor")
     base._config_entry.options[CONTROL_STRATEGY_OPTION] = "base"
     sensor_b = PumpSteerSensor(base.hass, base._config_entry)
     assert sensor_b._control_strategy == "base"
-    sensor_b._brake_ramp = 0.5
+    sensor_b._memory.brake_ramp = 0.5
     sensor_b._handle_strategy_transition("base", clock_b[0])
-    assert sensor_b._brake_ramp == 0.5
+    assert sensor_b._memory.brake_ramp == 0.5
 
 
 def test_heps_savings_counterfactual_integration(request, monkeypatch):
@@ -398,8 +398,8 @@ def test_heps_savings_counterfactual_integration(request, monkeypatch):
     assert sensor._attributes["mode"] == "braking"
     assert sensor._attributes["heps_reason"] == "recovery_hold"
     # Counterfactual reference stored by HEPS must be recovery effective_price (< 1.0), NOT c_ref_future (> 1.8)
-    assert sensor._heps_savings_reference_price is not None
-    assert sensor._heps_savings_reference_price < 1.0
+    assert sensor._memory.heps_savings_reference_price is not None
+    assert sensor._memory.heps_savings_reference_price < 1.0
     assert sensor._price_reference > 1.8
 
     # Preheat ramp-out retention: during active preheat before an expensive 4.0 block,
@@ -415,7 +415,7 @@ def test_heps_savings_counterfactual_integration(request, monkeypatch):
             states2[name].last_changed = clock2[0]
         asyncio.run(sensor2.async_update())
     assert sensor2._attributes["mode"] == "preheating"
-    assert abs(sensor2._heps_savings_reference_price - 4.0) < 0.05
+    assert abs(sensor2._memory.heps_savings_reference_price - 4.0) < 0.05
 
     _set_intervals(sensor2, [1.20] * 32, clock2[0])
     clock2[0] += timedelta(minutes=1)
@@ -424,7 +424,7 @@ def test_heps_savings_counterfactual_integration(request, monkeypatch):
         states2[name].last_changed = clock2[0]
     asyncio.run(sensor2.async_update())
     assert sensor2._attributes["mode"] == "preheating"
-    assert abs(sensor2._heps_savings_reference_price - 4.0) < 0.05
+    assert abs(sensor2._memory.heps_savings_reference_price - 4.0) < 0.05
 
 
 def test_base_default_and_zero_loss_roundtrip_across_strategy_switch(
@@ -632,15 +632,15 @@ def test_heps_ramp_out_tail_does_not_hijack_subsequent_short_spike(
         _set_slot(slot)
         asyncio.run(sensor.async_update())
         assert sensor._attributes["mode"] == MODE_BRAKING
-        assert sensor._heps_actively_braking is True
+        assert sensor._memory.heps_actively_braking is True
 
     clock[0] = t_start + timedelta(minutes=31)
     states["sensor.indoor"].last_reported = clock[0]
     states["sensor.outdoor"].last_reported = clock[0]
     _set_slot(2)
     asyncio.run(sensor.async_update())
-    assert sensor._heps_applied > 0.0
-    assert sensor._heps_actively_braking is False
+    assert sensor._memory.heps_applied > 0.0
+    assert sensor._memory.heps_actively_braking is False
 
     clock[0] = t_start + timedelta(minutes=46)
     states["sensor.indoor"].last_reported = clock[0]
@@ -796,7 +796,7 @@ def test_preheat_tapers_before_peak_even_with_poll_gap(request, monkeypatch):
     assert cycle(115)["price_offset_c"] == 0
     assert cycle(120)["mode"] == MODE_BRAKING
     # Unannounced earlier peak cannot carry a negative output across zero.
-    sensor._heps_applied = -1
+    sensor._memory.heps_applied = -1
     assert cycle(121)["price_offset_c"] >= 0
 
 
@@ -821,12 +821,12 @@ def test_revised_peak_uses_current_deadline_and_preserves_only_overlapping_budge
     assert run(15, 7, 8)["preheat_boost_c"] > 0
     # 12-14 becomes 12:30-14:30. Old deadline has passed.
     assert run(120, 2, 8)["preheat_boost_c"] > 0
-    assert s._heps_preheat_used_minutes > 0
+    assert s._memory.preheat_budget.used_minutes > 0
     # Now 15-17 is the only future peak. With a 102 min budget on a 120 min peak,
     # economic preheating starts 105 min before the peak (m=195) rather than m=180.
     assert run(195, 7, 8)["preheat_boost_c"] > 0
-    assert s._heps_preheat_used_minutes == 0
-    assert s._heps_preheat_block_start == t0 + timedelta(hours=5)
+    assert s._memory.preheat_budget.used_minutes == 0
+    assert s._memory.preheat_budget.block_start == t0 + timedelta(hours=5)
     assert run(299, 1, 8)["preheat_boost_c"] == 0
     assert run(300, 0, 8)["preheat_boost_c"] == 0
 
@@ -865,16 +865,18 @@ def test_restart_does_not_buy_a_second_preheat_budget(request, monkeypatch):
         new.hass.bus = SimpleNamespace(async_listen_once=lambda ev, cb: lambda: None)
         asyncio.run(new.async_added_to_hass())
         new.hass.is_running = True
-        assert new._heps_applied == 0
+        assert new._memory.heps_applied == 0
         return new
 
     new = restart(saved)
     assert cycle(new, 77)["heps_reason"] == "preheat_budget_reached"
-    assert new._heps_preheat_used_minutes == s._heps_preheat_used_minutes
+    assert (
+        new._memory.preheat_budget.used_minutes == s._memory.preheat_budget.used_minutes
+    )
     # A shorter saved budget can still qualify against the current prices.
     partial = restart({**saved, "heps_used_minutes": 5})
     assert cycle(partial, 77)["heps_desired_strength"] < 0
-    assert partial._heps_preheat_used_minutes == 5
+    assert partial._memory.preheat_budget.used_minutes == 5
 
     # A different future peak has its own budget.
     separate = restart(
@@ -885,7 +887,7 @@ def test_restart_does_not_buy_a_second_preheat_budget(request, monkeypatch):
         }
     )
     assert cycle(separate, 77)["heps_desired_strength"] < 0
-    assert separate._heps_preheat_used_minutes == 0
+    assert separate._memory.preheat_budget.used_minutes == 0
 
     for bad in (
         {
@@ -896,7 +898,7 @@ def test_restart_does_not_buy_a_second_preheat_budget(request, monkeypatch):
         {"heps_peak_end": "invalid"},
         {"heps_peak_start": saved["heps_peak_end"]},
     ):
-        assert restart({**saved, **bad})._heps_preheat_used_minutes == 0
+        assert restart({**saved, **bad})._memory.preheat_budget.used_minutes == 0
 
 
 def test_restart_brake_requires_new_price_and_comfort(request, monkeypatch):
@@ -934,7 +936,7 @@ def _brake_recovery(request, monkeypatch, staggered):
     ]:
         new = PumpSteerSensor(sensor.hass, sensor._config_entry)
         boot(new, monkeypatch, saved)
-        assert not new._heps_applied
+        assert not new._memory.heps_applied
         clock[0] += timedelta(minutes=1)
         if staggered:
             states["sensor.second"].state = "unavailable"
@@ -954,9 +956,9 @@ def _brake_recovery(request, monkeypatch, staggered):
         _set_intervals(new, prices, clock[0])
         asyncio.run(new.async_update())
         if resume:
-            assert new._heps_applied >= saved["heps_brake"]
+            assert new._memory.heps_applied >= saved["heps_brake"]
         else:
-            assert new._heps_applied == 0
+            assert new._memory.heps_applied == 0
 
 
 def _restart_rooms(request, monkeypatch, limit=None):
@@ -1123,7 +1125,7 @@ def test_ceiling_binds_both_paths_and_releases(request, monkeypatch):
         "test_output": 2.5,
     }
     assert samples[-1] == attrs["price_offset_c"] == 0.5
-    assert 0 < attrs["heps_applied_strength"] < sensor._heps_applied
+    assert 0 < attrs["heps_applied_strength"] < sensor._memory.heps_applied
     states["sensor.indoor"].state = "22"
     attrs = tick()
     assert attrs["mode"] == MODE_PI

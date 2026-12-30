@@ -925,11 +925,13 @@ test("passive shadow distinguishes no eligible brakes, proposals and measured re
     const fresh=p._learning(a,{});
     assert.ok(fresh.includes(empty));
     assert.doesNotMatch(fresh,/NaN|undefined|0[.,]00 °C/);
-    a.thermal_response={qualified:true,reason:"ready",verified:8,mae:0.065,improvement:14,earlier:2,
+    a.thermal_response={qualified:true,reason:"ready",verified:8,mae:0.065,reference_mae:0.08,improvement:14,earlier:2,
         low:7,high:4,releases:10,recovered:3,recovery_min:29,proposed_min:71,evaluated:5,drop:0.12};
     const html=p._learning(a,{});
-    for(const text of [proposal,status,"71 min","14 %"]) assert.ok(html.includes(text),text);
+    for(const text of [proposal,status,"71 min"]) assert.ok(html.includes(text),text);
     assert.doesNotMatch(html,/kWh|NaN|undefined/);
+    assert.match(html,/0[.,]08 °C/);
+    assert.doesNotMatch(html,/14 %/);
     a.thermal_response.reason="weather";a.thermal_response.qualified=false;
     assert.ok(!p._learning(a,{}).includes(status));
     assert.ok(!p._learning({...a,control_strategy:"base"},{}).includes(proposal));
@@ -990,5 +992,17 @@ test("ready_simple forecast and per-room cooling/release metrics render in both 
     assert.match(res.body, /[-−]0[.,]22/);
     assert.match(res.body, /0[.,]28/);
     assert.doesNotMatch(res.body, language === "sv" ? /En enkel historisk median eller trend/ : /A simple historical median or trend/);
+  }
+});
+test("room proof stays passive and a poor forecast is never presented as a percentage", () => {
+  for (const language of ["sv","en"]) {
+    const {p} = panel(language);
+    const {preview,body} = p._responseLearning({pi:{verified:1,mae:.06,reference_mae:0,improvement:-572,reason:"reference"},
+      rooms:{hall:{count:2,high_count:1,restart_1h:-.1,pi_eval:{mae:.07,reference_mae:.04,checked:1}}}},true);
+    assert.match(preview,/0 (kvalificerade områden|qualified areas)/);
+    assert.match(body,/learn-room-0/);
+    assert.match(body,/0[.,]00 °C/);
+    assert.match(body,/0[.,]07 °C/);
+    assert.doesNotMatch(body,/572|Warming per hour|Uppvärmning per timme|undefined|NaN/);
   }
 });

@@ -82,25 +82,25 @@ def test_poll_intervals_give_same_elapsed_preheat_factor(monkeypatch, seconds, h
         sample = _cycle(sensor, monkeypatch, elapsed)
         assert sample["mode"] == "preheating"
     # Initial nominal minute + ten elapsed minutes, with a 15-minute ramp.
-    assert sensor._preheat_ramp == pytest.approx(11 / 15)
+    assert sensor._memory.preheat_ramp == pytest.approx(11 / 15)
 
 
 def test_duplicate_and_backwards_timestamps_do_not_add_preheat(monkeypatch):
     sensor, _ = _sensor(monkeypatch)
     _cycle(sensor, monkeypatch, 0)
-    initial = sensor._preheat_ramp
+    initial = sensor._memory.preheat_ramp
     for elapsed in (0, -60, 0):
         _cycle(sensor, monkeypatch, elapsed)
-        assert sensor._preheat_ramp == initial
+        assert sensor._memory.preheat_ramp == initial
     _cycle(sensor, monkeypatch, 60)
-    assert sensor._preheat_ramp == pytest.approx(2 / 15)
+    assert sensor._memory.preheat_ramp == pytest.approx(2 / 15)
 
 
 def test_long_poll_gap_is_bounded_to_five_minutes(monkeypatch):
     sensor, _ = _sensor(monkeypatch)
     _cycle(sensor, monkeypatch, 0)
     assert _cycle(sensor, monkeypatch, 20 * 60)["mode"] == "preheating"
-    assert sensor._preheat_ramp == pytest.approx(6 / 15)
+    assert sensor._memory.preheat_ramp == pytest.approx(6 / 15)
 
 
 def test_normal_ramp_out_uses_elapsed_time(monkeypatch):
@@ -110,16 +110,16 @@ def test_normal_ramp_out_uses_elapsed_time(monkeypatch):
     states["sensor.price"].attributes["today"][:] = [1.0] * 96
     sample = _cycle(sensor, monkeypatch, 180)
     assert sample["mode"] == "normal"
-    assert sensor._preheat_ramp == pytest.approx(2 / 15)
+    assert sensor._memory.preheat_ramp == pytest.approx(2 / 15)
     _cycle(sensor, monkeypatch, 300)
-    assert sensor._preheat_ramp == pytest.approx(0.0)
+    assert sensor._memory.preheat_ramp == pytest.approx(0.0)
 
 
 @pytest.mark.parametrize("interruption", ["pre_braking", "braking", "precool"])
 def test_other_modes_do_not_charge_inactive_time(monkeypatch, interruption):
     sensor, states = _sensor(monkeypatch)
     _cycle(sensor, monkeypatch, 0)
-    factor = sensor._preheat_ramp
+    factor = sensor._memory.preheat_ramp
     if interruption == "braking":
         states["sensor.price"].attributes["today"][32:34] = [10.0] * 2
     elif interruption == "pre_braking":
@@ -135,7 +135,7 @@ def test_other_modes_do_not_charge_inactive_time(monkeypatch, interruption):
     times = (180,) if interruption == "pre_braking" else (60, 120, 180)
     for elapsed in times:
         assert _cycle(sensor, monkeypatch, elapsed)["mode"] == interruption
-        assert sensor._preheat_ramp == factor
+        assert sensor._memory.preheat_ramp == factor
     states["sensor.price"].attributes["today"][:] = [1.0] * 96
     states["sensor.price"].attributes["today"][40:42] = [10.0] * 2
 
@@ -144,7 +144,7 @@ def test_other_modes_do_not_charge_inactive_time(monkeypatch, interruption):
 
     monkeypatch.setattr(sensor, "_forecast_temps", cold_forecast)
     assert _cycle(sensor, monkeypatch, 240)["mode"] == "preheating"
-    assert sensor._preheat_ramp == pytest.approx(2 / 15)
+    assert sensor._memory.preheat_ramp == pytest.approx(2 / 15)
 
 
 @pytest.mark.parametrize("reset", ["safe", "summer", "aggressiveness_zero"])
@@ -159,7 +159,7 @@ def test_reset_starts_with_one_nominal_step(monkeypatch, reset):
     else:
         sensor._config_entry.options["aggressiveness"] = 0
     _cycle(sensor, monkeypatch, 2100 if reset == "safe" else 180)
-    assert sensor._preheat_ramp == 0.0
+    assert sensor._memory.preheat_ramp == 0.0
     if reset == "safe":
         assert sensor._memory.preheat_last_t is None
         return
@@ -167,7 +167,7 @@ def test_reset_starts_with_one_nominal_step(monkeypatch, reset):
     states["sensor.outdoor"].state = "5"
     sensor._config_entry.options["aggressiveness"] = 3
     assert _cycle(sensor, monkeypatch, 900)["mode"] == "preheating"
-    assert sensor._preheat_ramp == pytest.approx(1 / 15)
+    assert sensor._memory.preheat_ramp == pytest.approx(1 / 15)
 
 
 def test_restart_starts_with_one_nominal_step(monkeypatch):
@@ -177,7 +177,7 @@ def test_restart_starts_with_one_nominal_step(monkeypatch):
     restarted, _ = _sensor(monkeypatch)
     restarted._attributes = previous.extra_state_attributes
     _cycle(restarted, monkeypatch, 600)
-    assert restarted._preheat_ramp == pytest.approx(1 / 15)
+    assert restarted._memory.preheat_ramp == pytest.approx(1 / 15)
 
 
 def test_repeated_dst_hour_uses_elapsed_time(monkeypatch):
@@ -193,4 +193,4 @@ def test_repeated_dst_hour_uses_elapsed_time(monkeypatch):
         asyncio.run(sensor._do_update())
         assert sensor.extra_state_attributes["mode"] == "preheating"
     # One real hour elapsed despite equal wall-clock readings; the gap is capped.
-    assert sensor._preheat_ramp == pytest.approx(6 / 15)
+    assert sensor._memory.preheat_ramp == pytest.approx(6 / 15)

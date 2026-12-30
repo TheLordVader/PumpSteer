@@ -182,29 +182,6 @@ def read_heatpump_power_and_compressor(
     return sh_power_kw, compressor_on
 
 
-def low_load_observed(hass, cfg, now):
-    """Require a reporting meter or a recent explicit compressor stop."""
-    meter = cfg.get(HEATPUMP_POWER_ENTITY)
-    comp = compressor_entity(cfg)
-    if not (meter or comp):
-        return False
-    power, running = read_heatpump_power_and_compressor(hass, cfg)
-    if comp and (running is not False or not recent_witness(hass, comp, now)):
-        return False
-    return not meter or (
-        power is not None
-        and power < ACTIVE_HEATPUMP_POWER_KW
-        and recent_witness(
-            hass,
-            meter,
-            now,
-            power=True,
-            confirmed_idle=running is False,
-            low_load_only=True,
-        )
-    )
-
-
 def classify_load(
     hass: Any, cfg: Dict[str, Any], now: datetime
 ) -> Tuple[Optional[str], bool, Optional[float]]:
@@ -232,29 +209,25 @@ def classify_load(
     if not meter and not comp:
         return None, False, None
 
-    low = low_load_observed(hass, cfg, now)
     power, running = read_heatpump_power_and_compressor(hass, cfg)
-    if low:
-        return "low", False, power
-    if comp and (running is not True or not recent_witness(hass, comp, now)):
+    if comp and (running is None or not recent_witness(hass, comp, now)):
         return "unknown_meter", False, None
-    if meter and (
-        power is None
-        or power < ACTIVE_HEATPUMP_POWER_KW
-        or not recent_witness(hass, meter, now, power=True)
-    ):
-        return "unknown_meter", False, None
-    return "high", False, power
-
-
-def response_load(hass, cfg, now, low):
-    """Report electrical load only (legacy wrapper over classify_load)."""
-    load_state, disturbed, _ = classify_load(hass, cfg, now)
-    if disturbed:
-        return "unknown"
-    if low:
-        return "low"
-    return "unknown" if load_state == "unknown_meter" else load_state
+    if meter:
+        if power is None:
+            return "unknown_meter", False, None
+        high = power >= ACTIVE_HEATPUMP_POWER_KW
+        if (comp and high != running) or not recent_witness(
+            hass,
+            meter,
+            now,
+            power=True,
+            confirmed_idle=running is False,
+            low_load_only=not high,
+        ):
+            return "unknown_meter", False, None
+    else:
+        high = running
+    return ("high" if high else "low"), False, power
 
 
 def read_external_heat_state(

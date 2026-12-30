@@ -20,7 +20,7 @@ from custom_components.pumpsteer.price_planner import (
 from custom_components.pumpsteer.response import ResponseHistory
 from custom_components.pumpsteer.response_metrics import (
     _BrakePeriod,
-    _eval_room_forecast,
+    room_forecast,
     summarize_room_tracks,
 )
 from custom_components.pumpsteer.sensor import PumpSteerSensor
@@ -224,9 +224,13 @@ def test_finding2_room_uses_own_start_gradient_and_evaluates_restarts():
 
 
 def test_finding3_eval_room_forecast_never_raises_on_sparse_gradient():
-    assert _eval_room_forecast([(0.1, 2.9), (0.2, 3.1)])["checked"] == 1
-    assert _eval_room_forecast([(0.0, 2.0), (0.1, 2.5)])["best_method"] == "median"
-    assert _eval_room_forecast([(0.1, 10.0)]) == {"n": 1}
+    # No usable historical gradient. Freeze the available median instead.
+    from custom_components.pumpsteer.response import _Event
+
+    e = _Event("k", "pi", 1, 18, 15.1, rooms={"hall": {"s": 18, "c": [0, 0, -0.1]}})
+    assert room_forecast([], "hall", 3.1) == {}
+    for gradient in (2.5, 3.1):
+        assert room_forecast([e], "hall", gradient) == {"p": 0.1, "m": 0.1}
 
 
 def test_finding4_zero_drops_and_dual_recovery_targets():

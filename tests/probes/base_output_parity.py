@@ -555,7 +555,9 @@ async def replay(
                 "brake": attrs.get("brake_factor"),
                 "controller": attrs.get("controller_state"),
                 "pi_i": attrs.get("pi_i_term"),
-                "ramp": sensor._brake_ramp,
+                "ramp": sensor._memory.brake_ramp
+                if hasattr(sensor, "_memory")
+                else sensor._brake_ramp,
                 "calls": list(calls),
             }
         )

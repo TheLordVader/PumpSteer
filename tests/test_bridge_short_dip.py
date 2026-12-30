@@ -64,7 +64,7 @@ def _make_sensor(brake_hold_minutes=30.0, house_inertia=2.0, preheat=False):
     )
     sensor = PumpSteerSensor(_DummyHass(), entry)
     # These bridge fixtures start after an actual expensive braking phase.
-    sensor._was_braking_last_cycle = True
+    sensor._memory.was_braking_last_cycle = True
     return sensor
 
 
@@ -103,8 +103,8 @@ def _run_cycle(sensor, monkeypatch, now, categories, forecast_temps=None):
 def test_short_dip_holds_existing_brake_factor_without_ramping(monkeypatch):
     sensor = _make_sensor(brake_hold_minutes=30.0)
     now = datetime(2026, 9, 20, 8, 10, tzinfo=timezone.utc)
-    sensor._brake_ramp = 0.5
-    sensor._brake_last_t = now - timedelta(minutes=1)
+    sensor._memory.brake_ramp = 0.5
+    sensor._memory.brake_last_t = now - timedelta(minutes=1)
 
     captured = _run_cycle(
         sensor,
@@ -117,14 +117,14 @@ def test_short_dip_holds_existing_brake_factor_without_ramping(monkeypatch):
     assert captured["mode"] == MODE_BRAKE_HOLD
     assert captured["extra"]["bridge_short_dip"] is True
     assert captured["extra"]["minutes_until_expensive"] == 5.0
-    assert sensor._brake_ramp == 0.5
+    assert sensor._memory.brake_ramp == 0.5
 
 
 def test_long_dip_releases_brake_instead_of_bridging(monkeypatch):
     sensor = _make_sensor(brake_hold_minutes=30.0)
     now = datetime(2026, 9, 20, 8, 10, tzinfo=timezone.utc)
-    sensor._brake_ramp = 0.5
-    sensor._brake_last_t = now - timedelta(minutes=1)
+    sensor._memory.brake_ramp = 0.5
+    sensor._memory.brake_last_t = now - timedelta(minutes=1)
 
     captured = _run_cycle(
         sensor,
@@ -141,14 +141,14 @@ def test_long_dip_releases_brake_instead_of_bridging(monkeypatch):
     assert captured["mode"] == MODE_PI
     assert captured["extra"]["bridge_short_dip"] is False
     assert captured["extra"]["minutes_until_expensive"] == 35.0
-    assert sensor._brake_ramp < 0.5
+    assert sensor._memory.brake_ramp < 0.5
 
 
 def test_bridge_uses_configured_hold_window(monkeypatch):
     sensor = _make_sensor(brake_hold_minutes=45.0)
     now = datetime(2026, 9, 20, 8, 10, tzinfo=timezone.utc)
-    sensor._brake_ramp = 0.5
-    sensor._brake_last_t = now - timedelta(minutes=1)
+    sensor._memory.brake_ramp = 0.5
+    sensor._memory.brake_last_t = now - timedelta(minutes=1)
 
     captured = _run_cycle(
         sensor,
@@ -164,14 +164,14 @@ def test_bridge_uses_configured_hold_window(monkeypatch):
 
     assert captured["extra"]["bridge_short_dip"] is True
     assert captured["extra"]["bridge_limit_minutes"] == 45.0
-    assert sensor._brake_ramp == 0.5
+    assert sensor._memory.brake_ramp == 0.5
 
 
 def test_bridge_logs_start_only_once(monkeypatch):
     sensor = _make_sensor(brake_hold_minutes=30.0)
     now = datetime(2026, 9, 20, 8, 10, tzinfo=timezone.utc)
-    sensor._brake_ramp = 0.5
-    sensor._brake_last_t = now - timedelta(minutes=1)
+    sensor._memory.brake_ramp = 0.5
+    sensor._memory.brake_last_t = now - timedelta(minutes=1)
     events = []
 
     monkeypatch.setattr(
@@ -204,8 +204,8 @@ def test_bridge_logs_start_only_once(monkeypatch):
 def test_bridge_logs_end_when_normal_control_resumes(monkeypatch):
     sensor = _make_sensor(brake_hold_minutes=30.0)
     now = datetime(2026, 9, 20, 8, 10, tzinfo=timezone.utc)
-    sensor._brake_ramp = 0.5
-    sensor._brake_last_t = now - timedelta(minutes=1)
+    sensor._memory.brake_ramp = 0.5
+    sensor._memory.brake_last_t = now - timedelta(minutes=1)
     events = []
 
     monkeypatch.setattr(
@@ -237,8 +237,8 @@ def test_default_inertia_keeps_configured_bridge_limit(monkeypatch):
     # Inertia 2 -> ramp_in 15 + ramp_out 15 = 30, same as BRAKE_HOLD_MINUTES.
     sensor = _make_sensor(brake_hold_minutes=30.0, house_inertia=2.0)
     now = datetime(2026, 9, 20, 8, 0, tzinfo=timezone.utc)
-    sensor._brake_ramp = 0.5
-    sensor._brake_last_t = now - timedelta(minutes=1)
+    sensor._memory.brake_ramp = 0.5
+    sensor._memory.brake_last_t = now - timedelta(minutes=1)
 
     captured = _run_cycle(
         sensor,
@@ -256,8 +256,8 @@ def test_heavy_house_bridges_three_slot_dip(monkeypatch):
     # Inertia 6 -> ramp_in 36 + ramp_out 18 = 54 minute bridge window.
     sensor = _make_sensor(brake_hold_minutes=30.0, house_inertia=6.0)
     now = datetime(2026, 9, 20, 8, 0, tzinfo=timezone.utc)
-    sensor._brake_ramp = 0.8
-    sensor._brake_last_t = now - timedelta(minutes=1)
+    sensor._memory.brake_ramp = 0.8
+    sensor._memory.brake_last_t = now - timedelta(minutes=1)
 
     captured = _run_cycle(
         sensor,
@@ -269,15 +269,15 @@ def test_heavy_house_bridges_three_slot_dip(monkeypatch):
     assert captured["extra"]["bridge_limit_minutes"] == 54.0
     assert captured["extra"]["minutes_until_expensive"] == 45.0
     assert captured["mode"] == MODE_BRAKE_HOLD
-    assert sensor._brake_ramp == 0.8
+    assert sensor._memory.brake_ramp == 0.8
 
 
 def test_heavy_house_bridge_blocks_preheat_takeover(monkeypatch):
     # A cold forecast must not let preheat wipe the brake inside the window.
     sensor = _make_sensor(brake_hold_minutes=30.0, house_inertia=6.0, preheat=True)
     now = datetime(2026, 9, 20, 8, 0, tzinfo=timezone.utc)
-    sensor._brake_ramp = 0.8
-    sensor._brake_last_t = now - timedelta(minutes=1)
+    sensor._memory.brake_ramp = 0.8
+    sensor._memory.brake_last_t = now - timedelta(minutes=1)
 
     captured = _run_cycle(
         sensor,
@@ -288,15 +288,15 @@ def test_heavy_house_bridge_blocks_preheat_takeover(monkeypatch):
     )
 
     assert captured["mode"] == MODE_BRAKE_HOLD
-    assert sensor._brake_ramp == 0.8
-    assert sensor._was_braking_last_cycle is True
+    assert sensor._memory.brake_ramp == 0.8
+    assert sensor._memory.was_braking_last_cycle is True
 
 
 def test_heavy_house_still_releases_beyond_bridge_window(monkeypatch):
     sensor = _make_sensor(brake_hold_minutes=30.0, house_inertia=6.0)
     now = datetime(2026, 9, 20, 8, 0, tzinfo=timezone.utc)
-    sensor._brake_ramp = 0.8
-    sensor._brake_last_t = now - timedelta(minutes=1)
+    sensor._memory.brake_ramp = 0.8
+    sensor._memory.brake_last_t = now - timedelta(minutes=1)
 
     captured = _run_cycle(
         sensor,
@@ -308,4 +308,4 @@ def test_heavy_house_still_releases_beyond_bridge_window(monkeypatch):
     assert captured["extra"]["minutes_until_expensive"] == 60.0
     assert captured["extra"]["bridge_short_dip"] is False
     assert captured["mode"] == MODE_PI
-    assert sensor._brake_ramp < 0.8
+    assert sensor._memory.brake_ramp < 0.8

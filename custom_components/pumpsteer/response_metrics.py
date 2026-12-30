@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import comb
 from statistics import median
 from typing import Any
@@ -38,17 +38,14 @@ def _wins(pairs):
     return sum(comb(n, k) for k in range(wins, n + 1)) * 20 <= 2**n
 
 
-def _quality(events, indoor, outdoor):
-    """Evaluate frozen forecasts in order, at most one per 24 hours.
+def _errors(kind, outcome, prediction, reference):
+    """Same signed-fall convention and benchmarks for rooms and weighted outcomes."""
+    fixed = -0.1 if kind == "high" else 0.1
+    return tuple(round(abs(outcome - f), 6) for f in (prediction, 0, fixed, reference))
 
-    Three cleanly separated concepts:
-      - observed: verified count & weather/gradient coverage
-      - forecast_reliable (mirrored to `qualified`): passes sample, safety tail,
-        flat-baseline skill, and weather support checks — even when a simple
-        baseline matches it.
-      - beats_reference: True only when out-of-sample predictions beat the best
-        simple baseline (flat 0.0, fixed ±0.10, historical median) by >0.005 °C.
-    """
+
+def _quality(events, indoor, outdoor):
+    """Compare only forecasts made with the weights in use, one per day."""
     scored = []
     for e in events:
         if (
@@ -68,13 +65,10 @@ def _quality(events, indoor, outdoor):
     if not scored:
         return q
 
-    def errors(fn):
-        return [round(abs(e.outcome - fn(e)), 6) for e in scored]
-
-    pred = errors(lambda e: e.prediction)
-    flat = errors(lambda e: 0)
-    fixed = errors(lambda e: -0.1 if e.kind == "high" else 0.1)
-    best = min(map(sum, (flat, fixed, errors(lambda e: e.reference))))
+    pred, flat, fixed, historical = zip(
+        *(_errors(e.kind, e.outcome, e.prediction, e.reference) for e in scored)
+    )
+    best = min(map(sum, (flat, fixed, historical)))
     n = len(scored)
     weather = [e.outdoor for e in scored]
     spread = [e.gradient for e in scored]
@@ -87,7 +81,8 @@ def _quality(events, indoor, outdoor):
         improvement_vs_flat=round(100 * (1 - sum_pred / sum_flat))
         if sum_flat
         else None,
-        beats_reference=beats_ref,
+        reference_mae=round(best / n, 3),
+        beats_reference=n >= _MIN_PAIRS and beats_ref,
         underestimated=sum(e.outcome - e.prediction > 1e-6 for e in scored),
         outside_min=round(min(weather), 2),
         outside_max=round(max(weather), 2),
@@ -110,6 +105,8 @@ def _quality(events, indoor, outdoor):
         or sum(pred[-_MIN_PAIRS:]) >= sum(flat[-_MIN_PAIRS:])
     ):
         q["reason"] = "skill"
+    elif sum_pred - best > 0.005 * n:
+        q["reason"] = "reference"
     elif not (
         round(min(weather), 1) <= round(outdoor, 1) <= round(max(weather), 1)
         and round(min(spread), 1) - 0.5
@@ -126,20 +123,20 @@ def _quality(events, indoor, outdoor):
     return q
 
 
-def _forecast(events, gradient):
-    if not events or gradient < MIN_DELTA_T_C:
-        return None, None
-    return (
-        round(median(e.outcome / e.gradient for e in events) * gradient, 4),
-        round(median(e.outcome for e in events), 4),
-    )
+def _forecast(samples, gradient):
+    """Freeze a median and, where supported, a temperature-scaled forecast."""
+    reference = round(median(y for y, _ in samples), 4)
+    rates = [y / d for y, d in samples if d >= MIN_DELTA_T_C]
+    if not rates or gradient < MIN_DELTA_T_C:
+        return reference, reference
+    return round(median(rates) * gradient, 4), reference
 
 
 def _predict(events, gradient, last_change=None):
     """Choose using *previously closed* matched forecasts, never their future target."""
-    normalized, ref = _forecast(events, gradient)
-    if normalized is None:
+    if not events or gradient < MIN_DELTA_T_C:
         return None, None, "gradient", None
+    normalized, ref = _forecast([(e.outcome, e.gradient) for e in events], gradient)
     choices = {"median": ref, "gradient": normalized}
     if last_change is not None:
         choices.update(flat=0.0, trend=last_change)
@@ -169,278 +166,164 @@ def _predict(events, gradient, last_change=None):
     return choices[name], ref, name, normalized
 
 
-def _room_record(entry: Any, event: Any) -> dict[str, Any]:
-    """Normalize a compact beta.2/beta.3 dict or legacy beta.1 [chg, off] pair."""
-    if isinstance(entry, dict):
-        ch = entry.get("c")
-        c1 = (
-            ch[2]
-            if isinstance(ch, list) and len(ch) >= 3
-            else (ch[-1] if isinstance(ch, list) and ch else None)
-        )
-        start_v = entry.get("s")
-        room_grad = (
-            (start_v - event.outdoor)
-            if isinstance(start_v, (int, float))
-            else (event.indoor - event.outdoor)
-        )
-        return {
-            "start": start_v,
-            "gradient": room_grad,
-            "change": c1,
-            "offset": entry.get("o"),
-            "drop": entry.get("d"),
-            "bottom": entry.get("b"),
-            "rec_start": entry.get("r"),
-            "rec_target": entry.get("rt"),
-        }
-    if isinstance(entry, list) and entry:
-        return {
-            "start": None,
-            "gradient": event.indoor - event.outdoor,
-            "change": entry[0],
-            "offset": entry[1] if len(entry) >= 2 else None,
-            "drop": None,
-            "bottom": None,
-            "rec_start": None,
-            "rec_target": None,
-        }
-    return {}
+def _shares(weights, room_ids):
+    active = {room_ids[k]: w for k, w in (weights or {}).items() if w > 0}
+    total = sum(active.values())
+    return {rid: w / total for rid, w in active.items()}
 
 
-def weighted_event_changes(
-    event: Any, weights: dict[str, float] | None, room_ids: dict[str, str]
-) -> list[float] | None:
-    """Simultaneous weighted horizon changes across aligned room trajectories."""
-    if not weights or not event.rooms:
+def weighted_event_changes(event, weights, room_ids):
+    shares = _shares(weights, room_ids)
+    series = [event.rooms.get(k) for k in shares]
+    if not shares or not all(isinstance(s, dict) and s.get("c") for s in series):
         return None
-    active = [
-        (room_ids.get(eid, str(eid)), float(w)) for eid, w in weights.items() if w > 0.0
+    return [
+        round(sum(w * x for w, x in zip(shares.values(), values)), 4)
+        for values in zip(*(s["c"] for s in series))
     ]
-    w_sum = sum(w for _, w in active)
-    if w_sum <= 0.0:
-        return None
-    per_room = []
-    for rid, w in active:
-        entry = event.rooms.get(rid)
-        ch = entry.get("c") if isinstance(entry, dict) else None
-        if not isinstance(ch, list) or not ch:
-            return None
-        per_room.append((w / w_sum, ch))
-    min_len = min(len(ch) for _, ch in per_room)
-    return [round(sum(w * ch[i] for w, ch in per_room), 4) for i in range(min_len)]
 
 
-def weighted_event_drop(
-    event: Any, weights: dict[str, float] | None, room_ids: dict[str, str]
-) -> float | None:
-    """Simultaneous weighted drop across aligned room trajectories."""
+def project_event(event, weights, room_ids, current_wkey):
+    """Only project observations. A score, bill or return time has its original basis."""
+    if event.wkey == current_wkey:
+        return event
     ch = weighted_event_changes(event, weights, room_ids)
-    return round(max(0.0, -min(ch)), 4) if ch else None
-
-
-def project_event(
-    event: Any,
-    weights: dict[str, float] | None,
-    room_ids: dict[str, str],
-    current_wkey: str,
-) -> tuple[float, float, list[float], float, bool] | None:
-    """Project an event onto active comfort weights without mixing incompatible averages.
-
-    Returns (outcome, gradient, changes, drop, same_weights) or None when active
-    weights differ and simultaneous per-room trajectories are incomplete.
-    """
-    same_weights = not current_wkey or not event.wkey or event.wkey == current_wkey
-    if current_wkey and not event.wkey and event.rooms:
-        # Legacy pre-beta.3 event with room traces: reweight safely without reusing
-        # its old frozen forecast score as new-weight qualification.
-        same_weights = False
-    if same_weights:
-        if event.kind != "release" and len(event.changes) < 3:
-            return None
-        return (event.outcome, event.gradient, event.changes, event.drop, True)
-    ch = weighted_event_changes(event, weights, room_ids)
-    if not ch:
-        return None
-    # Reconstruct weighted starting indoor temperature when every room stores "s".
-    active = [
-        (room_ids.get(eid, str(eid)), float(w))
-        for eid, w in (weights or {}).items()
-        if w > 0.0
-    ]
-    w_sum = sum(w for _, w in active)
-    if w_sum > 0.0 and all(
-        isinstance(event.rooms.get(rid), dict) and "s" in event.rooms[rid]
-        for rid, _ in active
+    shares = _shares(weights, room_ids)
+    if (
+        not ch
+        or (event.checked and len(ch) < 3)
+        or any("s" not in event.rooms[k] for k in shares)
     ):
-        indoor_w = sum((w / w_sum) * event.rooms[rid]["s"] for rid, w in active)
-        gradient = indoor_w - event.outdoor
-    else:
-        gradient = event.gradient
-    drop = round(max(0.0, -min(ch)), 4)
-    if event.kind == "release":
-        outcome = drop
-    elif len(ch) >= 3:
-        outcome = -ch[2]
-    else:
         return None
-    return (outcome, gradient, ch, drop, False)
+    initial = sum(w * event.rooms[k]["s"] for k, w in shares.items())
+    drop, bottom = 0.0, 0.0
+    if event.kind == "release":
+        # Five checkpoints alone cannot establish the true decision-to-minimum drop.
+        if not event.path or set(shares) != event.rooms.keys():
+            return None
+        ordered = [shares[k] for k in sorted(shares)]
+        for t, *values in event.path:
+            fall = round(-sum(w * x for w, x in zip(ordered, values)), 4)
+            if fall > drop:
+                drop, bottom = fall, t
+    settled = []
+    if event.settled and len(ch) >= 4:
+        start, duration = event.settled[:2]
+        rate = (ch[1] - ch[3]) * 3600 / duration
+        settled = [
+            start,
+            duration,
+            -ch[1],
+            event.settled[3] + initial - event.indoor + ch[1] - event.changes[1],
+            rate,
+            None,
+        ]
+    return replace(
+        event,
+        indoor=initial,
+        changes=ch,
+        drop=drop,
+        bottom=bottom,
+        prediction=None,
+        reference=None,
+        normalized=None,
+        trend=None,
+        bill={},
+        prior=None,
+        recovered=None,
+        return_min=None,
+        late_min=None,
+        late_drop=None,
+        settled=settled,
+    )
 
 
-def _eval_room_forecast(samples: list[tuple[float, float]]) -> dict[str, Any]:
-    """Chronological OOS check of simple room predictors (never calls median([]))."""
-    if len(samples) < 2:
-        return {"n": len(samples)}
-    errs_flat_all, errs_med_all = [], []
-    errs_flat_dt, errs_med_dt, errs_dt = [], [], []
-    hist_y: list[float] = []
-    hist_k: list[float] = []
-    for y, dt in samples:
-        if hist_y:
-            p_med = median(hist_y)
-            errs_flat_all.append(abs(y))
-            errs_med_all.append(abs(y - p_med))
-            if hist_k and dt >= MIN_DELTA_T_C:
-                errs_flat_dt.append(abs(y))
-                errs_med_dt.append(abs(y - p_med))
-                errs_dt.append(abs(y - median(hist_k) * dt))
-        hist_y.append(y)
-        if dt >= MIN_DELTA_T_C:
-            hist_k.append(y / dt)
-    if not errs_med_all:
-        return {"n": len(samples)}
-    if errs_dt:
-        n = len(errs_dt)
-        mae_flat = round(sum(errs_flat_dt) / n, 3)
-        mae_med = round(sum(errs_med_dt) / n, 3)
-        mae_dt = round(sum(errs_dt) / n, 3)
-        best_name, best_mae = min(
-            (("median", mae_med), ("gradient", mae_dt)), key=lambda x: x[1]
-        )
-    else:
-        n = len(errs_med_all)
-        mae_flat = round(sum(errs_flat_all) / n, 3)
-        mae_med = round(sum(errs_med_all) / n, 3)
-        best_name, best_mae = "median", mae_med
-    return {
-        "n": len(samples),
-        "checked": n,
-        "best_method": best_name,
-        "mae": best_mae,
-        "flat_mae": mae_flat,
-        "beats_flat": best_mae < mae_flat - 0.005,
-    }
+def _records(events, identity):
+    for e in events:
+        room = e.rooms.get(identity)
+        if isinstance(room, list) and e.kind == "pi":
+            # beta.1 kept just the measured one-hour change and offset.
+            yield e, {"o": room[1]}, -room[0]
+        elif isinstance(room, dict) and len(room.get("c", ())) >= (
+            5 if e.kind == "release" else 3
+        ):
+            yield e, room, room.get("d", 0.0) if e.kind == "release" else -room["c"][2]
 
 
-def summarize_room_tracks(
-    events: list[Any], room_ids: dict[str, str]
-) -> dict[str, dict[str, Any]]:
-    """Summarize learned per-room dynamics across all 4 event types using room's own ΔT."""
+def room_forecast(events, identity, gradient):
+    """Freeze a forecast and its historical median before the next room outcome."""
+    samples = [
+        (y, r["s"] - e.outdoor) for e, r, y in _records(events, identity) if "s" in r
+    ]
+    if not samples:
+        return {}
+    pred, ref = _forecast(samples, gradient)
+    return {"p": pred, "m": ref}
 
-    def _med(vals: list[float]) -> float | None:
-        return round(median(vals), 3) if vals else None
 
-    out: dict[str, dict[str, Any]] = {}
-    for name, identity in room_ids.items():
-        pi_chg, pi_off, pi_pairs = [], [], []
-        low_chg, low_pairs = [], []
-        high_chg, high_rec_s, high_rec_t, high_pairs = [], [], [], []
-        rel_drop, rel_bot, rel_rec_s, rel_rec_t, rel_pairs = [], [], [], [], []
-        joint_checked = []
+def _room_scores(rows):
+    # Never fit a method retrospectively on the retained sample.
+    errors = [
+        _errors(e.kind, y, r["p"], r["m"]) for e, r, y in rows if "p" in r and "m" in r
+    ]
+    if not errors:
+        return {}
+    mae, flat, fixed, ref = [round(sum(xs) / len(xs), 3) for xs in zip(*errors)]
+    return dict(
+        checked=len(errors), mae=mae, flat_mae=flat, reference_mae=min(flat, fixed, ref)
+    )
 
-        for e in events:
-            raw = e.rooms.get(identity)
-            if raw is None:
-                continue
-            rec = _room_record(raw, e)
-            if not rec:
-                continue
-            grad = rec["gradient"]
-            c1, off = rec["change"], rec["offset"]
-            if e.kind == "pi":
-                if c1 is not None:
-                    pi_chg.append(c1)
-                    pi_pairs.append((-c1, grad))
-                if off is not None:
-                    pi_off.append(off)
-                if (
-                    e.checked
-                    and e.floor is not None
-                    and e.target is not None
-                    and len(e.changes) >= 3
-                    and e.indoor + e.changes[2] >= e.floor
-                    and off is not None
-                ):
-                    joint_checked.append(e.target + off < e.floor)
-            elif e.kind == "low":
-                if c1 is not None:
-                    low_chg.append(c1)
-                    low_pairs.append((-c1, grad))
-            elif e.kind == "high":
-                if c1 is not None:
-                    high_chg.append(c1)
-                    high_pairs.append((-c1, grad))
-                if rec["rec_start"] is not None:
-                    high_rec_s.append(rec["rec_start"])
-                if rec["rec_target"] is not None:
-                    high_rec_t.append(rec["rec_target"])
-            elif e.kind == "release":
-                dr = rec["drop"]
-                if dr is not None:
-                    rel_drop.append(dr)
-                    rel_pairs.append((dr, grad))
-                    if dr > 0 and rec["bottom"] is not None:
-                        rel_bot.append(rec["bottom"])
-                if rec["rec_start"] is not None:
-                    rel_rec_s.append(rec["rec_start"])
-                if rec["rec_target"] is not None:
-                    rel_rec_t.append(rec["rec_target"])
 
-        total_count = len(pi_chg) + len(low_chg) + len(high_chg) + len(rel_drop)
-        if not total_count and not pi_off:
+def middle(values):
+    return round(median(values), 3) if values else None
+
+
+def summarize_room_tracks(events, room_ids):
+    """Room evidence uses physical sensor identity, even after reweighting."""
+    out = {}
+    for name, rid in room_ids.items():
+        by_kind = {}
+        for e, r, y in _records(events, rid):
+            by_kind.setdefault(e.kind, []).append((e, r, y))
+        if not by_kind:
             continue
-        info: dict[str, Any] = {
-            "count": len(pi_chg),
-            "total_events": total_count,
-            "change": _med(pi_chg),
-            "offset": _med(pi_off),
-            "below": sum(joint_checked) if joint_checked else None,
-            "comparable": len(joint_checked),
-        }
-        if low_chg:
-            info.update(
-                cooling_1h=_med(low_chg),
-                low_count=len(low_chg),
-                cooling_eval=_eval_room_forecast(low_pairs),
-            )
-        if high_chg:
-            info.update(
-                restart_1h=_med(high_chg),
-                high_count=len(high_chg),
-                restart_eval=_eval_room_forecast(high_pairs),
-            )
-            if high_rec_s:
-                rs = _med(high_rec_s)
-                info["restart_recovery_start_min"] = rs
-                info["restart_recovery_min"] = rs
-            if high_rec_t:
-                info["restart_recovery_target_min"] = _med(high_rec_t)
-        if rel_drop:
-            info.update(
-                release_drop=_med(rel_drop),
-                release_count=len(rel_drop),
-                release_eval=_eval_room_forecast(rel_pairs),
-            )
-            if rel_bot:
-                info["release_bottom_min"] = _med(rel_bot)
-            if rel_rec_s:
-                rs = _med(rel_rec_s)
-                info["release_recovery_start_min"] = rs
-                info["release_recovery_min"] = rs
-            if rel_rec_t:
-                info["release_recovery_target_min"] = _med(rel_rec_t)
-        if len(pi_pairs) >= 2:
-            info["pi_eval"] = _eval_room_forecast(pi_pairs)
+        pi = by_kind.get("pi", [])
+        joint = [
+            e.target + r["o"] < e.floor
+            for e, r, _ in pi
+            if e.checked
+            and e.floor is not None
+            and e.target is not None
+            and len(e.changes) >= 3
+            and e.indoor + e.changes[2] >= e.floor
+            and "o" in r
+        ]
+        info = dict(
+            count=len(pi),
+            total_events=sum(map(len, by_kind.values())),
+            change=middle([-y for _, _, y in pi]),
+            offset=middle([r["o"] for _, r, _ in pi if "o" in r]),
+            below=sum(joint) if joint else None,
+            comparable=len(joint),
+        )
+        for kind, rows in by_kind.items():
+            label = {"low": "cooling", "high": "restart"}.get(kind, kind)
+            scores = _room_scores(rows)
+            if scores:
+                info[label + "_eval"] = scores
+            if kind == "pi":
+                continue
+            info[kind + "_count"] = len(rows)
+            if kind == "release":
+                info["release_drop"] = middle([y for _, _, y in rows])
+                info["release_bottom_min"] = middle(
+                    [r["b"] for _, r, y in rows if y and "b" in r]
+                )
+            else:
+                info[label + "_1h"] = middle([-y for _, _, y in rows])
+            for key, clock in (("r", "start"), ("rt", "target")):
+                if times := [r[key] for _, r, _ in rows if key in r]:
+                    info[f"{label}_recovery_{clock}_min"] = middle(times)
         out[name] = info
     return out
 

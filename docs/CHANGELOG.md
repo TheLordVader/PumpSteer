@@ -15,6 +15,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.7.0-beta.4] — Room observations and forward validation
+
+- Track low-load temperature changes and late room recovery independently of comfort weights. Restart low-load observation at the first trustworthy reading after a gap.
+- Reuse simultaneous room histories for new forecasts after weight changes. Keep prior predictions on their original basis and compare errors with simple alternatives.
+- Simplify the passive Learning view, meter classification and control memory access. No change to active control, settings or tariff policy.
+
+---
+
 ## [3.7.0-beta.3] — Continuous cold taper, verified per-room reweighting, and architectural cleanup
 
 - Replace the discontinuous `sat_demand >= 0.50` step in `_capacity_headroom_factor` with a continuous, dimensionless saturation and heat-loss jump taper (zero abrupt jumps across PI demand or outdoor floor boundaries).

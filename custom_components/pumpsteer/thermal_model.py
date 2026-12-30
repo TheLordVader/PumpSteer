@@ -96,7 +96,6 @@ class _CleanSegment:
     outdoor_area_h: float = 0.0
     indoor_area_h: float = 0.0
     sample_count: int = 1
-    solar_seen: bool = False
     solar_downweight_samples: int = 0
     external_heat_seen: bool = False
     sensor_starts: dict[str, float] = field(default_factory=dict)
@@ -290,13 +289,10 @@ class ThermalModel:
         blended = (1.0 - weight_learned) * k_prior + weight_learned * learned_k
         self._k_cached = max(K_MIN, min(K_MAX, blended))
 
-    def _close_segment(self, status: str, *, accept: bool = False) -> None:
+    def _close_segment(self) -> None:
         seg = self._segment
         self._segment = None
         if seg is None:
-            return
-        if not accept:
-            self._last_status = status
             return
         dur_min = (seg.last_ts - seg.start_ts) / 60.0
         if dur_min < MIN_CLEAN_DURATION_MINUTES or seg.sample_count < 2:
@@ -306,16 +302,8 @@ class ThermalModel:
             self._external_heat_rejections += 1
             self._last_status = "external_heat"
             return
-        if seg.solar_seen:
-            self._last_status = "solar_disturbance"
-            return
-        mean_in = (
-            seg.indoor_area_h / (dur_min / 60.0) if dur_min > 0.0 else seg.last_indoor
-        )
-        mean_out = (
-            seg.outdoor_area_h / (dur_min / 60.0) if dur_min > 0.0 else seg.last_outdoor
-        )
-        dt_mean = mean_in - mean_out
+        duration_h = dur_min / 60
+        dt_mean = seg.indoor_area_h / duration_h - seg.outdoor_area_h / duration_h
         drop_c = seg.start_indoor - seg.last_indoor
         if dt_mean < MIN_DELTA_T_C or drop_c <= 0.0:
             self._last_status = "no_cooling"
@@ -383,7 +371,7 @@ class ThermalModel:
             return
 
         if not active:
-            self._close_segment("inactive", accept=True)
+            self._close_segment()
             return
 
         now_ts = now.timestamp()
@@ -397,21 +385,10 @@ class ThermalModel:
         if external_heat_observed or external_afterheat_observed:
             if self._segment is not None:
                 self._segment.external_heat_seen = True
-                self._close_segment("external_heat", accept=True)
+                self._close_segment()
             else:
                 self._external_heat_rejections += 1
                 self._last_status = "external_heat"
-            return
-
-        if (
-            solar_wm2 is not None
-            and math.isfinite(solar_wm2)
-            and solar_wm2 >= SOLAR_REJECT_WM2
-        ):
-            had_seg = self._segment is not None
-            self._close_segment("solar_disturbance", accept=True)
-            if not had_seg or self._last_status != "clean":
-                self._last_status = "solar_disturbance"
             return
 
         hp_active = (
@@ -419,19 +396,20 @@ class ThermalModel:
             and math.isfinite(sh_power_kw)
             and sh_power_kw >= ACTIVE_HEATPUMP_POWER_KW
         ) or compressor_on is True
-        if hp_active:
-            # Finalize if already long enough; otherwise restart cleanly next idle cycle.
-            had_seg = self._segment is not None
-            self._close_segment("heatpump_active_during_brake", accept=True)
-            if not had_seg or self._last_status != "clean":
-                self._last_status = "heatpump_active_during_brake"
-            return
-
-        if indoor - outdoor < MIN_DELTA_T_C:
-            had_seg = self._segment is not None
-            self._close_segment("small_delta_t", accept=True)
-            if not had_seg or self._last_status != "clean":
-                self._last_status = "small_delta_t"
+        solar_valid = solar_wm2 is not None and math.isfinite(solar_wm2)
+        if solar_valid and solar_wm2 >= SOLAR_REJECT_WM2:
+            reason = "solar_disturbance"
+        elif hp_active:
+            reason = "heatpump_active_during_brake"
+        elif indoor - outdoor < MIN_DELTA_T_C:
+            reason = "small_delta_t"
+        else:
+            reason = None
+        if reason:
+            had_segment = self._segment is not None
+            self._close_segment()
+            if not had_segment or self._last_status != "clean":
+                self._last_status = reason
             return
 
         finite_sensors = {
@@ -439,11 +417,7 @@ class ThermalModel:
             for eid, val in (sensor_temps or {}).items()
             if type(val) in (int, float) and math.isfinite(float(val))
         }
-        solar_mild = (
-            solar_wm2 is not None
-            and math.isfinite(solar_wm2)
-            and solar_wm2 >= SOLAR_DOWNWEIGHT_WM2
-        )
+        solar_mild = solar_valid and solar_wm2 >= SOLAR_DOWNWEIGHT_WM2
 
         seg = self._segment
         if seg is not None and finite_sensors.keys() != seg.sensor_starts.keys():
@@ -458,7 +432,7 @@ class ThermalModel:
             or now_ts < seg.last_ts
         ):
             if seg is not None:
-                self._close_segment("observation_gap", accept=True)
+                self._close_segment()
             self._segment = _CleanSegment(
                 start_ts=now_ts,
                 last_ts=now_ts,

@@ -70,17 +70,17 @@ def test_preheat_ends_internal_brake_state(monkeypatch, previous_phase):
         assert _cycle(sensor, monkeypatch, 45)["mode"] == previous_phase
     else:
         assert _cycle(sensor, monkeypatch, 0, [25.0] * 6)["mode"] == previous_phase
-    assert sensor._brake_ramp > 0.0
+    assert sensor._memory.brake_ramp > 0.0
     _next_price_block(states)
 
     sample = _cycle(sensor, monkeypatch, 90, [0.0] * 6)
 
     assert sample["mode"] == "preheating"
     assert sample["brake_factor"] == 0.0
-    assert sensor._brake_ramp == 0.0
-    assert sensor._brake_last_t is None
-    assert sensor._brake_last_expensive_t is None
-    assert sensor._was_braking_last_cycle is False
+    assert sensor._memory.brake_ramp == 0.0
+    assert sensor._memory.brake_last_t is None
+    assert sensor._memory.brake_last_expensive_t is None
+    assert sensor._memory.was_braking_last_cycle is False
 
 
 def test_preheat_interruption_cannot_later_revive_an_old_price_brake(monkeypatch):
@@ -97,14 +97,14 @@ def test_real_short_dip_keeps_its_brake_even_with_a_cold_forecast(monkeypatch):
     sensor, states = _sensor()
     states["sensor.price"].attributes["today"][35:37] = [10.0] * 2
     _actual_brake(sensor, monkeypatch)
-    factor = sensor._brake_ramp
+    factor = sensor._memory.brake_ramp
 
     sample = _cycle(sensor, monkeypatch, 90, [0.0] * 6)
 
     assert sample["mode"] == "brake_hold"
     assert sample["bridge_short_dip"] is True
-    assert sensor._brake_ramp == factor
-    assert sensor._was_braking_last_cycle is True
+    assert sensor._memory.brake_ramp == factor
+    assert sensor._memory.was_braking_last_cycle is True
 
 
 @pytest.mark.parametrize("blocked_by", ["disabled", "headroom"])
@@ -112,7 +112,7 @@ def test_brake_still_ramps_out_when_preheat_does_not_take_over(monkeypatch, bloc
     sensor, states = _sensor()
     _actual_brake(sensor, monkeypatch)
     _next_price_block(states)
-    before = sensor._brake_ramp
+    before = sensor._memory.brake_ramp
     if blocked_by == "disabled":
         sensor._config_entry.options["preheat_boost_enabled"] = False
     else:
@@ -121,8 +121,8 @@ def test_brake_still_ramps_out_when_preheat_does_not_take_over(monkeypatch, bloc
     sample = _cycle(sensor, monkeypatch, 63, [0.0] * 6)
 
     assert sample["mode"] == "normal"
-    assert 0.0 < sensor._brake_ramp < before
-    assert sensor._was_braking_last_cycle is True
+    assert 0.0 < sensor._memory.brake_ramp < before
+    assert sensor._memory.was_braking_last_cycle is True
 
 
 def test_preheat_does_not_persist_a_hidden_brake(monkeypatch):
@@ -153,10 +153,10 @@ def test_the_next_price_phase_starts_with_a_fresh_brake_ramp(monkeypatch):
     sample = _cycle(sensor, monkeypatch, 165, [0.0] * 6)
 
     assert sample["mode"] == "pre_braking"
-    assert sensor._brake_ramp == pytest.approx(1 / 15)
+    assert sensor._memory.brake_ramp == pytest.approx(1 / 15)
     assert _cycle(sensor, monkeypatch, 180)["mode"] == "braking"
-    assert sensor._brake_ramp == pytest.approx(2 / 15)
-    assert sensor._was_braking_last_cycle is True
+    assert sensor._memory.brake_ramp == pytest.approx(2 / 15)
+    assert sensor._memory.was_braking_last_cycle is True
 
 
 @pytest.mark.parametrize(

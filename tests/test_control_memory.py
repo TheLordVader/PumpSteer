@@ -165,7 +165,7 @@ def preheat_env(request, monkeypatch):
         for m in range(0, 76, 5):
             attrs = cycle(m)
         assert attrs["heps_reason"] == "preheat_budget_reached"
-        assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+        assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
         return attrs
 
     env.cycle = cycle
@@ -185,7 +185,7 @@ def test_budget_survives_long_outage_past_pi_hold(preheat_env, gap_minutes):
     asyncio.run(env.sensor.async_update())
     assert env.sensor.extra_state_attributes["controller_state"] == "reset"
     assert env.sensor._pi.integral == 0.0
-    assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+    assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
 
     attrs = env.cycle(75 + gap_minutes + 1)
     assert attrs["heps_reason"] == "preheat_budget_reached"
@@ -201,8 +201,8 @@ def test_budget_survives_internal_update_error(preheat_env):
     )
     env.clock[0] = T0 + timedelta(minutes=76)
     asyncio.run(env.sensor.async_update())
-    assert env.sensor._heps_applied == 0.0
-    assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+    assert env.sensor._memory.heps_applied == 0.0
+    assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
 
     env.monkeypatch.setattr(env.sensor, "_do_update", orig_do_update)
     attrs = env.cycle(77)
@@ -215,7 +215,7 @@ def test_budget_survives_temporary_summer_mode(preheat_env):
     env.exhaust_budget()
     summer = env.cycle(76, outdoor=16.0)
     assert summer["mode"] == "summer_mode"
-    assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+    assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
 
     attrs = env.cycle(77, outdoor=2.0)
     assert attrs["heps_reason"] == "preheat_budget_reached"
@@ -228,7 +228,7 @@ def test_budget_survives_temporary_aggressiveness_zero(preheat_env):
     env.entry.options["aggressiveness"] = 0
     zero = env.cycle(76)
     assert zero["mode"] == "normal"
-    assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+    assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
 
     env.entry.options["aggressiveness"] = 3
     attrs = env.cycle(77)
@@ -240,7 +240,7 @@ def test_budget_survives_strategy_roundtrip_heps_base_heps(preheat_env):
     env = preheat_env
     env.exhaust_budget()
     env.sensor._handle_strategy_transition("base", T0 + timedelta(minutes=76))
-    assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+    assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
     env.sensor._handle_strategy_transition("heps", T0 + timedelta(minutes=77))
     attrs = env.cycle(77)
     assert attrs["heps_reason"] == "preheat_budget_reached"
@@ -256,7 +256,7 @@ def test_budget_survives_multiple_restarts_without_charging_downtime(preheat_env
         env.clock[0] = T0 + timedelta(minutes=step)
         boot(new_sensor, env.monkeypatch, snap)
         env.sensor = new_sensor
-        assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+        assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
     now = env.clock[0] = T0 + timedelta(minutes=116)
     for key, val in (("indoor", "18.0"), ("outdoor", "2.0")):
         env.states[f"sensor.{key}"] = SimpleNamespace(
@@ -295,36 +295,36 @@ def test_budget_survives_heps_base_restart_heps(preheat_env):
     env.entry.options["control_strategy"] = "base"
     base_attrs = env.cycle(76)
     assert base_attrs["control_strategy"] == "base"
-    assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+    assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
     env.cycle(77)
 
     # Restart while in Base.
     saved = _restart_sensor(env, 78)
     assert saved["heps_used_minutes"] == pytest.approx(70.0)
-    assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+    assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
 
     # Return to HEPS before the same peak window.
     env.entry.options["control_strategy"] = "heps"
     attrs = env.cycle(79)
     assert attrs["control_strategy"] == "heps"
     assert attrs["heps_reason"] == "preheat_budget_reached"
-    assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+    assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
     assert env.sensor.state == 2.0
 
 
 def test_budget_survives_double_base_restart_and_prunes_after_expiry(preheat_env):
     env = preheat_env
     env.exhaust_budget()
-    peak_end = env.sensor._heps_preheat_block_end
+    peak_end = env.sensor._memory.preheat_budget.block_end
     assert peak_end is not None
 
     env.entry.options["control_strategy"] = "base"
     env.cycle(76)
     _restart_sensor(env, 77)
-    assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+    assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
     env.cycle(78)
     _restart_sensor(env, 79)
-    assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+    assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
 
     env.entry.options["control_strategy"] = "heps"
     attrs = env.cycle(80)
@@ -335,8 +335,8 @@ def test_budget_survives_double_base_restart_and_prunes_after_expiry(preheat_env
     env.entry.options["control_strategy"] = "base"
     after_min = int((peak_end - T0).total_seconds() // 60) + 1
     env.cycle(after_min)
-    assert env.sensor._heps_preheat_used_minutes == 0.0
-    assert env.sensor._heps_preheat_block_start is None
+    assert env.sensor._memory.preheat_budget.used_minutes == 0.0
+    assert env.sensor._memory.preheat_budget.block_start is None
 
 
 def test_summer_mode_discards_pending_resume_but_keeps_budget(preheat_env):
@@ -354,7 +354,7 @@ def test_summer_mode_discards_pending_resume_but_keeps_budget(preheat_env):
     assert summer["mode"] == "summer_mode"
     assert env.sensor._memory.resume_from is None
     assert env.sensor._pi.integral == 0.0
-    assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+    assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
 
     # Returning with complete indoor coverage within 30 min must not resurrect PI.
     attrs = env.cycle(79, outdoor=2.0, indoor2=18.0)
@@ -377,7 +377,7 @@ def test_agg_zero_discards_pending_resume_and_keeps_steady_pi(preheat_env):
     assert zero["mode"] == "normal"
     assert env.sensor._memory.resume_from is None
     assert env.sensor._pi.integral == 0.0
-    assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+    assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
 
     # Restoring aggressiveness=3 and indoor2 must not resurrect pre-reset PI (-3.5).
     env.entry.options["aggressiveness"] = 3
@@ -393,7 +393,7 @@ def test_agg_zero_discards_pending_resume_and_keeps_steady_pi(preheat_env):
     _restart_sensor(env, 81)
     resumed = env.cycle(82, indoor=17.0, indoor2=17.0)
     assert resumed["pi_i_term"] >= steady_i
-    assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+    assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
 
 
 def test_strategy_switch_discards_pending_heps_brake_but_keeps_budget(preheat_env):
@@ -410,14 +410,14 @@ def test_strategy_switch_discards_pending_heps_brake_but_keeps_budget(preheat_en
 
     env.sensor._handle_strategy_transition("base", T0 + timedelta(minutes=76))
     assert env.sensor._memory.resume_from is None
-    assert env.sensor._control_memory == {}
-    assert env.sensor._heps_applied == 0.0
-    assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+    assert env.sensor._memory.snapshot == {}
+    assert env.sensor._memory.heps_applied == 0.0
+    assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
 
     _restart_sensor(env, 77)
     env.sensor._handle_strategy_transition("heps", T0 + timedelta(minutes=78))
-    assert env.sensor._heps_applied == 0.0
-    assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+    assert env.sensor._memory.heps_applied == 0.0
+    assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
 
 
 def test_update_error_pauses_short_and_resets_long_pi_while_keeping_budget(preheat_env):
@@ -435,7 +435,7 @@ def test_update_error_pauses_short_and_resets_long_pi_while_keeping_budget(prehe
     env.clock[0] = T0 + timedelta(minutes=86)
     asyncio.run(env.sensor.async_update())
     assert env.sensor._pi.integral == pytest.approx(pi_before)
-    assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+    assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
 
     env.monkeypatch.setattr(env.sensor, "_do_update", orig_do_update)
     after_short = env.cycle(87, indoor=17.0)
@@ -443,21 +443,21 @@ def test_update_error_pauses_short_and_resets_long_pi_while_keeping_budget(prehe
     assert after_short["pi_i_term"] == pytest.approx(pi_before + 0.035, abs=0.005)
 
     # Long error (31 min): resets PI integral and brake ramp, keeps budget.
-    env.sensor._brake_ramp = 0.8
+    env.sensor._memory.brake_ramp = 0.8
     env.monkeypatch.setattr(
         env.sensor, "_do_update", AsyncMock(side_effect=RuntimeError("boom"))
     )
     env.clock[0] = T0 + timedelta(minutes=118)
     asyncio.run(env.sensor.async_update())
     assert env.sensor._pi.integral == 0.0
-    assert env.sensor._brake_ramp == 0.0
-    assert env.sensor._heps_preheat_used_minutes == pytest.approx(70.0)
+    assert env.sensor._memory.brake_ramp == 0.0
+    assert env.sensor._memory.preheat_budget.used_minutes == pytest.approx(70.0)
 
 
 def test_heps_had_preheat_survives_short_restart(preheat_env):
     env = preheat_env
     env.cycle(0, indoor=18.0)
-    assert env.sensor._heps_had_preheat is True
+    assert env.sensor._memory.heps_had_preheat is True
     env.sensor._pi.restore_integral(-2.5)
     env.sensor._memory.snapshot["pi_integral"] = -2.5
 
@@ -468,4 +468,4 @@ def test_heps_had_preheat_survives_short_restart(preheat_env):
     attrs = env.cycle(2, indoor=17.5, prices=brake_prices)
     assert attrs["mode"] == "braking"
     assert attrs["pi_i_term"] == 0.0
-    assert env.sensor._heps_had_preheat is False
+    assert env.sensor._memory.heps_had_preheat is False

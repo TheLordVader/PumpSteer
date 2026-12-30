@@ -1879,7 +1879,7 @@ class PumpSteerPanel extends HTMLElement {
       weather: tr("Dagens temperaturer ligger utanför det prövade intervallet.", "Current temperatures are outside the verified range."),
       under: tr("Ett temperaturfall har underskattats eller en uppvärmning överskattats med mer än 0,1 °C. Fler träffsäkra prognoser behövs.", "A fall was underestimated or warming overestimated by more than 0.1 °C. More accurate forecasts are needed."),
       skill: tr("Prognosen behöver oftare slå antagandet att temperaturen står still.", "The forecast needs to beat an unchanged temperature more consistently."),
-      reference: tr("En enkel tumregel eller tidigare median fungerar lika bra eller bättre.", "A rule of thumb or the historical median works as well or better."),
+      reference: tr("En enkel jämförelse har lägre fel.", "A simple baseline has a smaller error."),
       ready_simple: tr("Prognosen klarar säkerhetskraven och slår oförändrad temperatur, i nivå med enkla referenser.", "The forecast passes the safety checks and beats an unchanged temperature, matching simple baselines."),
       ready: tr("Prognoserna har klarat jämförelsen vid liknande temperaturer.", "Forecasts passed the checks at similar temperatures."),
     };
@@ -1896,8 +1896,13 @@ class PumpSteerPanel extends HTMLElement {
     const time = (sv,en,v) => stat(sv,en,v," min");
     const group = (id,title,preview,body) => this._details("learn-"+id,title,preview,body);
     const pi = r.pi || {}, cooling = r.cooling || {}, restart = r.restart || {};
-    const verified = [pi,cooling,restart,r].reduce((n,q) => n + count(q.verified),0);
-    const preview = (verified ? verified + tr(" prognoser", " forecasts") : label(pi)) + " · " + tr("Passiv uppföljning","Passive tracking");
+    const types = [pi, cooling, restart, r];
+    const verified = types.reduce((n,q) => n + count(q.verified),0);
+    const skills = types.filter(q => q.qualified).length;
+    const preview = (verified ? verified + (verified === 1 ? tr(" prognos"," forecast") : tr(" prognoser"," forecasts")) : label(pi))
+      + " · " + skills + (skills === 1 ? tr(" kvalificerat område"," qualified area") : tr(" kvalificerade områden", " qualified areas")) + tr(" · Passiv", " · Passive");
+    const errors = q => celsius("Genomsnittligt absolut fel","Mean absolute error",q.mae)
+      + celsius("Bästa enkla jämförelse, fel","Best simple baseline error",q.reference_mae);
     const track = (id,title,q,n,measured,help) => {
       let html = note(why[q.reason] || why.evidence);
       if (count(n)) html += stat("Uppmätta förlopp","Observed events",n) + measured;
@@ -1905,8 +1910,7 @@ class PumpSteerPanel extends HTMLElement {
       if (count(q.verified)) {
         if (q.method && methodLabel[q.method])
           html += this._stat(tr("Använd prognosmetod","Forecast method used"), methodLabel[q.method]);
-        html += celsius("Genomsnittligt absolut fel","Mean absolute error",q.mae)
-          + stat("Förbättring mot bästa enkla metod","Improvement over best simple estimate",q.improvement," %");
+        html += errors(q);
         if (num(q.outside_min) !== null && num(q.outside_max) !== null)
           html += this._stat(tr("Utomhus vid prövning","Outdoor range tested"),
             this._fmt(q.outside_min,1) + tr(" till "," to ") + this._fmt(q.outside_max,1) + " °C");
@@ -1918,36 +1922,43 @@ class PumpSteerPanel extends HTMLElement {
     };
     const change = v => celsius("Typisk förändring på en timme","Typical change in one hour",v);
     const checked = count(r.evaluated);
-    const skills = [pi,cooling,restart,r].filter(q => q.qualified).length;
-    let body = note(skills ? tr("Godkända prognostyper · "+skills+". Uppföljningen är passiv.", "Forecast types passing the checks · "+skills+". Tracking is passive.")
-      : tr("PumpSteer följer hur huset reagerar. Prognoserna påverkar ännu inte värmen.", "PumpSteer tracks how your home responds. These forecasts do not adjust heating."));
+    let body = note(tr("PumpSteer följer temperaturerna utan att ändra värmen. Ett lägre prognosfel är bättre. Kvalificering visar träffsäkerhet, inte besparing.",
+      "PumpSteer observes temperatures without adjusting heating. Lower errors are better. Qualification measures accuracy, not savings."));
     body += track("pi",tr("Vanlig drift","Normal operation"),pi,r.pi_hours,change(r.pi_change),
       tr("Jämför hela timmar utan prisbroms. Även en enda innegivare räcker.", "Compares full hours without price braking. A single room sensor is enough."));
     const entries = Object.entries(r.rooms || {});
     if (entries.length) {
       let rooms = note(tr("Varje givare följs separat över vanlig drift, avsvalning, återstart och bromssläpp. Erfarenheterna bevaras vid omviktning. Bara den viktade temperaturen reglerar värmen.",
         "Each sensor is tracked separately across normal operation, cooling, restarts, and brake releases. History is preserved across weight changes. Heating still uses the weighted temperature."));
-      for (const [id,room] of entries) {
+      entries.forEach(([id, room], index) => {
         const name = sensors.find(s => s.entity_id === id)?.name || this._hass?.states?.[id]?.attributes?.friendly_name || id;
-        rooms += `<h3>${esc(name)}</h3>` + stat("Observerade timmar","Hours observed",room.count)
-          + change(room.change) + celsius("Avvikelse från dåvarande mål","Difference from target at the time",room.offset)
-          + celsius("Avsvalning per timme (låg last)","Cooling per hour (low load)",room.cooling_1h)
-          + celsius("Uppvärmning per timme (återstart)","Warming per hour (restart)",room.restart_1h)
-          + stat("Bromssläpp observerade","Brake releases observed",room.release_count)
-          + celsius("Fall efter bromssläpp","Drop after brake release",room.release_drop)
-          + time("Åter till rummets starttemp","Return to room start temp",room.release_recovery_start_min ?? room.release_recovery_min)
-          + time("Åter till börvärde","Return to target",room.release_recovery_target_min);
-        if (count(room.comparable)) rooms += this._stat(tr("Under ekonomigränsen när snittet höll","Below the limit while the average held"),
+        const outcomes = q => q?.checked ? stat("Prövade rumsprognoser","Room forecasts checked",q.checked) + errors(q) : "";
+        const area = (title, n, value, q) => count(n) || value ?
+          "<h3>" + title + "</h3>" + stat("Förlopp","Events",n) + value + outcomes(q) : "";
+        let detail = area(tr("Vanlig drift","Normal operation"),room.count,
+          change(room.change) + celsius("Avvikelse från dåvarande mål","Difference from target at the time",room.offset),room.pi_eval);
+        if (count(room.comparable)) detail += this._stat(tr("Under ekonomigränsen när snittet höll","Below the limit while the average held"),
           count(room.below) + " / " + count(room.comparable));
-      }
-      body += group("rooms",tr("Rum för rum","Room by room"),"",rooms+note(tr("Jämförelsen använder timslut då snittet låg på eller över ekonomigränsen.", "The comparison uses hour endpoints when the weighted average met the economic limit.")));
+        detail += area(tr("Låg last","Low load"),room.low_count,change(room.cooling_1h),room.cooling_eval)
+          + area(tr("Efter återstart","After restart"),room.high_count,change(room.restart_1h)
+            + time("Åter till rummets starttemp","Return to room start temp",room.restart_recovery_start_min)
+            + time("Åter till börvärde","Return to target",room.restart_recovery_target_min),room.restart_eval)
+          + area(tr("Efter prisbroms","After price braking"),room.release_count,
+            celsius("Fall efter bromssläpp","Drop after brake release",room.release_drop)
+            + time("Tid till lägsta temperatur","Time to minimum",room.release_bottom_min)
+            + time("Åter till rummets starttemp","Return to room start temp",room.release_recovery_start_min ?? room.release_recovery_min)
+            + time("Åter till börvärde","Return to target",room.release_recovery_target_min),room.release_eval);
+        const summary = count(room.count) + tr(" hela timmar i vanlig drift"," full hours in normal operation");
+        rooms += group("room-" + index,esc(name),summary,detail);
+      });
+      body += group("rooms",tr("Rum för rum","Room by room"),"",rooms+note(tr("Jämförelsen använder timslut då snittet låg på eller över ekonomigränsen. Återgångstider räknas från rummets minimum. Rumsprognoser räknas per förlopp, husets högst en gång per dygn och område.", "The comparison uses hour endpoints when the weighted average met the economic limit. Returns are timed from the room minimum. Room forecasts count each event, house forecasts at most one per day and category.")));
     }
     if (count(r.low) || count(r.high)) {
       body += track("low",tr("Låg värmeproduktion","Low heat output"),cooling,r.low_full,change(r.low_60)+celsius("Förändring från minut 30 till 90","Change from minute 30 to 90",r.settled_60),
         tr("Tecken på låg last. Kvarvarande värme kan hålla temperaturen uppe.", "Low load inferred from pump data. Residual heat can keep the temperature up."));
       body += track("restart",tr("Naturlig återstart","Natural restart"),restart,r.high_full,change(r.high_60),
         tr("Första timmen efter ökad last. Pumpens elanvändning visar inte hur mycket värme huset har fått.", "First hour after load increases. Power draw alone cannot measure heat delivered."));
-    } else body += note(tr("Med effekt eller kompressorstatus kan även låg last och återstarter följas.", "Power or compressor data also allow tracking of low load and restarts."));
+    } else body += note(tr("För låg last och återstart behövs sammanhängande underlag från effekt eller kompressorstatus.", "Tracking low load and restarts requires continuous power or compressor evidence."));
     if (heps || count(r.releases))
       body += track("release",tr("Efter prisbroms","After price braking"),r,r.releases,
         celsius("Typiskt fall till minimum","Typical drop to minimum",r.drop)

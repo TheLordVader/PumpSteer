@@ -80,7 +80,7 @@ def test_precool_and_first_resume_preserve_integral_then_normal_pi_resumes(
 
     assert sample["mode"] == ("holiday" if holiday and aggressiveness else "normal")
     if aggressiveness:
-        assert sensor._brake_ramp == 0.0
+        assert sensor._memory.brake_ramp == 0.0
     assert sensor._pi._integral == integral
     assert sensor._pi._last_time == _time(30)
     _cycle(sensor, monkeypatch, 31)
@@ -179,7 +179,7 @@ def test_update_error_does_not_lose_a_pending_precool_pause(monkeypatch):
 
     _cycle(sensor, monkeypatch, 30)
 
-    assert sensor._brake_ramp == 0.0
+    assert sensor._memory.brake_ramp == 0.0
     assert sensor._pi._integral == integral
     _cycle(sensor, monkeypatch, 31)
     assert sensor._pi._integral == pytest.approx(integral + sensor_module.PID_KI * 0.5)

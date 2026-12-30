@@ -3,7 +3,6 @@ import hashlib
 import json
 import logging
 from datetime import datetime
-from operator import attrgetter
 from typing import Any, Dict, List, Optional, Tuple
 
 import homeassistant.util.dt as dt_util
@@ -133,22 +132,6 @@ MODE_PI = "normal"
 MODE_HOLIDAY = "holiday"
 MODE_ERROR = "error"
 MODE_SAFE = "safe_mode"
-
-
-def _delegate(path: str, attr: str, *, writable: bool = True) -> property:
-    """Expose a nested attribute directly on PumpSteerSensor for legacy tests."""
-    getter = attrgetter(path)
-
-    def _get(self):
-        return getattr(getter(self), attr)
-
-    if not writable:
-        return property(_get)
-
-    def _set(self, value) -> None:
-        setattr(getter(self), attr, value)
-
-    return property(_get, _set)
 
 
 def _load_json_str(primary: Any, legacy: Any = None) -> Any:
@@ -308,8 +291,8 @@ class PumpSteerSensor(RestoreEntity):
             attrs["ohmigo_resolution"] = receiver_diagnostics(
                 self.hass, self._config_entry, entity
             )
-        if self._zone_diagnostics:
-            attrs["extra_temperature_zones"] = self._zone_diagnostics
+        if self._zone_controller.diagnostics:
+            attrs["extra_temperature_zones"] = self._zone_controller.diagnostics
         if self._temperature_cycle is not None and self._input_temperatures:
             attrs["temperature_sources"] = self._temperature_cycle.coverage
         return attrs
@@ -335,24 +318,6 @@ class PumpSteerSensor(RestoreEntity):
         return True
 
     # Compatibility accessors delegating to ExtraZoneController and ControlMemory.
-    _zone_diagnostics = _delegate("_zone_controller", "diagnostics")
-    _zone_restore = _delegate("_zone_controller", "restore")
-    _zone_notify_tasks = _delegate("_zone_controller", "_notify_tasks", writable=False)
-    _control_memory = _delegate("_memory", "snapshot")
-    _brake_ramp = _delegate("_memory", "brake_ramp")
-    _brake_last_t = _delegate("_memory", "brake_last_t")
-    _brake_last_expensive_t = _delegate("_memory", "brake_last_expensive_t")
-    _preheat_ramp = _delegate("_memory", "preheat_ramp")
-    _was_braking_last_cycle = _delegate("_memory", "was_braking_last_cycle")
-    _heps_applied = _delegate("_memory", "heps_applied")
-    _heps_actively_braking = _delegate("_memory", "heps_actively_braking")
-    _heps_last_t = _delegate("_memory", "heps_last_t")
-    _heps_had_preheat = _delegate("_memory", "heps_had_preheat")
-    _heps_preheat_block_start = _delegate("_memory.preheat_budget", "block_start")
-    _heps_preheat_block_end = _delegate("_memory.preheat_budget", "block_end")
-    _heps_preheat_used_minutes = _delegate("_memory.preheat_budget", "used_minutes")
-    _heps_savings_reference_price = _delegate("_memory", "heps_savings_reference_price")
-
     @property
     def extra_restore_state_data(self):
         """Snapshot controller memory and independent restore payloads."""
@@ -420,7 +385,9 @@ class PumpSteerSensor(RestoreEntity):
                 )
                 self._options_snapshot = self._entry_options()
                 self._control_strategy = STRATEGY_HEPS
-            self._zone_restore = last.attributes.get("extra_temperature_zones", {})
+            self._zone_controller.restore = last.attributes.get(
+                "extra_temperature_zones", {}
+            )
             restored = safe_float(last.state)
             if restored is not None and (
                 last.attributes.get("mode") in (MODE_SUMMER, MODE_SAFE)
@@ -460,13 +427,13 @@ class PumpSteerSensor(RestoreEntity):
             )
             self._memory.restore_from_extra(data, now, self._control_strategy)
             if "extra_temperature_zones" in data:
-                self._zone_restore = data["extra_temperature_zones"]
-        self._zone_controller.restore_from(self._zone_restore)
+                self._zone_controller.restore = data["extra_temperature_zones"]
+        self._zone_controller.restore_from(self._zone_controller.restore)
         _LOGGER.debug(
             "PumpSteer restored brake state: ramp=%.3f last_t=%s last_exp=%s",
-            self._brake_ramp,
-            self._brake_last_t,
-            self._brake_last_expensive_t,
+            self._memory.brake_ramp,
+            self._memory.brake_last_t,
+            self._memory.brake_last_expensive_t,
         )
 
         self._restore_learning_state(data, now)
@@ -680,8 +647,8 @@ class PumpSteerSensor(RestoreEntity):
 
     def _finish_brake(self):
         """Close a completed learning phase once. Resets never train."""
-        if self._was_braking_last_cycle:
-            self._was_braking_last_cycle = False
+        if self._memory.was_braking_last_cycle:
+            self._memory.was_braking_last_cycle = False
 
     def _handle_strategy_transition(self, strategy: str, now: datetime) -> None:
         """Reset ramp/slew state cleanly when switching between Base and HEPS."""
@@ -806,19 +773,6 @@ class PumpSteerSensor(RestoreEntity):
                 tomorrow_entity_id,
             )
             self._price_issue = None
-
-    def _comfort_floor(self, target: float, aggressiveness: int) -> float:
-        _, hard_floor, _, _, _ = resolve_comfort_band(
-            self._cfg(), target, aggressiveness
-        )
-        return hard_floor
-
-    def _preheat_headroom(self, aggressiveness: int) -> float:
-        """Return maximum indoor temperature headroom allowed for preheat."""
-        _, _, _, preheat_rise, _ = resolve_comfort_band(
-            self._cfg(), 0.0, aggressiveness
-        )
-        return preheat_rise
 
     @staticmethod
     def _preheat_headroom_factor(
@@ -1669,7 +1623,7 @@ class PumpSteerSensor(RestoreEntity):
         ramp_in = self._compute_ramp_minutes(house_inertia)
         ramp_out = max(RAMP_MIN_MINUTES, ramp_in * RAMP_OUT_FACTOR)
 
-        eco_floor, comfort_floor, _, _, custom_bounds = resolve_comfort_band(
+        eco_floor, comfort_floor, _, headroom, custom_bounds = resolve_comfort_band(
             cfg, target, aggressiveness
         )
 
@@ -1706,6 +1660,7 @@ class PumpSteerSensor(RestoreEntity):
             comfort_floor=comfort_floor,
             eco_floor=eco_floor,
             custom_comfort_bounds=custom_bounds,
+            preheat_headroom=headroom,
             ramp_in=ramp_in,
             ramp_out=ramp_out,
             current_cat=current_cat,
@@ -2148,7 +2103,7 @@ class PumpSteerSensor(RestoreEntity):
         if self._bridge_short_dip_active and mode != MODE_BRAKE_HOLD:
             log_event(
                 "BRIDGE_SHORT_DIP_END",
-                brake_factor=round(self._brake_ramp, 3),
+                brake_factor=round(self._memory.brake_ramp, 3),
                 new_mode=mode,
             )
             self._bridge_short_dip_active = False

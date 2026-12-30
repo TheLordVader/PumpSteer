@@ -27,6 +27,8 @@ import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from .price_planner import shifted_cost
+
 # Long gaps (restarts, outages) must not be credited as one long sample.
 MAX_SAMPLE_SECONDS: float = 300.0
 
@@ -127,9 +129,7 @@ class SavingsEstimator:
         if delta_kwh > 0:
             self.reduced_kwh += delta_kwh
             # Shifted energy must be bought back at reference_price / eff (for positive ref)
-            shifted_ref = sample.reference_price + ((1.0 / eff) - 1.0) * max(
-                0.0, sample.reference_price
-            )
+            shifted_ref = shifted_cost(sample.reference_price, eff)
             value = delta_kwh * (sample.price - shifted_ref)
             if sample.method == METHOD_HEPS_COUNTERFACTUAL and (
                 self.pending_window is None
@@ -158,9 +158,7 @@ class SavingsEstimator:
                     self.pending_window = window
                     self.preheat_credit_kwh += added * eff
             else:
-                shifted_now = sample.price + ((1.0 / eff) - 1.0) * max(
-                    0.0, sample.price
-                )
+                shifted_now = shifted_cost(sample.price, eff)
                 value = added * (sample.reference_price - shifted_now)
 
         self.total += value

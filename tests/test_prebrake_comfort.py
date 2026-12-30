@@ -103,17 +103,17 @@ def test_prebrake_does_not_start_below_comfort_floor(monkeypatch):
     captured = _run_control_cycle(sensor, monkeypatch, now)
 
     assert captured["mode"] == MODE_PI
-    assert sensor._brake_ramp == 0.0
+    assert sensor._memory.brake_ramp == 0.0
 
 
 def test_existing_prebrake_ramps_out_below_comfort_floor(monkeypatch):
     sensor = _make_sensor()
     now = datetime(2026, 9, 20, 8, 10, tzinfo=timezone.utc)
-    sensor._brake_ramp = 0.5
-    sensor._brake_last_t = now - timedelta(minutes=1)
+    sensor._memory.brake_ramp = 0.5
+    sensor._memory.brake_last_t = now - timedelta(minutes=1)
 
     captured = _run_control_cycle(sensor, monkeypatch, now)
 
     assert captured["mode"] == MODE_PI
-    assert sensor._brake_ramp < 0.5
+    assert sensor._memory.brake_ramp < 0.5
     assert captured["extra"]["bridge_short_dip"] is False

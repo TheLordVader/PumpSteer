@@ -186,11 +186,11 @@ def test_block_evidence_fails_closed_independently_of_pi(run, damage):
     for m in (0, 5, 10, 14):
         run(m, HIGH)
     if damage == "missing":
-        run.sensor._control_memory.pop("heps_block")
+        run.sensor._memory.snapshot.pop("heps_block")
     elif damage == "expired":
-        run.sensor._control_memory["heps_block"][0] = 0
+        run.sensor._memory.snapshot["heps_block"][0] = 0
     else:
-        run.sensor._control_memory["heps_block"] = [[], {}]
+        run.sensor._memory.snapshot["heps_block"] = [[], {}]
     run.restart()
     a = run(16, HIGH)
     assert a["heps_reason"] == "short_spike" and a["pi_i_term"] == -6
@@ -387,15 +387,15 @@ def test_deferred_restart_preserves_heps_block_until_sensors_recover(run, dropou
     if dropout == "partial_indoor":
         first = run(16, HIGH, second="unavailable")
         assert first["heps_reason"] == "short_spike"
-        assert "heps_block" in run.sensor._control_memory
+        assert "heps_block" in run.sensor._memory.snapshot
         recovered = run(17, HIGH, second=18.4)
     else:
         first = run(16, HIGH, primary="unavailable")
         assert first["heps_reason"] == "short_spike"
-        assert "heps_block" in run.sensor._control_memory
+        assert "heps_block" in run.sensor._memory.snapshot
         # Primary outdoor requires two consecutive valid cycles to reclaim control.
         assert run(17, HIGH, primary=2)["heps_reason"] == "short_spike"
-        assert "heps_block" in run.sensor._control_memory
+        assert "heps_block" in run.sensor._memory.snapshot
         recovered = run(18, HIGH, primary=2)
 
     assert recovered["mode"] == "braking"

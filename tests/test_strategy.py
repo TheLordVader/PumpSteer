@@ -105,3 +105,48 @@ def test_compute_heps_strength_blocks_at_comfort_floor():
     )
     assert cleared is True and applied == 0.0 and last_t is None
     assert reason == "comfort_floor"
+
+
+@pytest.mark.parametrize("configured", [0.0, 0.5, 1.5])
+def test_direct_step_resolves_missing_headroom(monkeypatch, configured):
+    """Standalone control must match the HA-prepared comfort band."""
+    from custom_components.pumpsteer import strategy
+    from dataclasses import replace
+
+    ctx = CycleContext(
+        cfg={"max_preheat_rise_c": configured},
+        now=datetime(2026, 1, 1, tzinfo=UTC),
+        target=18.0,
+        indoor=18.0,
+        outdoor=0,
+        summer_threshold=15,
+        aggressiveness=3,
+        house_inertia=2,
+        comfort_floor=17,
+        ramp_in=15,
+        ramp_out=15,
+        current_cat="normal",
+        holiday=False,
+        weather_available=False,
+        signal_cap=15,
+        forecast_temps=None,
+        outlook_points=[],
+        prices=[1],
+        categories=["normal"],
+        interval_minutes=15,
+        current_slot=0,
+        preheat_dt_seconds=30,
+    )
+    host = SimpleNamespace(
+        _cold_limit=False,
+        _preheat_enabled=lambda cfg: True,
+        _preheat_headroom_factor=lambda x, t, h: float(h > 0),
+    )
+    monkeypatch.setattr(strategy, "evaluate_heps_step", lambda host, ctx, resumed: ctx)
+
+    def step(context):
+        return strategy.evaluate_control_step(
+            host, context, strategy="heps", resumed=None
+        )
+
+    assert step(ctx) == step(replace(ctx, preheat_headroom=configured))

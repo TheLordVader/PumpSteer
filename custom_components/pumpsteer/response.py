@@ -10,7 +10,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from math import isfinite
 from statistics import median
-from types import SimpleNamespace
 
 from .thermal_model import (
     MAX_INTRA_WARMING_C,
@@ -26,6 +25,8 @@ from .response_metrics import (
     _predict,
     _quality,
     project_event,
+    room_forecast,
+    middle,
     summarize_room_tracks,
     weight_signature,
 )
@@ -77,10 +78,14 @@ class _Event:
     # Legacy 30–90 minute measure, derived from the same observation.
     settled: list = field(default_factory=list)
 
+    # Time and simultaneous room changes, ordered by physical room id.
+    path: list = field(default_factory=list)
+
     def snapshot(self):
         return replace(
             self,
             changes=self.changes.copy(),
+            path=[row.copy() for row in self.path] if self.checked else [],
             rooms={
                 k: (
                     {
@@ -100,6 +105,7 @@ class _Event:
         data = vars(self.snapshot())
         for name in (
             "rooms",
+            "path",
             "settled",
             "bill",
             "normalized",
@@ -211,6 +217,15 @@ class _Event:
                     <= self.end - self.settled[1] + 0.001
                 )
             )
+            and isinstance(self.path, list)
+            and len(self.path) <= 256
+            and all(
+                isinstance(row, list)
+                and len(row) == 1 + len(self.rooms)
+                and all(number(v) for v in row)
+                and 0 <= row[0] <= (self.end - self.start) / 60 + 0.01
+                for row in self.path
+            )
             and isinstance(self.rooms, dict)
             and all(
                 isinstance(k, str)
@@ -218,7 +233,7 @@ class _Event:
                     (isinstance(v, list) and len(v) == 2 and all(number(x) for x in v))
                     or (
                         isinstance(v, dict)
-                        and set(v) <= {"s", "c", "d", "b", "r", "rt", "o"}
+                        and set(v) <= {"s", "c", "d", "b", "r", "rt", "o", "p", "m"}
                         and (
                             "c" not in v
                             or (
@@ -229,7 +244,7 @@ class _Event:
                         )
                         and all(
                             number(v[rk])
-                            for rk in ("s", "d", "b", "r", "rt", "o")
+                            for rk in ("s", "d", "b", "r", "rt", "o", "p", "m")
                             if rk in v
                         )
                     )
@@ -280,6 +295,7 @@ class ResponseHistory:
         self.context = None
         self.quality = {"verified": 0}
         self.natural = {}
+        self._invalidate()
         self.interrupt()
 
     @property
@@ -295,7 +311,8 @@ class ResponseHistory:
         self.previous = None
         self.active = {}
         self.pending = {}
-        self.watch = None
+        self.watch = self.room_watch = None
+        self._weather = None
         self.ledger = None
         self.low_since = None
         self.partial_taper = False
@@ -356,36 +373,44 @@ class ResponseHistory:
     def _mine(self, kind):
         return [e for e in self.events if e.key == self.key and e.kind == kind]
 
+    def _invalidate(self):
+        self._summary = self._weather = None
+        self._projected = {}
+
+    def _rows(self, kind):
+        if kind not in self._projected:
+            self._projected[kind] = [
+                p
+                for e in self._mine(kind)
+                if (p := project_event(e, self.room_weights, self.room_ids, self._wkey))
+                is not None
+            ]
+        return self._projected[kind]
+
     def _pred_rows(self, kind):
-        """Events projected onto active weights for next prediction (never qualification)."""
-        out = []
-        for e in self._mine(kind):
-            if not e.checked:
-                continue
-            proj = project_event(e, self.room_weights, self.room_ids, self._wkey)
-            if proj is None:
-                continue
-            outcome, grad, ch, drop, same_w = proj
-            if grad < MIN_DELTA_T_C:
-                continue
-            out.append(
+        return [
+            e for e in self._rows(kind) if e.checked and e.gradient >= MIN_DELTA_T_C
+        ]
+
+    def _assess(self, indoor, outdoor):
+        weather = (round(outdoor, 1), round(indoor - outdoor, 1))
+        if self._weather == weather:
+            return
+        self._weather = weather
+
+        def score(kind):
+            rows = [
                 e
-                if same_w
-                else SimpleNamespace(
-                    outcome=outcome,
-                    gradient=grad,
-                    drop=drop,
-                    changes=ch,
-                    end=e.end,
-                    long_idle=e.long_idle,
-                    normalized=None,
-                    reference=None,
-                    trend=None,
-                )
-            )
-        return out
+                for e in self._mine(kind)
+                if e.checked and e.wkey == self._wkey and e.gradient >= MIN_DELTA_T_C
+            ]
+            return _quality(rows, indoor, outdoor)
+
+        self.quality = score("release")
+        self.natural = {kind: score(kind) for kind in ("low", "high", "pi")}
 
     def _record(self, e):
+        self._invalidate()
         # Keep a snapshot at a completed checkpoint only. A shorter cycle
         # may be followed by a new low spell during a two-hour restart.
         for idx, x in enumerate(self.events):
@@ -424,37 +449,38 @@ class ResponseHistory:
         self.events.append(e.snapshot())
 
     def _confirm(self, t, reports, rooms):
-        # Sparse unchanged rooms may confirm a held endpoint across all 4 event types.
-        # Never backdate a score or invent a curve when a value actually changed.
+        # A late unchanged report confirms only that channel, at the time
+        # of receipt. A changed value cannot reconstruct an earlier endpoint.
         for token, waiting in list(self.pending.items()):
-            if any(rooms.get(k) != x for k, x in waiting.items()):
-                del self.pending[token]
-            elif all(reports.get(k, 0) > token[1] for k in waiting):
+            for k, (value, track) in list(waiting.items()):
+                if reports.get(k, 0) <= token[1] and rooms[k] == value:
+                    continue
+                del waiting[k]
+                if rooms[k] != value:
+                    active = self.active.get(token[0])
+                    if active and active.start == token[1]:
+                        active._tracks.pop(k, None)
+                    continue
                 for e in [*self.events, *self.active.values()]:
-                    if (e.kind, e.start) == token:
-                        e.checked = True
-                        e.confirmed_at = t
-                        n_pts = len(e.changes) or (3 if e.kind == "pi" else 5)
-                        for k, x in waiting.items():
-                            rid = self.room_ids.get(k)
-                            if not rid:
-                                continue
-                            entry: dict = {
-                                "s": round(x, 3),
-                                "c": [0.0] * n_pts,
-                            }
-                            if e.target is not None:
-                                entry["o"] = round(x - e.target, 4)
-                            if e.kind in ("high", "release"):
-                                entry["d"] = 0.0
-                            e.rooms[rid] = entry
+                    if (e.kind, e.start) != token:
+                        continue
+                    e.rooms[self.room_ids[k]] = dict(track, c=track["c"].copy())
+                    if e.target is not None:
+                        e.rooms[self.room_ids[k]]["o"] = round(rooms[k] - e.target, 4)
+                    e.checked = len(e.rooms) == len(rooms) and all(
+                        len(r["c"]) == len(e.changes) for r in e.rooms.values()
+                    )
+                    e.confirmed_at = t
+                    self._invalidate()
+            if not waiting:
                 del self.pending[token]
 
-    def _start(self, kind, t, indoor, outdoor, target, rooms, rows):
+    def _start(self, kind, t, indoor, outdoor, target, rooms):
+        rows = self._pred_rows(kind)
         trend = None
-        if kind == "pi" and rows[kind] and rows[kind][-1].end == t:
-            trend = rows[kind][-1].outcome
-        pred, ref, method, norm = _predict(rows[kind], indoor - outdoor, trend)
+        if kind == "pi" and rows and rows[-1].end == t:
+            trend = rows[-1].outcome
+        pred, ref, method, norm = _predict(rows, indoor - outdoor, trend)
         e = _Event(
             self.key,
             kind,
@@ -483,87 +509,92 @@ class ResponseHistory:
             # It is never a substitute for verified HEPS outcomes.
             prior = [
                 r.drop / r.gradient
-                for r in rows["high"]
-                if r.long_idle and len(r.changes) == 5
+                for r in self._pred_rows("high")
+                if r.wkey == self._wkey and r.long_idle and len(r.changes) == 5
             ]
             if prior:
                 e.prior = round(median(prior) * e.gradient, 4)
         self.active[kind] = e
         e._rooms = dict(rooms)
-        e._room_state = {
-            k: {
-                "drop": 0.0,
-                "bottom": 0.0,
-                "rec_start": None,
-                "rec_target": None,
-                "changes": [],
-            }
-            for k in rooms
+        e._room_target = target
+        history = self._mine(kind)
+        e._tracks = {
+            k: dict(
+                s=round(x, 3),
+                c=[],
+                **room_forecast(history, self.room_ids[k], x - outdoor),
+            )
+            for k, x in rooms.items()
         }
+        if kind == "release" and rooms:
+            e.path = [[0.0, *([0.0] * len(rooms))]]
         return e
 
-    def _pack_room_entry(self, e, k, val, waiting):
-        """Compact per-room trajectory record across all 4 event types."""
-        if k in waiting:
-            return None
-        rs = getattr(e, "_room_state", {}).get(k)
-        start_v = e._rooms.get(k)
-        if rs is None or start_v is None:
-            return None
-        entry: dict = {
-            "s": round(start_v, 3),
-            "c": [round(x, 4) for x in rs["changes"]],
-        }
-        if e.target is not None:
-            entry["o"] = round(val - e.target, 4)
-        if e.kind != "pi":
-            if e.kind in ("high", "release") or rs["drop"] > 0:
-                entry["d"] = round(rs["drop"], 4)
-            if rs["drop"] > 0:
-                entry["b"] = round(rs["bottom"], 2)
-            if rs["rec_start"] is not None:
-                entry["r"] = round(rs["rec_start"], 2)
-            if rs["rec_target"] is not None:
-                entry["rt"] = round(rs["rec_target"], 2)
-        return entry
+    @staticmethod
+    def _minimum_path(e, minute, rooms, ids):
+        # Positive weights: a sample warmer in every room can never win.
+        # Keep the first occurrence of ties. On overflow omit re-projection.
+        point = [round(rooms[k] - e._rooms[k], 4) for k in sorted(rooms, key=ids.get)]
+        if any(all(x <= y for x, y in zip(row[1:], point)) for row in e.path):
+            return
+        e.path = [row for row in e.path if any(x < y for x, y in zip(row[1:], point))]
+        if len(e.path) >= 256:
+            e.path = []
+        else:
+            e.path.append([round(minute, 2), *point])
+
+    @staticmethod
+    def _return(room, value, minute, target):
+        if not room.get("d"):
+            return False
+        elapsed = round(minute - room["b"], 2)
+        if value >= room["s"]:
+            room.setdefault("r", elapsed)
+        below = target is not None and room["s"] - room["d"] < target
+        if below and value >= target:
+            room.setdefault("rt", elapsed)
+        return "r" not in room or (below and "rt" not in room)
 
     def _advance(self, e, t, indoor, rooms, reports, indoor_report):
         minutes = (t - e.start) / 60
-        if e.kind == "low" and (
-            indoor - (e.indoor - e.drop) > MAX_INTRA_WARMING_C
-            or indoor - self.outdoor < MIN_DELTA_T_C
+        if (
+            e.kind == "low"
+            and not self.room_weights
+            and (
+                indoor - e.indoor + e.drop > MAX_INTRA_WARMING_C
+                or indoor - self.outdoor < MIN_DELTA_T_C
+            )
         ):
             del self.active["low"]
             return
+        if e.path:
+            self._minimum_path(e, minutes, rooms, self.room_ids)
         if e.indoor - indoor > e.drop + 1e-6:
             e.drop = round(e.indoor - indoor, 4)
             e.bottom = round(minutes, 2)
             e.recovered = e.return_min = None
-        # Track every physical room's own drop, bottom minute, and recovery minute!
-        rstate = getattr(e, "_room_state", None)
-        if rstate:
-            for k, val in rooms.items():
-                rs = rstate.get(k)
-                start_v = e._rooms.get(k)
-                if rs is None or start_v is None:
-                    continue
-                rdrop = start_v - val
-                if rdrop > rs["drop"] + 1e-6:
-                    rs["drop"] = round(rdrop, 4)
-                    rs["bottom"] = round(minutes, 2)
-                    rs["rec_start"] = None
-                    rs["rec_target"] = None
-                fresh = reports is None or reports.get(k, 0) > e.start
-                if e.kind in ("high", "release") and fresh and rs["drop"] > 0:
-                    if val >= start_v and rs["rec_start"] is None:
-                        rs["rec_start"] = round(minutes - rs["bottom"], 2)
-                    if (
-                        e.target is not None
-                        and start_v - rs["drop"] < e.target
-                        and val >= e.target
-                        and rs["rec_target"] is None
-                    ):
-                        rs["rec_target"] = round(minutes - rs["bottom"], 2)
+        for k, r in list(e._tracks.items()):
+            val = rooms[k]
+            drop = round(e._rooms[k] - val, 4)
+            if e.kind == "low" and (
+                r.get("d", 0) - drop > MAX_INTRA_WARMING_C + 1e-6
+                or val - self.outdoor < MIN_DELTA_T_C
+            ):
+                # Preserve earlier qualified horizons, including this room's
+                # first hour if it warmed only later.
+                del e._tracks[k]
+                continue
+            if e.kind != "pi" and drop > r.get("d", 0):
+                r.update(d=drop, b=round(minutes, 2))
+                r.pop("r", None)
+                r.pop("rt", None)
+            if e.kind in ("high", "release") and (
+                reports is None or reports[k] > e.start
+            ):
+                self._return(r, val, minutes, e._room_target)
+        if rooms and not e._tracks:
+            del self.active[e.kind]
+            return
         if (
             e.below
             and indoor >= e.target
@@ -586,50 +617,42 @@ class ResponseHistory:
         if late >= _HORIZONS[0]:
             del self.active[e.kind]
             return
-        if rstate:
-            for k, val in rooms.items():
-                rs = rstate.get(k)
-                start_v = e._rooms.get(k)
-                if rs is not None and start_v is not None:
-                    rs["changes"].append(round(val - start_v, 4))
         terminal = len(e.changes) == (2 if e.kind == "pi" else len(_HORIZONS) - 1)
         check = terminal if e.kind == "release" else len(e.changes) == 2
+        if check and indoor_report is not None and not e.start < indoor_report <= t:
+            del self.active[e.kind]
+            return
+        waiting = {}
+        for k, r in e._tracks.items():
+            r["c"].append(round(rooms[k] - e._rooms[k], 4))
+            if reports is not None and reports[k] <= e.start:
+                waiting[k] = (rooms[k], r)
+                continue
+            if e.target is not None:
+                r["o"] = round(rooms[k] - e.target, 4)
+            e.rooms[self.room_ids[k]] = r
         if check:
-            if indoor_report is not None and not e.start < indoor_report <= t:
-                del self.active[e.kind]
-                return
-            waiting = {
-                k: x
-                for k, x in rooms.items()
-                if reports is not None and reports.get(k, 0) <= e.start
-            }
-            for k, v in rooms.items():
-                packed = self._pack_room_entry(e, k, v, waiting)
-                if packed is not None:
-                    e.rooms[self.room_ids[k]] = packed
             if waiting:
                 self.pending[e.kind, e.start] = waiting
-            else:
+            elif len(e._tracks) == len(rooms):
                 e.checked = True
-        elif terminal and e.kind in ("low", "high") and rstate:
-            # Refresh room records at terminal 120-min horizon so cooling/restart
-            # trajectories and recovery minutes cover the full window!
-            for k, v in rooms.items():
-                rid = self.room_ids.get(k)
-                if rid and rid in e.rooms:
-                    packed = self._pack_room_entry(e, k, v, {})
-                    if packed is not None:
-                        e.rooms[rid] = packed
         if e.kind == "low":
             if len(e.changes) == 1:
-                rates = [x.settled[4] for x in self._mine("low") if x.settled]
+                rates = [
+                    x.settled[4] for x in self._rows("low") if x.checked and x.settled
+                ]
                 e._settling = (
                     t,
                     indoor,
                     indoor - self.outdoor,
                     median(rates) if rates else None,
                 )
-            elif e._settling and not e.settled:
+            elif (
+                e._settling
+                and not e.settled
+                and e.checked
+                and len(e._tracks) == len(rooms)
+            ):
                 origin, initial, delta, pred = e._settling
                 elapsed = t - origin
                 if 3600 <= elapsed <= 3600 + MAX_SAMPLE_GAP_SECONDS and (
@@ -644,6 +667,10 @@ class ResponseHistory:
                         pred,
                     ]
         e.end = t
+        if not terminal and e.kind == "release":
+            # Room minima are outcomes only at the two-hour endpoint.
+            e.rooms = {}
+
         e.changes.append(round(indoor - e.indoor, 4))
         if (
             terminal
@@ -657,13 +684,31 @@ class ResponseHistory:
             self._record(e)
         if terminal:
             del self.active[e.kind]
-            if e.below and e.recovered is None and self.watch is None:
-                self.watch_low = e.indoor - e.drop
-                self.watch = next(
+            if e.kind in ("release", "high"):
+                saved = next(
                     x for x in self.events if x.start == e.start and x.kind == e.kind
                 )
+                self.room_watch = (saved, e._room_target)
+                if e.below and e.recovered is None and self.watch is None:
+                    self.watch = saved
+                    self.watch_low = e.indoor - e.drop
 
     def _follow_return(self, t, indoor, rooms, reports):
+        # Room clocks do not extend the aggregate cost period or block PI.
+        if self.room_watch:
+            e, room_target = self.room_watch
+            pending = False
+            for k, val in rooms.items():
+                r = e.rooms.get(self.room_ids[k])
+                if not r or (reports and reports[k] <= e.start):
+                    continue
+                size = len(r)
+                pending |= self._return(r, val, (t - e.start) / 60, room_target)
+                if len(r) != size:
+                    e.confirmed_at = t
+                    self._summary = None
+            if not pending:
+                self.room_watch = None
         if not self.watch:
             return
         minutes = (t - self.watch.start) / 60
@@ -674,31 +719,11 @@ class ResponseHistory:
             self.watch.confirmed_at = t
             self.watch.late_min = round(minutes, 2)
             self.watch.late_drop = round(self.watch.indoor - indoor, 4)
-        # Update late per-room recovery to room start ("r") and setpoint ("rt").
-        for k, val in rooms.items():
-            rid = self.room_ids.get(k)
-            entry = self.watch.rooms.get(rid) if rid else None
-            if not isinstance(entry, dict) or (
-                reports is not None and reports.get(k, 0) <= self.watch.start
-            ):
-                continue
-            start_v = entry.get("s")
-            dr = entry.get("d", 0.0)
-            bt = entry.get("b")
-            if start_v is None or dr <= 0 or bt is None:
-                continue
-            if "r" not in entry and val >= start_v:
-                entry["r"] = round(minutes - bt, 2)
-            if (
-                "rt" not in entry
-                and self.watch.target is not None
-                and start_v - dr < self.watch.target
-                and val >= self.watch.target
-            ):
-                entry["rt"] = round(minutes - bt, 2)
+            self._summary = None
         if indoor >= self.watch.target and (
             reports is None or all(reports[k] > self.watch.start for k in rooms)
         ):
+            self._summary = None
             self.watch.confirmed_at = t
             self.watch.returned(minutes)
             if self.watch.kind == "release" and self.ledger:
@@ -715,7 +740,6 @@ class ResponseHistory:
         outdoor,
         target,
         rooms,
-        rows,
         reports,
         indoor_report,
     ):
@@ -726,15 +750,9 @@ class ResponseHistory:
             self.active.pop("high", None)
             self.low_since = None
             return
-        if previous_load == "unknown_meter":
-            # Returning from meter silence never invents a fake transition.
-            if load == "low":
-                self.low_since = t
-            return
         if load == "low":
             self.low_since = t
-            if previous_load:
-                self._start("low", t, indoor, outdoor, target, rooms, rows)
+            self._start("low", t, indoor, outdoor, target, rooms)
         else:
             ended = self.active.get("low")
             # At an exact boundary the reading closes the old interval.
@@ -748,8 +766,8 @@ class ResponseHistory:
             ):
                 self._advance(ended, t, indoor, rooms, reports, indoor_report)
             self.active.pop("low", None)
-            if load and previous_load and "high" not in self.active:
-                self._start("high", t, indoor, outdoor, target, rooms, rows)
+            if load == "high" and previous_load == "low" and "high" not in self.active:
+                self._start("high", t, indoor, outdoor, target, rooms)
             self.low_since = None
 
     def observe(
@@ -778,26 +796,26 @@ class ResponseHistory:
         self.outdoor = outdoor
         self._active_floor = floor
         self.room_ids = room_ids or {k: str(k) for k in rooms}
-        if room_weights is not None:
-            self.room_weights = dict(room_weights)
-        elif not rooms:
-            self.room_weights = {}
+        self.room_weights = dict(room_weights or {})
         self._wkey = weight_signature(self.room_weights, self.room_ids) if rooms else ""
-        # Weight- and threshold-independent context: minor target/eco_floor tweaks
-        # or comfort-weight changes never destroy ongoing watch recovery or history!
-        context = (key, tuple(sorted(self.room_ids.values())))
+        context = (key, tuple(sorted(self.room_ids.items())), self._wkey)
         if (
             self.context != context
             or self.last is None
             or not 0 < t - self.last <= MAX_SAMPLE_GAP_SECONDS
         ):
             self.interrupt()
-            if self.key != key:
+            if self.context != context:
+                self._invalidate()
                 self.quality = {"verified": 0}
                 self.natural = {}
             self.context = context
             self.key = key
-        self.events = [e for e in self.events if t - e.start < _SEASON]
+        if any(t - e.start >= _SEASON for e in self.events):
+            self.events = [e for e in self.events if t - e.start < _SEASON]
+            self._invalidate()
+        if self.shadow and t - self.shadow[0][1] >= _WINDOW:
+            self._summary = None
         self.shadow = [s for s in self.shadow if 0 <= t - s[1] < _WINDOW]
         self.partial = [s for s in self.partial if 0 <= t - s[1] < _WINDOW]
         if (
@@ -812,21 +830,7 @@ class ResponseHistory:
             self.interrupt()
             return
         self._confirm(t, reports or {}, rooms)
-        rows = {
-            k: [
-                e
-                for e in self._mine(k)
-                if e.checked
-                and e.gradient >= MIN_DELTA_T_C
-                and (not self._wkey or not e.wkey or e.wkey == self._wkey)
-            ]
-            for k in _KINDS
-        }
-        pred_rows = {k: self._pred_rows(k) for k in _KINDS}
-        self.quality = _quality(rows["release"], indoor, outdoor)
-        self.natural = {
-            k: _quality(rows[k], indoor, outdoor) for k in ("low", "high", "pi")
-        }
+        self._assess(indoor, outdoor)
         prev = self.previous
         self.previous = (braking, load)
         self.last = t
@@ -835,11 +839,11 @@ class ResponseHistory:
                 self.low_since = t
                 # A continuous low reading can start observation after a boot.
                 # This does not claim to know when the compressor stopped.
-                self._start("low", t, indoor, outdoor, target, rooms, pred_rows)
+                self._start("low", t, indoor, outdoor, target, rooms)
             self.partial_taper = braking and not requested
             self.left = braking
             if not braking and rooms and reports is not None:
-                self._start("pi", t, indoor, outdoor, target, rooms, pred_rows)
+                self._start("pi", t, indoor, outdoor, target, rooms)
             return
         was_braking, previous_load = prev
         if braking and not was_braking:
@@ -866,7 +870,7 @@ class ResponseHistory:
                 return
         if braking:
             self.active.pop("pi", None)
-            self.watch = None
+            self.watch = self.room_watch = None
             self.low_since = None
             self.active.pop("high", None)
             self.active.pop("low", None)
@@ -881,7 +885,11 @@ class ResponseHistory:
                 if aborted and aborted.ramp < 0:
                     self.proposal = None
                     self.left = True
-                pred, _, _, _ = _predict(pred_rows["release"], indoor - outdoor)
+                pred, _, _, _ = (
+                    _predict(self._pred_rows("release"), indoor - outdoor)
+                    if self.quality["qualified"]
+                    else (None,) * 4
+                )
                 ready = (
                     self.quality["qualified"]
                     and floor is not None
@@ -894,12 +902,12 @@ class ResponseHistory:
                 return
             self.covered = self.covered and self.quality["qualified"]
             if "release" not in self.active:
-                e = self._start("release", t, indoor, outdoor, target, rooms, pred_rows)
+                e = self._start("release", t, indoor, outdoor, target, rooms)
                 e.ramp = -1
         elif was_braking:
             e = self.active.get("release")
             if e is None:
-                e = self._start("release", t, indoor, outdoor, target, rooms, pred_rows)
+                e = self._start("release", t, indoor, outdoor, target, rooms)
             e.ramp = t - e.start
             if self.covered and self.quality["qualified"] and floor is not None:
                 self.shadow.append(
@@ -915,7 +923,9 @@ class ResponseHistory:
                 del self.partial[:-128]
             self.proposal = None
             self.left = self.covered = False
-        elif "release" not in self.active and load != previous_load:
+        elif "release" not in self.active and (
+            load != previous_load or (load == "low" and self.low_since is None)
+        ):
             self._transition(
                 load,
                 previous_load,
@@ -924,7 +934,6 @@ class ResponseHistory:
                 outdoor,
                 target,
                 rooms,
-                pred_rows,
                 reports,
                 indoor_report,
             )
@@ -935,20 +944,8 @@ class ResponseHistory:
             ):
                 self.interrupt()
                 return
-            before = e.checked
             self._advance(e, t, indoor, rooms, reports, indoor_report)
-            if (
-                e.checked
-                and not before
-                and e.gradient >= MIN_DELTA_T_C
-                and (not self._wkey or not e.wkey or e.wkey == self._wkey)
-            ):
-                rows[e.kind] = [*rows[e.kind], e][-_limit(e.kind) :]
-                status = _quality(rows[e.kind], indoor, outdoor)
-                if e.kind == "release":
-                    self.quality = status
-                else:
-                    self.natural[e.kind] = status
+        self._assess(indoor, outdoor)
 
         if (
             not braking
@@ -956,29 +953,12 @@ class ResponseHistory:
             and reports is not None
             and "release" not in self.active
             and "pi" not in self.active
-            and self.watch is None
         ):
-            self._start("pi", t, indoor, outdoor, target, rooms, rows)
+            self._start("pi", t, indoor, outdoor, target, rooms)
 
     def summary(self, now=None):
-        low, high, release, pi = (self._mine(kind) for kind in _KINDS)
-
-        def _proj(events_list):
-            out = []
-            for e in events_list:
-                p = project_event(e, self.room_weights, self.room_ids, self._wkey)
-                if p is not None:
-                    out.append((e, *p))
-            return out
-
-        pi_ok = [row for row in _proj([e for e in pi if e.checked])]
-        low_ok = [row for row in _proj([e for e in low if e.checked])]
-        high_ok = [row for row in _proj([e for e in high if e.checked])]
-        rel_ok = [row for row in _proj([e for e in release if e.checked])]
-        full = [e for e in release if e.checked]
-        prior = [abs(e.prior - e.drop) for e in full if e.prior is not None]
-        below = [e for e in high + release if e.below]
-        rec = [e.recovered for e in below if e.recovered is not None]
+        if self._summary is None:
+            self._summary = self._history_summary()
         shadow = [
             seconds
             for key, end, seconds in self.shadow
@@ -989,22 +969,52 @@ class ResponseHistory:
             for key, end in self.partial
         )
 
-        def middle(values):
-            return round(median(values), 3) if values else None
-
-        room_results = summarize_room_tracks(self.events, self.room_ids)
-        latest = full[-1] if full else None
         control_benefit = dict(
+            partial_brakes=partial_n,
             evaluated=len(shadow),
             earlier=sum(x > 0 for x in shadow),
             proposed_min=round(sum(shadow) / 60),
-            partial_brakes=partial_n,
             proven=False,
         )
-        return dict(
-            self.quality,
+        result = dict(self._summary, **self.quality)
+        result.update(
             control_benefit=control_benefit,
-            weighted_release_drop=middle([d for _, _, _, _, d, _ in rel_ok]),
+            partial_brakes=partial_n,
+            pi=self.natural.get("pi", {}).copy(),
+            cooling=self.natural.get("low", {}).copy(),
+            restart=self.natural.get("high", {}).copy(),
+            tracking=int(self.watch is not None)
+            + sum(
+                e.below and e.recovered is None and bool(e.changes)
+                for e in self.active.values()
+            ),
+            evaluated=len(shadow),
+            earlier=control_benefit["earlier"],
+            proposed_min=control_benefit["proposed_min"],
+        )
+        return result
+
+    def _history_summary(self):
+        low, high, release, pi = (self._rows(k) for k in _KINDS)
+        pi_ok, low_ok, high_ok, rel_ok = (
+            [e for e in group if e.checked] for group in (pi, low, high, release)
+        )
+        # Historical cost, recovery times and frozen error always retain
+        # their actual decision-time weight basis. Never re-score a projection.
+        full = [e for e in rel_ok if e.wkey == self._wkey]
+        prior = [abs(e.prior - e.drop) for e in full if e.prior is not None]
+        below = [
+            e
+            for e in high + full
+            if e.wkey == self._wkey
+            and e.below
+            and (e.checked or e.recovered is not None)
+        ]
+        rec = [e.recovered for e in below if e.recovered is not None]
+        latest = full[-1] if full else None
+        drop = middle([e.drop for e in rel_ok])
+        return dict(
+            weighted_release_drop=drop,
             period=dict(
                 latest.bill,
                 time=latest.start,
@@ -1027,17 +1037,13 @@ class ResponseHistory:
             )
             if latest
             else {},
-            pi=self.natural.get("pi", {}).copy(),
             pi_hours=len(pi_ok),
-            pi_change=middle([ch[2] for _, _, _, ch, _, _ in pi_ok if len(ch) >= 3]),
-            rooms=room_results,
-            partial_brakes=partial_n,
+            pi_change=middle([e.changes[2] for e in pi_ok]),
+            rooms=summarize_room_tracks(self.events, self.room_ids),
             return_min=middle([e.return_min for e in full if e.return_min is not None]),
-            last_minimum_min=middle([e.late_min or e.bottom for e in full if e.drop]),
+            last_minimum_min=middle([e.late_min or e.bottom for e in rel_ok if e.drop]),
             last_drop=middle([e.late_drop or e.drop for e in full]),
-            cooling=self.natural.get("low", {}).copy(),
-            restart=self.natural.get("high", {}).copy(),
-            settled_60=middle([-e.settled[4] for e in low if e.settled]),
+            settled_60=middle([-e.settled[4] for e in low_ok if e.settled]),
             low=len(low),
             high=len(high),
             releases=len(rel_ok),
@@ -1046,23 +1052,15 @@ class ResponseHistory:
             unverified=sum(len(e.changes) == 5 and not e.checked for e in release),
             low_15=middle([e.changes[0] for e in low]),
             high_15=middle([e.changes[0] for e in high]),
-            low_60=middle([ch[2] for _, _, _, ch, _, _ in low_ok if len(ch) >= 3]),
-            high_60=middle([ch[2] for _, _, _, ch, _, _ in high_ok if len(ch) >= 3]),
+            low_60=middle([e.changes[2] for e in low_ok]),
+            high_60=middle([e.changes[2] for e in high_ok]),
             low_full=len(low_ok),
             high_full=len(high_ok),
             partial=sum(not e.checked for e in release),
-            drop=middle([d for _, _, _, _, d, _ in rel_ok]),
+            drop=drop,
             ramp_min=middle([e.ramp / 60 for e in full]),
-            minimum_min=middle([e.bottom for e in full if e.drop]),
+            minimum_min=middle([e.bottom for e in rel_ok if e.drop]),
             recovered=len(rec),
             unresolved=len(below) - len(rec),
-            tracking=int(self.watch is not None)
-            + sum(
-                e.below and e.recovered is None and bool(e.changes)
-                for e in self.active.values()
-            ),
             recovery_min=middle(rec),
-            evaluated=len(shadow),
-            earlier=sum(x > 0 for x in shadow),
-            proposed_min=round(sum(shadow) / 60),
         )

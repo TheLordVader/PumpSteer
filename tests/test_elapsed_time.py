@@ -110,7 +110,7 @@ def test_sensor_matches_same_absolute_prices(request, pivot, preheat):
                 a["heps_desired_strength"],
                 a["heps_applied_strength"],
                 sensor.state,
-                sensor._heps_preheat_used_minutes,
+                sensor._memory.preheat_budget.used_minutes,
                 a["price_reference"],
                 a["pi_i_term"],
                 [x[2]["value"] for x in base.hass.services.calls if x[0] == "number"],

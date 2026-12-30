@@ -114,6 +114,8 @@ def test_release_shadow_has_no_control_side_effects(request, monkeypatch):
         step(s, d, clock, [1.0] * 24)
         if trained:
             key = s._response.key
+            ids = s._response.room_ids
+            weights = s._response.room_weights
             assert key
             for day in range(12):
                 out = (-6, 6)[day % 2]
@@ -121,6 +123,11 @@ def test_release_shadow_has_no_control_side_effects(request, monkeypatch):
                     s._response.observe(
                         clock[0].timestamp() - (13 - day) * DAY + 60 * m,
                         key=key,
+                        rooms=dict.fromkeys(
+                            ids, 21 - 0.03 * (21 - out) * max(0, m) / 120
+                        ),
+                        room_weights=weights,
+                        room_ids=ids,
                         indoor=21 - 0.03 * (21 - out) * max(0, m) / 120,
                         outdoor=out,
                         load=None,
@@ -239,7 +246,7 @@ def test_no_complete_forecast_from_held_temperatures_and_no_future_training():
 def test_optional_telemetry_filters_observed_load(valve, aux, expected):
     from datetime import UTC, datetime
     from types import SimpleNamespace as NS
-    from custom_components.pumpsteer.telemetry import response_load
+    from custom_components.pumpsteer.telemetry import classify_load
 
     now = datetime.fromtimestamp(START, UTC)
     cfg = dict(
@@ -251,10 +258,12 @@ def test_optional_telemetry_filters_observed_load(valve, aux, expected):
         for k, v in [("meter", "450"), ("v", valve), ("a", aux)]
     }
     hass = NS(states=NS(get=states.get))
-    assert response_load(hass, cfg, now, False) == expected
+    assert classify_load(hass, cfg, now)[0] == expected
     states["meter"].last_reported = now.replace(year=2025)
-    assert response_load(hass, cfg, now, False) == "unknown"
-    assert response_load(hass, {}, now, False) is None
+    assert classify_load(hass, cfg, now)[0] == (
+        "unknown_meter" if expected == "high" else "unknown"
+    )
+    assert classify_load(hass, {}, now)[0] is None
 
 
 def test_small_real_skill_without_impossible_one_sided_perfection():
