@@ -225,6 +225,7 @@ class ThermalModel:
         self._external_heat_rejections: int = 0
         self._last_status: str = "observing"
         self._basis: str = "legacy_weighted"
+        self._segment_basis: str = "commanded_brake"
         self._k_cached: float = DEFAULT_K
         self._k_seeded: Optional[float] = None
         self._recompute()
@@ -295,6 +296,14 @@ class ThermalModel:
         learned_k, _ = self._learned_k_and_hours()
         return _clamp_tau(learned_k) if learned_k is not None else None
 
+    def _active_scores(self) -> list[tuple[float, float, float]]:
+        if not self._scores:
+            return []
+        rooms = self._active_rooms()
+        if rooms and any(rid in self._room_scores for rid in rooms):
+            return [sc for rid in rooms for sc in self._room_scores.get(rid, [])]
+        return self._scores if not self._room_sessions else []
+
     @property
     def tau_valid(self) -> bool:
         sessions = self._all_sessions()
@@ -306,7 +315,7 @@ class ThermalModel:
         if self._active_room_ids is not None and self._room_sessions:
             if len(self._active_rooms()) < len(self._active_room_ids):
                 return False
-        return _scores_valid(self._scores)
+        return _scores_valid(self._active_scores())
 
     @property
     def clean_session_count(self) -> int:
@@ -335,7 +344,7 @@ class ThermalModel:
             return round(sum(vals) / len(vals), 3)
         if self._legacy_sessions and not self._room_sessions:
             return _session_confidence(self._legacy_sessions)
-        return 0.0 if self._k_seeded is None else 0.25
+        return 0.0 if (self._k_seeded is None or self._room_sessions) else 0.25
 
     def room_tau_hours(self, room_id: str) -> Optional[float]:
         rk = self._room_k(room_id)
@@ -428,7 +437,11 @@ class ThermalModel:
         k_prior = 1.0 / max(TAU_MIN_HOURS, min(TAU_MAX_HOURS, self._prior_tau_hours))
         learned_k, total_hours = self._learned_k_and_hours()
         if learned_k is None:
-            self._k_cached = self._k_seeded if self._k_seeded is not None else k_prior
+            self._k_cached = (
+                self._k_seeded
+                if (self._k_seeded is not None and not self._room_sessions)
+                else k_prior
+            )
             return
         w = total_hours / (total_hours + _PRIOR_WEIGHT_HOURS)
         self._k_cached = max(K_MIN, min(K_MAX, (1.0 - w) * k_prior + w * learned_k))
@@ -513,6 +526,7 @@ class ThermalModel:
                 if score is not None:
                     ep_scores.append(score)
         if accepted:
+            self._basis = self._segment_basis
             if ep_scores:
                 n = len(ep_scores)
                 self._scores.append(
@@ -536,7 +550,7 @@ class ThermalModel:
         outdoor: float,
         sensor_temps: Optional[Mapping[str, float]] = None,
         room_ids: Optional[Mapping[str, str]] = None,
-        room_reports: Optional[Mapping[str, float]] = None,
+        room_reports: Optional[Mapping[str, Optional[float]]] = None,
         solar_wm2: Optional[float] = None,
         sh_power_kw: Optional[float] = None,
         compressor_on: Optional[bool] = None,
@@ -585,6 +599,7 @@ class ThermalModel:
 
         readings: dict[str, float] = {}
         reports_by_rid: dict[str, float] = {}
+        checked_rids: set[str] = set()
         if sensor_temps:
             for eid, val in sensor_temps.items():
                 if type(val) in (int, float) and math.isfinite(float(val)):
@@ -594,12 +609,11 @@ class ThermalModel:
                         else str(eid)
                     )
                     readings[rid] = float(val)
-                    if (
-                        room_reports
-                        and eid in room_reports
-                        and math.isfinite(room_reports[eid])
-                    ):
-                        reports_by_rid[rid] = float(room_reports[eid])
+                    if room_reports and eid in room_reports:
+                        checked_rids.add(rid)
+                        rep_val = room_reports[eid]
+                        if rep_val is not None and math.isfinite(rep_val):
+                            reports_by_rid[rid] = float(rep_val)
         if not readings:
             readings[_SINGLE_ROOM] = float(indoor)
 
@@ -616,9 +630,13 @@ class ThermalModel:
                 self._close_segment()
             solar_mild = solar_valid and solar_wm2 >= SOLAR_DOWNWEIGHT_WM2
             self._expected_rooms = set(readings)
-            self._basis = basis
+            self._segment_basis = basis
+            skipped_stale = False
             for rid, temp in readings.items():
                 if temp - outdoor < MIN_DELTA_T_C:
+                    continue
+                if rid in checked_rids and rid not in reports_by_rid:
+                    skipped_stale = True
                     continue
                 rk = self._room_k(rid)
                 rep = reports_by_rid.get(rid)
@@ -633,14 +651,16 @@ class ThermalModel:
                     forecast_k=1.0 / _clamp_tau(rk) if rk is not None else None,
                     forecast_prior_hours=self._prior_tau_hours,
                     solar_downweight_samples=1 if solar_mild else 0,
-                    report_checked=rep is not None,
+                    report_checked=rid in checked_rids,
                     last_report_ts=rep if rep is not None else 0.0,
                 )
             if self._segments:
                 self._segment_ts = now_ts
             else:
                 self._expected_rooms = set()
-                self._last_status = "small_delta_t"
+                self._last_status = (
+                    "stale_room_sensor" if skipped_stale else "small_delta_t"
+                )
             return
 
         if _localized_heat(
@@ -807,7 +827,7 @@ class ThermalModel:
             self._scores = _parse_scores(
                 src.get("forward_errors"), self.clean_session_count
             )
-            raw_rs = src.get("room_scores")
+            raw_rs = src.get("room_scores") if self._scores else None
             if isinstance(raw_rs, dict):
                 for rid, rrows in self._room_sessions.items():
                     parsed_rs = _parse_scores(raw_rs.get(rid), len(rrows))

@@ -375,7 +375,7 @@ class _BrakePeriod:
             if was:
                 self.price_time += price * seconds
                 self.brake_time += seconds
-            elif self.brake_time and price < self.price_time / self.brake_time:
+            elif self.brake_time and price < self.price_time / self.brake_time - 1e-9:
                 self.cheap += seconds
             if self.metered:
                 self.energy += power * seconds / 3600

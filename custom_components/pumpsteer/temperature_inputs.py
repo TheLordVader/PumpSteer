@@ -172,7 +172,7 @@ def _indoor_report_time(hass, entity, contributors, cutoff):
     return oldest
 
 
-def observation_reports(hass, inputs, cutoff):
+def observation_reports(hass, inputs, cutoff, *, per_room=False):
     """Reuse the oldest represented report, also for composite room sensors."""
     stamps = {}
     for entity, _, _ in inputs.rows:
@@ -185,6 +185,9 @@ def observation_reports(hass, inputs, cutoff):
         )
         stamp = _indoor_report_time(hass, entity, contributors, cutoff)
         if stamp is None or stamp <= cutoff.timestamp():
+            if per_room:
+                stamps[entity] = None
+                continue
             return {}
         stamps[entity] = stamp
     return stamps

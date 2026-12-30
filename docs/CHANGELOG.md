@@ -15,6 +15,16 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.7.0-beta.8] — Preserve prior idle duration, KB post-run follow-ups, pulse rejection, and fault separation
+
+- Preserve verified preceding low-load duration (`restart_long_idle`, `>= 45 min` strictly before pre-start) across `run_prerequisite` pre-starts and brief startup bounces in `ResponseHistory`, so natural restarts retain `long_idle` and feed later economic-release comparisons (`prior_pairs`). Uncertain pre-start time is never counted toward idle duration.
+- Preserve established `"high"` follow-ups across brief brine-pump post-run tails (`"starting"` after heating checkpoints exist), matching direct `high → low` while keeping DHW, auxiliary heat, and meter-outage interruptions strict.
+- Discard brief unconfirmed threshold pulses (`< 300 s`, no checkpoints) when returning to `"low"` so an aborted `250 W` spike never records a fake restart or displaces a later real start.
+- Return `PlantState("unknown", True, None, False, True, "assessment_error")` from `sensor._assess_plant()` on unexpected exceptions, cleanly separating assessment faults from normal silent meters (`meter_silent_steps` stays `0`, passive learning pauses cleanly, active PI/HEPS control unaffected).
+- Fix five additional edge cases surfaced in independent follow-up testing: scope `ThermalModel` to active rooms before `evaluate_control_step()` on first boot after restore, and isolate validation scores, legacy seeding, and `basis` updates per active/accepted room; compare rounded house and room drops consistently in `_advance()` and `_follow_return()` so equal troughs keep their first timestamp; drop pending `"low"` confirmations before `_confirm()` on any exit from `"low"`, and register `room_watches` when a terminal room confirms late; pass per-room report timestamps to `ThermalModel` (`per_room=True`) so a lagging composite peer never disables freshness checks for other rooms (and skip starting an unverified room at cycle 0); add float tolerance (`1e-9`) in `_BrakePeriod.add()` so equal prices report zero fake cheap minutes. Keep active regulation, comfort weights, safety guards, settings, and `beta.10` rollback unchanged.
+
+---
+
 ## [3.7.0-beta.7] — Preserve idle cooling and natural restarts across brine-pump pre-starts
 
 - Add a bounded transitional `"starting"` state (`run_prerequisite_prestart`) in `telemetry.assess_plant_state()` when `run_prerequisite` (e.g., brine pump) turns on with a healthy reporting power meter (including live single-phase pre-start pulses alongside quiet-zero phases), strictly without certifying idle or attributing electrical energy during the transition. Keep invalid `run_prerequisite`, missing/stale power, DHW valve, and auxiliary heat strictly blocked as `unknown_meter` / `unknown`.

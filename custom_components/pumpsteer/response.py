@@ -355,6 +355,7 @@ class ResponseHistory:
         self.low_since = None
         self.pending_start = None
         self.restart_origin = None
+        self.restart_long_idle = False
         self.partial_taper = False
         self.proposal = None
         self.covered = False
@@ -492,7 +493,8 @@ class ResponseHistory:
         # A late unchanged report confirms only that channel, at the time
         # of receipt. A changed value cannot reconstruct an earlier endpoint.
         for token, waiting in list(self.pending.items()):
-            for k, (value, track) in list(waiting.items()):
+            for k, item in list(waiting.items()):
+                value, track, rt = item
                 if reports.get(k, 0) <= token[1] and rooms[k] == value:
                     continue
                 del waiting[k]
@@ -504,16 +506,32 @@ class ResponseHistory:
                         if (e.kind, e.start) == token:
                             e.path = []
                     continue
+                active_e = self.active.get(token[0])
+                is_active = active_e is not None and active_e.start == token[1]
                 for e in [*self.events, *self.active.values()]:
                     if (e.kind, e.start) != token:
                         continue
-                    e.rooms[self.room_ids[k]] = dict(track, c=track["c"].copy())
+                    rid = self.room_ids[k]
+                    r_copy = dict(track, c=track["c"].copy())
                     if e.target is not None:
-                        e.rooms[self.room_ids[k]]["o"] = round(rooms[k] - e.target, 4)
+                        r_copy["o"] = round(rooms[k] - e.target, 4)
+                    e.rooms[rid] = r_copy
                     e.checked = len(e.rooms) == len(rooms) and all(
                         len(r["c"]) == len(e.changes) for r in e.rooms.values()
                     )
                     e.confirmed_at = t
+                    if (
+                        not is_active
+                        and e in self.events
+                        and e.kind in ("release", "high")
+                        and rid not in self.room_watches
+                    ):
+                        max_drop = r_copy.get("ld", r_copy.get("d", 0))
+                        below = rt is not None and r_copy["s"] - max_drop < rt
+                        if (max_drop > 0 and "r" not in r_copy) or (
+                            below and "rt" not in r_copy
+                        ):
+                            self.room_watches[rid] = (e, rt)
                     self._invalidate()
             if not waiting:
                 del self.pending[token]
@@ -546,7 +564,10 @@ class ResponseHistory:
                 # A subsequent start can be scored, but the same return to
                 # target must not be credited to two heating cycles.
                 e.target = None
-            e.long_idle = self.low_since is not None and t - self.low_since >= 45 * 60
+            e.long_idle = bool(
+                self.restart_long_idle
+                or (self.low_since is not None and t - self.low_since >= 45 * 60)
+            )
         if kind == "release" and e.gradient >= MIN_DELTA_T_C:
             # Compare a separate long-idle estimate at actual releases.
             # It is never a substitute for verified HEPS outcomes.
@@ -624,13 +645,14 @@ class ResponseHistory:
             return
         if e.path:
             self._minimum_path(e, minutes, rooms, self.room_ids)
-        if e.indoor - indoor > e.drop + 1e-6:
-            e.drop = round(e.indoor - indoor, 4)
+        house_drop = round(e.indoor - indoor, 4)
+        if house_drop > e.drop:
+            e.drop = house_drop
             e.bottom = round(minutes, 2)
             e.recovered = e.return_min = None
         for k, r in list(e._tracks.items()):
             val = rooms[k]
-            drop = round(e._rooms[k] - val, 4)
+            drop = round(r["s"] - val, 4)
             if e.kind == "low" and (
                 r.get("d", 0) - drop > MAX_INTRA_WARMING_C + 1e-6
                 or val - self.outdoor < MIN_DELTA_T_C
@@ -681,7 +703,11 @@ class ResponseHistory:
         for k, r in e._tracks.items():
             r["c"].append(round(rooms[k] - e._rooms[k], 4))
             if reports is not None and reports[k] <= e.start:
-                waiting[k] = (rooms[k], r)
+                waiting[k] = (
+                    rooms[k],
+                    r,
+                    e._room_targets.get(k, e._room_target),
+                )
                 continue
             if e.target is not None:
                 r["o"] = round(rooms[k] - e.target, 4)
@@ -773,7 +799,7 @@ class ResponseHistory:
                 minutes = (t - e.start) / 60
                 changed = False
                 late_drop = round(r["s"] - val, 4)
-                if late_drop > r.get("ld", r.get("d", 0)) + 1e-6:
+                if late_drop > r.get("ld", r.get("d", 0)):
                     # Keep scored 2h drop/bottom frozen; follow deeper trough
                     # (including first post-horizon dip) for recovery timing.
                     r["ld"] = late_drop
@@ -789,13 +815,19 @@ class ResponseHistory:
         if not self.watch:
             return
         minutes = (t - self.watch.start) / 60
-        if indoor < self.watch_low:
+        cur_drop = (
+            self.watch.late_drop
+            if self.watch.late_drop is not None
+            else self.watch.drop
+        )
+        late_drop = round(self.watch.indoor - indoor, 4)
+        if late_drop > cur_drop:
             # Keep the scored minimum frozen, time recovery from the
             # later trough if cooling continues beyond the horizon.
             self.watch_low = indoor
             self.watch.confirmed_at = t
             self.watch.late_min = round(minutes, 2)
-            self.watch.late_drop = round(self.watch.indoor - indoor, 4)
+            self.watch.late_drop = late_drop
             self._summary = None
         if indoor >= self.watch.target and (
             reports is None or all(reports[k] > self.watch.start for k in rooms)
@@ -824,38 +856,54 @@ class ResponseHistory:
             # Silent/stale meter: close load-dependent segments without fabricating
             # a stop or restart, and keep temperature tracking (pi/release/watch) alive.
             self._close_low("low_short_events")
+            self._drop_pending_low()
             self.active.pop("high", None)
             self.low_since = None
             self.pending_start = None
             self.restart_origin = None
+            self.restart_long_idle = False
             return
         if load == "low":
+            active_high = self.active.get("high")
+            if (
+                active_high is not None
+                and not active_high.changes
+                and t - active_high.start < _MAX_PRESTART_SECONDS
+            ):
+                # Discard a brief unconfirmed threshold pulse when returning to idle.
+                self.active.pop("high", None)
             self.low_since = t
             self.pending_start = None
             self.restart_origin = None
+            self.restart_long_idle = False
             self._start("low", t, indoor, outdoor, target, rooms)
         elif load == "starting":
-            # Brine-pump pre-start or brief pulse: close idle cleanly without
-            # borrowing the uncertain transitional reading, and keep one bounded
-            # restart marker across brief low/high bounces.
+            # Brine-pump pre-start, brief bounce, or post-run tail.
+            # Close idle without borrowing the uncertain reading; preserve verified
+            # long-idle state across pre-starts and leave established "high" running.
             self._close_low("low_short_events")
             self._drop_pending_low()
-            self.low_since = None
             if previous_load == "low":
+                self.restart_long_idle = (
+                    self.low_since is not None and t - self.low_since >= 45 * 60
+                )
                 self.pending_start = t
                 self.restart_origin = t
             else:
-                active_high = self.active.pop("high", None)
+                active_high = self.active.get("high")
                 if (
                     active_high is not None
                     and not active_high.changes
                     and self.restart_origin is not None
                     and 0 < t - self.restart_origin <= _MAX_PRESTART_SECONDS
                 ):
+                    self.active.pop("high", None)
                     self.pending_start = self.restart_origin
                 else:
                     self.pending_start = None
                     self.restart_origin = None
+                    self.restart_long_idle = False
+            self.low_since = None
         else:
             ended = self.active.get("low")
             # At an exact boundary the reading closes the old interval for every
@@ -872,6 +920,9 @@ class ResponseHistory:
             self._drop_pending_low()
             if load == "high" and "high" not in self.active:
                 if previous_load == "low":
+                    self.restart_long_idle = (
+                        self.low_since is not None and t - self.low_since >= 45 * 60
+                    )
                     self.restart_origin = t
                     self._start("high", t, indoor, outdoor, target, rooms)
                 elif (
@@ -882,8 +933,10 @@ class ResponseHistory:
                     self._start("high", t, indoor, outdoor, target, rooms)
                 else:
                     self.restart_origin = None
-            elif load != "high":
+                    self.restart_long_idle = False
+            else:
                 self.restart_origin = None
+                self.restart_long_idle = False
             self.pending_start = None
             self.low_since = None
 
@@ -951,6 +1004,8 @@ class ResponseHistory:
         ):
             self.interrupt()
             return
+        if braking or load != "low":
+            self._drop_pending_low()
         self._confirm(t, reports or {}, rooms)
         self._assess(indoor, outdoor)
         prev = self.previous
@@ -1000,6 +1055,7 @@ class ResponseHistory:
             self.low_since = None
             self.pending_start = None
             self.restart_origin = None
+            self.restart_long_idle = False
             if load == "low":
                 # Clean braking idle feeds ThermalModel; ResponseHistory keeps
                 # braking ("release") and non-braking ("low") strictly separated.

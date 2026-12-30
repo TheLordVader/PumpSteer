@@ -967,7 +967,7 @@ class PumpSteerSensor(RestoreEntity):
         except Exception:  # noqa: BLE001 — passive observation must never break live control
             _LOGGER.debug("Plant assessment failed; failing closed", exc_info=True)
             plant = telemetry.PlantState(
-                "unknown_meter", False, None, False, True, "assessment_error"
+                "unknown", True, None, False, True, "assessment_error"
             )
         if self._update_in_progress:
             self._cycle_plant_state = (now, plant)
@@ -1021,7 +1021,7 @@ class PumpSteerSensor(RestoreEntity):
             basis = "commanded_brake"
         cycle = self._temperature_cycle
         room_ids: Dict[str, str] = {}
-        room_reports: Optional[Dict[str, float]] = None
+        room_reports: Optional[Dict[str, Optional[float]]] = None
         if cycle is not None:
             room_ids, _ = room_identities(self.hass, cycle)
             self._thermal_model.set_active_rooms(room_ids)
@@ -1039,7 +1039,7 @@ class PumpSteerSensor(RestoreEntity):
                 outdoor=False,
                 require_age=True,
             )
-            room_reports = observation_reports(self.hass, cycle, cutoff)
+            room_reports = observation_reports(self.hass, cycle, cutoff, per_room=True)
         if active and self._control_strategy == STRATEGY_BASE:
             _, solar_wm2 = self._current_solar_wm2(cfg, now)
             if self._get_external_heat_sources(cfg):
@@ -1730,6 +1730,9 @@ class PumpSteerSensor(RestoreEntity):
             current_slot=current_slot,
             preheat_dt_seconds=preheat_dt_seconds,
         )
+        if self._temperature_cycle is not None:
+            rids, _ = room_identities(self.hass, self._temperature_cycle)
+            self._thermal_model.set_active_rooms(rids)
         result = evaluate_control_step(self, ctx, strategy=strategy, resumed=resumed)
         await self._set_state(
             result.fake_temp,
