@@ -79,10 +79,20 @@ def test_run_prerequisite_corroborates_quiet_zero_phases_only_with_meter():
     assert ok.load == "low" and ok.confirmed_idle is True
     assert ok.reason == "verified_idle"
 
-    # Conflicting run_prerequisite=on blocks low-load classification.
+    # Active run_prerequisite=on with a healthy reporting meter enters bounded
+    # transitional "starting" (never idle, never silent-meter conflict).
     states["kb"] = _st("on", "", age_s=10)
-    conflict = assess_plant_state(hass, cfg, NOW)
-    assert conflict.load == "unknown_meter" and conflict.confirmed_idle is False
+    prestart = assess_plant_state(hass, cfg, NOW)
+    assert (
+        prestart.load == "starting"
+        and prestart.confirmed_idle is False
+        and prestart.reason == "run_prerequisite_prestart"
+    )
+
+    # Invalid/unavailable run_prerequisite still fails closed to unknown_meter.
+    states["kb"] = _st("unavailable", "", age_s=10)
+    invalid = assess_plant_state(hass, cfg, NOW)
+    assert invalid.load == "unknown_meter" and invalid.confirmed_idle is False
 
     # run_prerequisite alone without power meter or compressor stays Tier-0 (None).
     tier0 = assess_plant_state(

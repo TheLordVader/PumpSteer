@@ -35,6 +35,7 @@ _WINDOW = 30 * _DAY
 _SEASON = 180 * _DAY
 _HORIZONS = (15, 30, 60, 90, 120)
 _LIMIT = 30
+_MAX_PRESTART_SECONDS = 300
 _KINDS = ("low", "high", "release", "pi")
 _PI_LIMIT = 72  # retain recent consecutive hours and independent days separately
 
@@ -352,6 +353,8 @@ class ResponseHistory:
         self._weather = None
         self.ledger = None
         self.low_since = None
+        self.pending_start = None
+        self.restart_origin = None
         self.partial_taper = False
         self.proposal = None
         self.covered = False
@@ -823,10 +826,36 @@ class ResponseHistory:
             self._close_low("low_short_events")
             self.active.pop("high", None)
             self.low_since = None
+            self.pending_start = None
+            self.restart_origin = None
             return
         if load == "low":
             self.low_since = t
+            self.pending_start = None
+            self.restart_origin = None
             self._start("low", t, indoor, outdoor, target, rooms)
+        elif load == "starting":
+            # Brine-pump pre-start or brief pulse: close idle cleanly without
+            # borrowing the uncertain transitional reading, and keep one bounded
+            # restart marker across brief low/high bounces.
+            self._close_low("low_short_events")
+            self._drop_pending_low()
+            self.low_since = None
+            if previous_load == "low":
+                self.pending_start = t
+                self.restart_origin = t
+            else:
+                active_high = self.active.pop("high", None)
+                if (
+                    active_high is not None
+                    and not active_high.changes
+                    and self.restart_origin is not None
+                    and 0 < t - self.restart_origin <= _MAX_PRESTART_SECONDS
+                ):
+                    self.pending_start = self.restart_origin
+                else:
+                    self.pending_start = None
+                    self.restart_origin = None
         else:
             ended = self.active.get("low")
             # At an exact boundary the reading closes the old interval for every
@@ -841,8 +870,21 @@ class ResponseHistory:
                 self._advance(ended, t, indoor, rooms, reports, indoor_report)
             self._close_low("low_short_events")
             self._drop_pending_low()
-            if load == "high" and previous_load == "low" and "high" not in self.active:
-                self._start("high", t, indoor, outdoor, target, rooms)
+            if load == "high" and "high" not in self.active:
+                if previous_load == "low":
+                    self.restart_origin = t
+                    self._start("high", t, indoor, outdoor, target, rooms)
+                elif (
+                    previous_load == "starting"
+                    and self.pending_start is not None
+                    and 0 < t - self.pending_start <= _MAX_PRESTART_SECONDS
+                ):
+                    self._start("high", t, indoor, outdoor, target, rooms)
+                else:
+                    self.restart_origin = None
+            elif load != "high":
+                self.restart_origin = None
+            self.pending_start = None
             self.low_since = None
 
     def observe(
@@ -887,7 +929,7 @@ class ResponseHistory:
                 self._reset_diag()
             self.context = context
             self.key = key
-        if load in ("low", "high", "unknown_meter"):
+        if load in ("low", "starting", "high", "unknown_meter"):
             self._low_diag["has_load_telemetry"] = True
         if load == "unknown_meter":
             self._low_diag["meter_silent_steps"] += 1
@@ -936,7 +978,7 @@ class ResponseHistory:
                 indoor,
                 braking,
                 tariff,
-                None if load == "unknown_meter" else power_kw,
+                None if load in ("unknown_meter", "starting") else power_kw,
             )
         if self.partial_taper:
             # Boot or data gap inside a ramp: the decision time is unknown.
@@ -956,6 +998,8 @@ class ResponseHistory:
             self._close_low("low_short_events")
             self._drop_pending_low()
             self.low_since = None
+            self.pending_start = None
+            self.restart_origin = None
             if load == "low":
                 # Clean braking idle feeds ThermalModel; ResponseHistory keeps
                 # braking ("release") and non-braking ("low") strictly separated.

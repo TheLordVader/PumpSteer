@@ -137,6 +137,7 @@ def test_finding2_real_read_inputs_weight_switch_and_sensor_swap():
     s = NS(
         hass=hass,
         _entry_options=lambda: cfg,
+        _assess_plant=lambda c, n: telemetry.assess_plant_state(hass, c, n),
         _get_external_heat_sources=lambda c: [],
         _external_heat=NS(awaiting_observations=False),
         _current_solar_wm2=lambda c, n: (None, None),

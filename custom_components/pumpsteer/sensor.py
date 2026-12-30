@@ -242,6 +242,7 @@ class PumpSteerSensor(RestoreEntity):
         # Thermal Learning is observational and cannot change control output.
         self._thermal_learning_active: bool = False
         self._thermal_learning_reason: str = "not_evaluated"
+        self._cycle_plant_state: Optional[Tuple[datetime, telemetry.PlantState]] = None
         from .forecast import WeatherCache
 
         self._weather_cache = WeatherCache()
@@ -956,6 +957,22 @@ class PumpSteerSensor(RestoreEntity):
             "thermal_learning_reason": self._thermal_learning_reason,
         }
 
+    def _assess_plant(self, cfg: Dict[str, Any], now: datetime) -> telemetry.PlantState:
+        """Assess plant state once per update cycle while keeping direct calls fresh."""
+        cached = self._cycle_plant_state
+        if cached is not None and cached[0] == now:
+            return cached[1]
+        try:
+            plant = telemetry.assess_plant_state(self.hass, cfg, now)
+        except Exception:  # noqa: BLE001 — passive observation must never break live control
+            _LOGGER.debug("Plant assessment failed; failing closed", exc_info=True)
+            plant = telemetry.PlantState(
+                "unknown_meter", False, None, False, True, "assessment_error"
+            )
+        if self._update_in_progress:
+            self._cycle_plant_state = (now, plant)
+        return plant
+
     def _update_thermal_learning(
         self,
         *,
@@ -976,7 +993,7 @@ class PumpSteerSensor(RestoreEntity):
         """Observe clean idle cooling using shared assess_plant_state()."""
         del target_temp, fake_temp
         cfg = self._entry_options()
-        plant = telemetry.assess_plant_state(self.hass, cfg, now)
+        plant = self._assess_plant(cfg, now)
         if plant.disturbed:
             self._thermal_model.cancel_segment("heatpump_disturbance")
             self._thermal_learning_active = False
@@ -987,6 +1004,9 @@ class PumpSteerSensor(RestoreEntity):
             if plant.load == "unknown_meter":
                 self._thermal_model.cancel_segment("heatpump_unknown")
                 active, reason = False, "heatpump_unknown"
+            elif plant.load == "starting":
+                # Preserve already-verified idle cooling up to its last safe sample.
+                active, reason = False, plant.reason
             elif idle_driven:
                 cool_enough = (
                     summer_threshold is None or outdoor <= summer_threshold - 2.0
@@ -1503,6 +1523,7 @@ class PumpSteerSensor(RestoreEntity):
         try:
             while True:
                 self._options_update_pending = False
+                self._cycle_plant_state = None
                 self._clear_input_temperatures()
                 try:
                     if self._temperature_unloaded or not getattr(
@@ -1545,6 +1566,7 @@ class PumpSteerSensor(RestoreEntity):
             self._clear_input_temperatures()
             raise
         finally:
+            self._cycle_plant_state = None
             self._update_in_progress = False
             async_dispatcher_send(self.hass, self._input_temperature_signal)
 
@@ -2041,7 +2063,8 @@ class PumpSteerSensor(RestoreEntity):
         if solar is not None and solar >= SOLAR_DOWNWEIGHT_WM2:
             self._response.interrupt()
             return
-        load, disturbed, power_kw = telemetry.classify_load(self.hass, cfg, now)
+        plant = self._assess_plant(cfg, now)
+        load, disturbed, power_kw = plant.load, plant.disturbed, plant.power_kw
         target = extra.get("target_temperature")
         heps = self._control_strategy == STRATEGY_HEPS
         # Weight-independent physical key: changing comfort weights (e.g.

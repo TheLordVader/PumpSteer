@@ -15,6 +15,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.7.0-beta.7] — Preserve idle cooling and natural restarts across brine-pump pre-starts
+
+- Add a bounded transitional `"starting"` state (`run_prerequisite_prestart`) in `telemetry.assess_plant_state()` when `run_prerequisite` (e.g., brine pump) turns on with a healthy reporting power meter (including live single-phase pre-start pulses alongside quiet-zero phases), strictly without certifying idle or attributing electrical energy during the transition. Keep invalid `run_prerequisite`, missing/stale power, DHW valve, and auxiliary heat strictly blocked as `unknown_meter` / `unknown`.
+- Evaluate `assess_plant_state()` once per `async_update()` cycle via `_assess_plant()` while keeping direct calls outside `async_update()` fresh. On `"starting"`, `sensor._update_thermal_learning()` closes `ThermalModel` normally instead of calling `cancel_segment()`, preserving verified idle cooling up to its last safe sample.
+- Track bounded pre-start continuity (`_MAX_PRESTART_SECONDS = 300`) in `ResponseHistory._transition()` so both `low → starting → high` and brief pulse bounces (`low → starting → high (250 W) → starting (240 W) → high (1 400 W)`) record exactly one natural restart without double-counting, while stuck pre-starts, KB post-runs, false alarms, DHW, auxiliary heat, and power outages never create false restarts. Keep active PI, HEPS, safety guards, settings, and `beta.10` rollback unchanged.
+
+---
+
 ## [3.7.0-beta.6] — Unified plant assessment, weight-independent selection, 30-min cooling observations, and recovery fixes
 
 - Add unified `PlantState` / `assess_plant_state()` in `telemetry.py` shared by `ThermalModel` and `ResponseHistory`. Accept exact numeric `0.0` (with valid auxiliary units such as `%`, `W`, `kW`, `A`) as inactive while rejecting any positive, negative, non-finite, or invalid auxiliary value. Support optional `run_prerequisite` (e.g., brine pump) strictly for idle corroboration and conflict detection alongside a power meter — never as a standalone compressor clock.

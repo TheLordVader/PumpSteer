@@ -71,7 +71,14 @@ def read_state_timing(
 
 
 def recent_witness(
-    hass, entity_id, now, *, power=False, confirmed_idle=False, low_load_only=False
+    hass,
+    entity_id,
+    now,
+    *,
+    power=False,
+    confirmed_idle=False,
+    low_load_only=False,
+    prestart=False,
 ):
     """An event-driven sum can be unchanged while its channels report."""
     state, age, _, valid = read_state_timing(hass, entity_id, now, None)
@@ -92,7 +99,7 @@ def recent_witness(
             return False
         if elapsed <= MAX_SAMPLE_GAP_SECONDS:
             live = True
-        elif watts == 0 and (confirmed_idle or low_load_only):
+        elif watts == 0 and (confirmed_idle or low_load_only or prestart):
             quiet_zero = True
         else:
             # Neither a changing sum nor a silence policy proves that
@@ -108,10 +115,14 @@ def recent_witness(
     consistent = abs(reported - total) <= max(50.0, 0.15 * max(reported, total))
     if not consistent:
         return False
+    if prestart and quiet_zero:
+        # Allow a live single-phase pre-start pulse alongside quiet zeros only
+        # for the transitional "starting" state, never for steady low/high load.
+        return live and reported > 0 and total > 0
     if low_load_only and quiet_zero and not confirmed_idle:
         # A live non-zero channel can support descriptive low-load data
         # alongside quiet zeros. It cannot certify compressor standstill.
-        return 0 < reported < limit and 0 < total < limit
+        return live and 0 < reported < limit and 0 < total < limit
     return live and (total >= limit) == (reported >= limit)
 
 
@@ -190,7 +201,9 @@ _AUX_NUMERIC_UNITS = ("", "%", "w", "kw", "a", "step", "steps")
 class PlantState:
     """Unified passive plant assessment shared by ThermalModel and ResponseHistory."""
 
-    load: Optional[str]  # None | "low" | "high" | "unknown_meter" | "unknown"
+    load: Optional[
+        str
+    ]  # None | "low" | "starting" | "high" | "unknown_meter" | "unknown"
     disturbed: bool
     power_kw: Optional[float]
     confirmed_idle: bool
@@ -253,7 +266,7 @@ def assess_plant_state(hass: Any, cfg: Dict[str, Any], now: datetime) -> PlantSt
             prereq_on = True
         else:
             prereq_off = True
-    idle_witness = (running is False) or prereq_off
+    idle_witness = (not prereq_on) and ((running is False) or prereq_off)
 
     if meter:
         if power is None:
@@ -265,14 +278,14 @@ def assess_plant_state(hass: Any, cfg: Dict[str, Any], now: datetime) -> PlantSt
             return PlantState(
                 "unknown_meter", False, None, False, True, "compressor_mismatch"
             )
-        if not high and prereq_eid and (prereq_on or prereq_invalid):
+        if not high and prereq_eid and prereq_invalid:
             return PlantState(
                 "unknown_meter",
                 False,
                 None,
                 False,
                 True,
-                "run_prerequisite_conflict",
+                "run_prerequisite_invalid",
             )
         strict_ok = recent_witness(
             hass,
@@ -282,6 +295,27 @@ def assess_plant_state(hass: Any, cfg: Dict[str, Any], now: datetime) -> PlantSt
             confirmed_idle=idle_witness,
             low_load_only=False,
         )
+        if high and strict_ok:
+            return PlantState("high", False, power, False, True, "active_load")
+        if prereq_eid and prereq_on:
+            prestart_ok = strict_ok or recent_witness(
+                hass,
+                meter,
+                now,
+                power=True,
+                confirmed_idle=False,
+                prestart=True,
+            )
+            if prestart_ok:
+                return PlantState(
+                    "starting",
+                    False,
+                    power,
+                    False,
+                    True,
+                    "run_prerequisite_prestart",
+                )
+            return PlantState("unknown_meter", False, None, False, True, "meter_stale")
         desc_ok = strict_ok or (
             not high
             and recent_witness(
