@@ -85,7 +85,7 @@ class _Event:
         return replace(
             self,
             changes=self.changes.copy(),
-            path=[row.copy() for row in self.path] if self.checked else [],
+            path=[row.copy() for row in self.path],
             rooms={
                 k: (
                     {
@@ -116,7 +116,11 @@ class _Event:
             "return_min",
             "trend",
         ):
-            if data[name] is None or data[name] in ([], {}):
+            if (
+                data[name] is None
+                or data[name] in ([], {})
+                or (name == "path" and not self.checked)
+            ):
                 del data[name]
         if self.method == "gradient":
             del data["method"]
@@ -233,7 +237,8 @@ class _Event:
                     (isinstance(v, list) and len(v) == 2 and all(number(x) for x in v))
                     or (
                         isinstance(v, dict)
-                        and set(v) <= {"s", "c", "d", "b", "r", "rt", "o", "p", "m"}
+                        and set(v)
+                        <= {"s", "c", "d", "b", "lb", "ld", "r", "rt", "o", "p", "m"}
                         and (
                             "c" not in v
                             or (
@@ -244,9 +249,22 @@ class _Event:
                         )
                         and all(
                             number(v[rk])
-                            for rk in ("s", "d", "b", "r", "rt", "o", "p", "m")
+                            for rk in (
+                                "s",
+                                "d",
+                                "b",
+                                "lb",
+                                "ld",
+                                "r",
+                                "rt",
+                                "o",
+                                "p",
+                                "m",
+                            )
                             if rk in v
                         )
+                        and ("lb" not in v or v["lb"] >= v.get("b", 0))
+                        and ("ld" not in v or v["ld"] >= v.get("d", 0))
                     )
                 )
                 for k, v in self.rooms.items()
@@ -295,8 +313,25 @@ class ResponseHistory:
         self.context = None
         self.quality = {"verified": 0}
         self.natural = {}
+        self._reset_diag()
         self._invalidate()
+        self.active = {}
         self.interrupt()
+
+    def _reset_diag(self):
+        self._low_diag = {
+            "has_load_telemetry": False,
+            "meter_silent_steps": 0,
+            "low_short_events": 0,
+            "low_disturbed_events": 0,
+            "braking_low_steps": 0,
+        }
+
+    def _close_low(self, bucket=None):
+        ended = self.active.pop("low", None)
+        if bucket and ended is not None and len(ended.changes) < 3:
+            self._low_diag[bucket] += 1
+        return ended
 
     @property
     def current(self):
@@ -307,11 +342,13 @@ class ResponseHistory:
         )
 
     def interrupt(self):
+        self._close_low("low_disturbed_events")
         self.last = None
         self.previous = None
         self.active = {}
         self.pending = {}
-        self.watch = self.room_watch = None
+        self.watch = None
+        self.room_watches = {}
         self._weather = None
         self.ledger = None
         self.low_since = None
@@ -460,6 +497,9 @@ class ResponseHistory:
                     active = self.active.get(token[0])
                     if active and active.start == token[1]:
                         active._tracks.pop(k, None)
+                    for e in [*self.events, *self.active.values()]:
+                        if (e.kind, e.start) == token:
+                            e.path = []
                     continue
                 for e in [*self.events, *self.active.values()]:
                     if (e.kind, e.start) != token:
@@ -517,6 +557,14 @@ class ResponseHistory:
         self.active[kind] = e
         e._rooms = dict(rooms)
         e._room_target = target
+        e._room_targets = {
+            k: (
+                None
+                if kind == "high" and self.room_ids[k] in self.room_watches
+                else target
+            )
+            for k in rooms
+        }
         history = self._mine(kind)
         e._tracks = {
             k: dict(
@@ -545,12 +593,13 @@ class ResponseHistory:
 
     @staticmethod
     def _return(room, value, minute, target):
-        if not room.get("d"):
+        max_drop = room.get("ld", room.get("d", 0))
+        if not max_drop:
             return False
-        elapsed = round(minute - room["b"], 2)
+        elapsed = round(minute - room.get("lb", room["b"]), 2)
         if value >= room["s"]:
             room.setdefault("r", elapsed)
-        below = target is not None and room["s"] - room["d"] < target
+        below = target is not None and room["s"] - max_drop < target
         if below and value >= target:
             room.setdefault("rt", elapsed)
         return "r" not in room or (below and "rt" not in room)
@@ -591,7 +640,7 @@ class ResponseHistory:
             if e.kind in ("high", "release") and (
                 reports is None or reports[k] > e.start
             ):
-                self._return(r, val, minutes, e._room_target)
+                self._return(r, val, minutes, e._room_targets.get(k, e._room_target))
         if rooms and not e._tracks:
             del self.active[e.kind]
             return
@@ -688,27 +737,49 @@ class ResponseHistory:
                 saved = next(
                     x for x in self.events if x.start == e.start and x.kind == e.kind
                 )
-                self.room_watch = (saved, e._room_target)
+                for k in e._tracks:
+                    rid = self.room_ids[k]
+                    if rid in self.room_watches:
+                        continue
+                    r = saved.rooms.get(rid)
+                    rt = e._room_targets.get(k, e._room_target)
+                    if r and r.get("d"):
+                        below = rt is not None and r["s"] - r.get("ld", r["d"]) < rt
+                        if "r" not in r or (below and "rt" not in r):
+                            self.room_watches[rid] = (saved, rt)
                 if e.below and e.recovered is None and self.watch is None:
                     self.watch = saved
                     self.watch_low = e.indoor - e.drop
 
     def _follow_return(self, t, indoor, rooms, reports):
-        # Room clocks do not extend the aggregate cost period or block PI.
-        if self.room_watch:
-            e, room_target = self.room_watch
-            pending = False
-            for k, val in rooms.items():
-                r = e.rooms.get(self.room_ids[k])
+        # Room clocks are tracked per physical room and never extend the cost period.
+        if self.room_watches:
+            by_rid = {self.room_ids[k]: (k, val) for k, val in rooms.items()}
+            for rid, (e, room_target) in list(self.room_watches.items()):
+                item = by_rid.get(rid)
+                if item is None:
+                    continue
+                k, val = item
+                r = e.rooms.get(rid)
                 if not r or (reports and reports[k] <= e.start):
                     continue
+                minutes = (t - e.start) / 60
+                changed = False
+                if r.get("d"):
+                    late_drop = round(r["s"] - val, 4)
+                    if late_drop > r.get("ld", r["d"]) + 1e-6:
+                        # Keep scored 2h drop/bottom frozen; follow deeper trough
+                        # only for post-horizon recovery timing.
+                        r["ld"] = late_drop
+                        r["lb"] = round(minutes, 2)
+                        changed = True
                 size = len(r)
-                pending |= self._return(r, val, (t - e.start) / 60, room_target)
-                if len(r) != size:
+                pending = self._return(r, val, minutes, room_target)
+                if changed or len(r) != size:
                     e.confirmed_at = t
                     self._summary = None
-            if not pending:
-                self.room_watch = None
+                if not pending:
+                    del self.room_watches[rid]
         if not self.watch:
             return
         minutes = (t - self.watch.start) / 60
@@ -746,7 +817,7 @@ class ResponseHistory:
         if load == "unknown_meter":
             # Silent/stale meter: close load-dependent segments without fabricating
             # a stop or restart, and keep temperature tracking (pi/release/watch) alive.
-            self.active.pop("low", None)
+            self._close_low("low_short_events")
             self.active.pop("high", None)
             self.low_since = None
             return
@@ -755,17 +826,19 @@ class ResponseHistory:
             self._start("low", t, indoor, outdoor, target, rooms)
         else:
             ended = self.active.get("low")
-            # At an exact boundary the reading closes the old interval.
-            # Never borrow a later reading from the new load.
+            # At an exact boundary the reading closes the old interval for every
+            # fresh room. Never borrow later high-load readings for held rooms.
             if (
                 ended
                 and t - ended.start == 60 * _HORIZONS[len(ended.changes)]
                 and rooms.keys() == ended._rooms.keys()
                 and not _localized_heat([x - ended._rooms[k] for k, x in rooms.items()])
-                and (reports is None or all(reports[k] > ended.start for k in rooms))
+                and (reports is None or any(reports[k] > ended.start for k in rooms))
             ):
                 self._advance(ended, t, indoor, rooms, reports, indoor_report)
-            self.active.pop("low", None)
+            ended = self._close_low("low_short_events")
+            if ended:
+                self.pending.pop(("low", ended.start), None)
             if load == "high" and previous_load == "low" and "high" not in self.active:
                 self._start("high", t, indoor, outdoor, target, rooms)
             self.low_since = None
@@ -809,8 +882,13 @@ class ResponseHistory:
                 self._invalidate()
                 self.quality = {"verified": 0}
                 self.natural = {}
+                self._reset_diag()
             self.context = context
             self.key = key
+        if load in ("low", "high", "unknown_meter"):
+            self._low_diag["has_load_telemetry"] = True
+        if load == "unknown_meter":
+            self._low_diag["meter_silent_steps"] += 1
         if any(t - e.start >= _SEASON for e in self.events):
             self.events = [e for e in self.events if t - e.start < _SEASON]
             self._invalidate()
@@ -870,10 +948,15 @@ class ResponseHistory:
                 return
         if braking:
             self.active.pop("pi", None)
-            self.watch = self.room_watch = None
-            self.low_since = None
+            self.watch = None
+            self.room_watches = {}
             self.active.pop("high", None)
-            self.active.pop("low", None)
+            self._close_low("low_short_events")
+            self.low_since = None
+            if load == "low":
+                # Clean braking idle feeds ThermalModel; ResponseHistory keeps
+                # braking ("release") and non-braking ("low") strictly separated.
+                self._low_diag["braking_low_steps"] += 1
             if not was_braking and not requested:
                 self.active.pop("release", None)
                 self.partial_taper = True
@@ -980,6 +1063,7 @@ class ResponseHistory:
         result.update(
             control_benefit=control_benefit,
             partial_brakes=partial_n,
+            cooling_diag=self._low_diag.copy(),
             pi=self.natural.get("pi", {}).copy(),
             cooling=self.natural.get("low", {}).copy(),
             restart=self.natural.get("high", {}).copy(),

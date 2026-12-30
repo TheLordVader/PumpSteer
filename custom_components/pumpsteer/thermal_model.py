@@ -1,26 +1,28 @@
-"""Unified thermal cooling model for PumpSteer.
+"""Unified per-room thermal cooling model for PumpSteer.
 
-Estimates the building's cooling constant ``k`` (1/h) and thermal time constant
-``tau = 1 / k`` (h) solely from uninterrupted, idle cooling segments observed
-during active braking:
-  dT/dt = -k * (T_in - T_out)
+Estimates each physical room sensor's cooling constant ``k_r`` (1/h) and thermal
+time constant ``tau_r = 1 / k_r`` (h) solely from uninterrupted, idle cooling
+segments observed during active braking:
+  dT_r/dt = -k_r * (T_r - T_out)
 
 Key properties:
-- A brief heat-pump pulse (e.g. DHW or a space-heat cycle under a signal cap)
-  restarts the current segment instead of discarding the entire brake block.
-- External heat, strong solar irradiance, stale/missing readings, and tiny
-  indoor-outdoor deltas disqualify or restart the affected segment cleanly.
-- Robust ``k`` uses a weighted median over the last 30 clean sessions, gently
-  shrunk toward the user's ``house_inertia`` prior.
-- Compatible with legacy ``3.5.0-beta.6`` restore payloads
-  (``thermal_clean_sessions_json`` and ``thermal_k_restore``).
+- Physical inertia is learned strictly per physical room sensor. Changing the
+  user's comfort weights never alters learned room or building time constants.
+- Building inertia aggregates learned room rates with equal weight across
+  rooms. A comfort-weighted projection is available on demand without mutating
+  learned physical state.
+- A brief heat-pump pulse restarts the current segment instead of discarding the
+  whole brake block. External heat, strong solar irradiance, stale readings, and
+  cross-room localized heat reject the affected segment cleanly.
+- Compatible with legacy ``3.5.0-beta.6`` / ``3.6.0-beta.10`` restore payloads
+  (``thermal_clean_sessions_json``, ``sessions``, and ``thermal_k_restore``).
 """
 
 from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Mapping, Optional
 
@@ -46,8 +48,8 @@ MAX_CLEAN_SESSIONS: int = 30
 MIN_VALID_SESSIONS: int = 3
 MIN_VALID_CONFIDENCE: float = 0.35
 
-# Bayesian prior weight (equivalent number of clean session-hours)
 _PRIOR_WEIGHT_HOURS: float = 3.0
+_SINGLE_ROOM: str = "_single"
 
 
 def _weighted_median(items: list[tuple[float, float]]) -> float:
@@ -55,16 +57,19 @@ def _weighted_median(items: list[tuple[float, float]]) -> float:
     if not items:
         return DEFAULT_K
     ordered = sorted(items, key=lambda pair: pair[0])
-    total = sum(max(0.0, w) for _, w in ordered)
-    if total <= 0.0:
+    half = sum(max(0.0, w) for _, w in ordered) * 0.5
+    if half <= 0.0:
         return ordered[len(ordered) // 2][0]
     acc = 0.0
-    half = total * 0.5
     for val, w in ordered:
         acc += max(0.0, w)
         if acc >= half:
             return val
     return ordered[-1][0]
+
+
+def _clamp_tau(k: float) -> float:
+    return max(TAU_MIN_HOURS, min(TAU_MAX_HOURS, 1.0 / max(k, 1e-6)))
 
 
 def _localized_heat(rises: list[float]) -> bool:
@@ -82,24 +87,62 @@ def _finite(value: Any) -> Optional[float]:
     return f if math.isfinite(f) else None
 
 
+def _session_confidence(sessions: list["CleanSession"]) -> float:
+    n = len(sessions)
+    if n == 0:
+        return 0.0
+    count_score = min(1.0, n / 6.0)
+    if n < 2:
+        return round(0.35 * count_score, 3)
+    med = _weighted_median([(s.k, s.effective_hours) for s in sessions])
+    devs = sorted(abs(s.k - med) for s in sessions)
+    spread = devs[min(len(devs) - 1, int(0.75 * (len(devs) - 1)))]
+    consistency = max(0.25, min(1.0, 1.0 - (spread / max(med, 1e-6)) * 2.0))
+    return round(min(1.0, count_score * consistency), 3)
+
+
+def _scores_valid(scores: list[tuple[float, float, float]]) -> bool:
+    return len(scores) >= MIN_VALID_SESSIONS - 1 and all(
+        sum(learned) < min(sum(persistent), sum(prior))
+        for learned, persistent, prior in (
+            zip(*scores),
+            zip(*scores[-(MIN_VALID_SESSIONS - 1) :]),
+        )
+    )
+
+
+def _parse_scores(raw: Any, limit: int) -> list[tuple[float, float, float]]:
+    if not isinstance(raw, list) or limit <= 0:
+        return []
+    out: list[tuple[float, float, float]] = []
+    for row in raw[-limit:]:
+        if (
+            isinstance(row, list)
+            and len(row) == 3
+            and all(_finite(v) is not None for v in row)
+            and row[0] >= 0
+            and row[1] > 0
+            and row[2] >= 0
+        ):
+            out.append((float(row[0]), float(row[1]), float(row[2])))
+    return out
+
+
 @dataclass
-class _CleanSegment:
+class _RoomSegment:
     start_ts: float
     last_ts: float
-    start_indoor: float
-    last_indoor: float
+    start_temp: float
+    last_temp: float
+    min_temp: float
+    start_outdoor: float
     last_outdoor: float
-    min_indoor: float
     forecast_k: Optional[float]
     forecast_prior_hours: float
-    start_outdoor: float
     outdoor_area_h: float = 0.0
     indoor_area_h: float = 0.0
     sample_count: int = 1
     solar_downweight_samples: int = 0
-    external_heat_seen: bool = False
-    sensor_starts: dict[str, float] = field(default_factory=dict)
-    sensor_lasts: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -111,7 +154,6 @@ class CleanSession:
     k: float
     delta_t_mean: float
     drop_c: float
-
     weight: float = 1.0
 
     @property
@@ -134,10 +176,9 @@ class CleanSession:
         if not isinstance(row, (list, tuple)):
             return None
         if versioned or len(row) == 5:
-            # Early 3.6 candidates used five fields, including zero for imports.
-            if len(row) != (6 if versioned else 5):
-                return None
-            if any(_finite(v) is None for v in row):
+            if len(row) != (6 if versioned else 5) or any(
+                _finite(v) is None for v in row
+            ):
                 return None
             ts, dur, k, delta, drop = row[:5]
             weight = row[5] if versioned else 1.0
@@ -152,9 +193,11 @@ class CleanSession:
                 return cls(ts, dur, k, delta, drop, weight)
             return None
         # 3.5: k, minutes, weight, drop, telemetry flag, bound flag.
-        if len(row) not in (4, 6) or (len(row) == 6 and row[5]):
-            return None
-        if any(_finite(v) is None for v in row[:4]):
+        if (
+            len(row) not in (4, 6)
+            or (len(row) == 6 and row[5])
+            or any(_finite(v) is None for v in row[:4])
+        ):
             return None
         k, dur, weight, drop = row[:4]
         if (
@@ -170,22 +213,54 @@ class CleanSession:
 
 
 class ThermalModel:
-    """Single clean RC cooling estimator backed by uninterrupted idle segments."""
+    """Per-room clean RC cooling estimator backed by uninterrupted idle segments."""
 
     def __init__(self) -> None:
         self._prior_tau_hours: float = DEFAULT_TAU_HOURS
-        # Legacy archive for downgrade. New observations live only in ResponseHistory.
-        # Forecast UTC epoch, elapsed seconds, initial drop, starting indoor–outdoor
-        # difference, observed and previously predicted cooling rates (°C/h).
         self._outcomes: list[list[float | None]] = []
-        self._sessions: list[CleanSession] = []
+        self._legacy_sessions: list[CleanSession] = []
+        self._room_sessions: dict[str, list[CleanSession]] = {}
+        self._room_scores: dict[str, list[tuple[float, float, float]]] = {}
         self._scores: list[tuple[float, float, float]] = []
-        self._segment: Optional[_CleanSegment] = None
+        self._segments: dict[str, _RoomSegment] = {}
+        self._expected_rooms: set[str] = set()
+        self._segment_ts: Optional[float] = None
         self._external_heat_rejections: int = 0
         self._last_status: str = "observing"
         self._k_cached: float = DEFAULT_K
         self._k_seeded: Optional[float] = None
         self._recompute()
+
+    # ── Internal helpers ─────────────────────────────────────────────────────
+
+    def _active_rooms(self) -> list[str]:
+        return sorted(rid for rid, rows in self._room_sessions.items() if rows)
+
+    def _all_sessions(self) -> list[CleanSession]:
+        rooms = self._active_rooms()
+        if rooms:
+            return [s for rid in rooms for s in self._room_sessions[rid]]
+        return self._legacy_sessions
+
+    def _room_k(self, rid: str) -> Optional[float]:
+        rows = self._room_sessions.get(rid)
+        if not rows:
+            return None
+        return _weighted_median([(s.k, s.effective_hours) for s in rows])
+
+    def _learned_k_and_hours(self) -> tuple[Optional[float], float]:
+        rooms = self._active_rooms()
+        if rooms:
+            ks = [self._room_k(rid) for rid in rooms]
+            hours = [
+                sum(s.effective_hours for s in self._room_sessions[rid])
+                for rid in rooms
+            ]
+            return sum(ks) / len(ks), sum(hours) / len(hours)  # type: ignore[arg-type]
+        if self._legacy_sessions:
+            items = [(s.k, s.effective_hours) for s in self._legacy_sessions]
+            return _weighted_median(items), sum(w for _, w in items)
+        return None, 0.0
 
     # ── Public properties ────────────────────────────────────────────────────
 
@@ -195,7 +270,7 @@ class ThermalModel:
 
     @property
     def tau_hours(self) -> float:
-        return max(TAU_MIN_HOURS, min(TAU_MAX_HOURS, 1.0 / max(self._k_cached, 1e-6)))
+        return _clamp_tau(self._k_cached)
 
     @property
     def tau_prior_hours(self) -> float:
@@ -203,37 +278,25 @@ class ThermalModel:
 
     @property
     def tau_learned_hours(self) -> Optional[float]:
-        if len(self._sessions) < 1:
-            return None
-        w_k = _weighted_median([(s.k, s.effective_hours) for s in self._sessions])
-        return max(TAU_MIN_HOURS, min(TAU_MAX_HOURS, 1.0 / max(w_k, 1e-6)))
+        learned_k, _ = self._learned_k_and_hours()
+        return _clamp_tau(learned_k) if learned_k is not None else None
 
     @property
     def tau_valid(self) -> bool:
-        if len(self._sessions) < MIN_VALID_SESSIONS:
+        sessions = self._all_sessions()
+        if self.clean_session_count < MIN_VALID_SESSIONS or not sessions:
             return False
-        at_bound = sum(
-            1 for s in self._sessions if s.k <= K_MIN * 1.1 or s.k >= K_MAX * 0.90
-        )
-        if at_bound * 2 > len(self._sessions):
+        at_bound = sum(1 for s in sessions if s.k <= K_MIN * 1.1 or s.k >= K_MAX * 0.90)
+        if at_bound * 2 > len(sessions):
             return False
-        # Imported rows inform the estimate, never its forward score.
-        return (
-            self.confidence >= MIN_VALID_CONFIDENCE
-            and len(self._scores) >= MIN_VALID_SESSIONS - 1
-            # A change in the building must not hide behind earlier wins.
-            and all(
-                sum(learned) < min(sum(persistent), sum(prior))
-                for learned, persistent, prior in (
-                    zip(*self._scores),
-                    zip(*self._scores[-(MIN_VALID_SESSIONS - 1) :]),
-                )
-            )
-        )
+        return self.confidence >= MIN_VALID_CONFIDENCE and _scores_valid(self._scores)
 
     @property
     def clean_session_count(self) -> int:
-        return len(self._sessions)
+        rooms = self._active_rooms()
+        if rooms:
+            return max(len(self._room_sessions[rid]) for rid in rooms)
+        return len(self._legacy_sessions)
 
     @property
     def external_heat_rejections(self) -> int:
@@ -245,25 +308,66 @@ class ThermalModel:
 
     @property
     def segment_active(self) -> bool:
-        return self._segment is not None
+        return bool(self._segments)
 
     @property
     def confidence(self) -> float:
-        n = len(self._sessions)
-        if n == 0:
-            return 0.0 if self._k_seeded is None else 0.25
-        count_score = min(1.0, n / 6.0)
-        if n < 2:
-            return round(0.35 * count_score, 3)
-        ks = [s.k for s in self._sessions]
-        med = _weighted_median([(s.k, s.effective_hours) for s in self._sessions])
-        # Upper-quartile absolute deviation ignores 1 extreme outlier in >=4 sessions
-        # while still catching genuinely noisy 3-session sets.
-        devs = sorted(abs(v - med) for v in ks)
-        spread = devs[min(len(devs) - 1, int(0.75 * (len(devs) - 1)))]
-        rel_spread = spread / max(med, 1e-6)
-        consistency = max(0.25, min(1.0, 1.0 - rel_spread * 2.0))
-        return round(min(1.0, count_score * consistency), 3)
+        rooms = self._active_rooms()
+        if rooms:
+            vals = [_session_confidence(self._room_sessions[rid]) for rid in rooms]
+            return round(sum(vals) / len(vals), 3)
+        if self._legacy_sessions:
+            return _session_confidence(self._legacy_sessions)
+        return 0.0 if self._k_seeded is None else 0.25
+
+    def room_tau_hours(self, room_id: str) -> Optional[float]:
+        rk = self._room_k(room_id)
+        return round(_clamp_tau(rk), 2) if rk is not None else None
+
+    def room_summary(self, room_ids: Mapping[str, str]) -> dict[str, dict[str, Any]]:
+        """Return compact weight-independent inertia metrics per physical room."""
+        out: dict[str, dict[str, Any]] = {}
+        for entity_id, rid in room_ids.items():
+            rows = self._room_sessions.get(rid)
+            if not rows:
+                continue
+            rk = self._room_k(rid)
+            scores = self._room_scores.get(rid, [])
+            at_bound = sum(1 for s in rows if s.k <= K_MIN * 1.1 or s.k >= K_MAX * 0.90)
+            conf = _session_confidence(rows)
+            out[entity_id] = {
+                "tau_hours": round(_clamp_tau(rk), 2),  # type: ignore[arg-type]
+                "k": round(rk, 5),  # type: ignore[arg-type]
+                "sessions": len(rows),
+                "confidence_percent": round(conf * 100.0, 1),
+                "valid": (
+                    len(rows) >= MIN_VALID_SESSIONS
+                    and at_bound * 2 <= len(rows)
+                    and conf >= MIN_VALID_CONFIDENCE
+                    and _scores_valid(scores)
+                ),
+            }
+        return out
+
+    def projected_k(
+        self, weights: Mapping[str, float], room_ids: Mapping[str, str]
+    ) -> Optional[float]:
+        """Derive a comfort-weighted cooling rate without mutating physical state."""
+        active = [
+            (float(w), self._room_k(room_ids.get(eid, eid)))
+            for eid, w in weights.items()
+            if w > 0.0
+        ]
+        if not active or any(rk is None for _, rk in active):
+            return None
+        total = sum(w for w, _ in active)
+        return sum(w * rk for w, rk in active) / total  # type: ignore[operator]
+
+    def projected_tau_hours(
+        self, weights: Mapping[str, float], room_ids: Mapping[str, str]
+    ) -> Optional[float]:
+        pk = self.projected_k(weights, room_ids)
+        return round(_clamp_tau(pk), 2) if pk is not None else None
 
     def set_prior_tau_hours(self, tau_hours: float) -> None:
         val = _finite(tau_hours)
@@ -272,6 +376,7 @@ class ThermalModel:
         clamped = max(TAU_MIN_HOURS, min(TAU_MAX_HOURS, val))
         if abs(clamped - self._prior_tau_hours) > 1e-4:
             self._scores.clear()
+            self._room_scores.clear()
             self._prior_tau_hours = clamped
             self._recompute()
 
@@ -279,77 +384,113 @@ class ThermalModel:
 
     def _recompute(self) -> None:
         k_prior = 1.0 / max(TAU_MIN_HOURS, min(TAU_MAX_HOURS, self._prior_tau_hours))
-        if not self._sessions:
+        learned_k, total_hours = self._learned_k_and_hours()
+        if learned_k is None:
             self._k_cached = self._k_seeded if self._k_seeded is not None else k_prior
             return
-        items = [(s.k, s.effective_hours) for s in self._sessions]
-        learned_k = _weighted_median(items)
-        total_hours = sum(w for _, w in items)
         weight_learned = total_hours / (total_hours + _PRIOR_WEIGHT_HOURS)
         blended = (1.0 - weight_learned) * k_prior + weight_learned * learned_k
         self._k_cached = max(K_MIN, min(K_MAX, blended))
 
-    def _close_segment(self) -> None:
-        seg = self._segment
-        self._segment = None
-        if seg is None:
-            return
+    def _close_room(
+        self, rid: str, seg: _RoomSegment
+    ) -> Optional[tuple[float, float, float]]:
         dur_min = (seg.last_ts - seg.start_ts) / 60.0
         if dur_min < MIN_CLEAN_DURATION_MINUTES or seg.sample_count < 2:
-            self._last_status = "too_short"
-            return
-        if seg.external_heat_seen:
-            self._external_heat_rejections += 1
-            self._last_status = "external_heat"
-            return
-        duration_h = dur_min / 60
+            return None
+        duration_h = dur_min / 60.0
         dt_mean = seg.indoor_area_h / duration_h - seg.outdoor_area_h / duration_h
-        drop_c = seg.start_indoor - seg.last_indoor
+        drop_c = seg.start_temp - seg.last_temp
         if dt_mean < MIN_DELTA_T_C or drop_c <= 0.0:
             self._last_status = "no_cooling"
-            return
+            return None
         if dur_min < 90.0 and drop_c < MIN_DROP_SHORT_SESSION_C:
             self._last_status = "below_resolution"
-            return
-        # Mild diffuse solar irradiance (150-250 W/m2) reduces effective weight cleanly.
-        weight = (
-            0.4 if seg.solar_downweight_samples > max(1, seg.sample_count // 3) else 1.0
-        )
-        k_obs = drop_c / ((dur_min / 60.0) * dt_mean)
+            return None
+        k_obs = drop_c / (duration_h * dt_mean)
         if not (K_MIN <= k_obs <= K_MAX):
             self._last_status = "out_of_bounds"
-            return
-        if self._sessions and seg.start_ts < self._sessions[-1].ended_ts:
+            return None
+        prev_rows = self._room_sessions.setdefault(rid, [])
+        if prev_rows and seg.start_ts < prev_rows[-1].ended_ts:
             self._last_status = "overlap"
-            return
+            return None
+        score: Optional[tuple[float, float, float]] = None
         if (
             seg.forecast_k is not None
             and seg.forecast_prior_hours == self._prior_tau_hours
         ):
-            # Freeze both inputs at entry. Evaluate idle decay at the last
-            # observed instant before incorporating this session into k.
-            expected = (seg.start_indoor - seg.start_outdoor) * (
-                -math.expm1(-seg.forecast_k * dur_min / 60)
+            expected = (seg.start_temp - seg.start_outdoor) * (
+                -math.expm1(-seg.forecast_k * duration_h)
             )
-            prior = (seg.start_indoor - seg.start_outdoor) * (
-                -math.expm1(-dur_min / (60 * seg.forecast_prior_hours))
+            prior = (seg.start_temp - seg.start_outdoor) * (
+                -math.expm1(-duration_h / seg.forecast_prior_hours)
             )
-            self._scores.append((abs(expected - drop_c), drop_c, abs(prior - drop_c)))
-            self._scores = self._scores[-MAX_CLEAN_SESSIONS:]
-        self._sessions.append(
+            score = (abs(expected - drop_c), drop_c, abs(prior - drop_c))
+            rscores = self._room_scores.setdefault(rid, [])
+            rscores.append(score)
+            if len(rscores) > MAX_CLEAN_SESSIONS:
+                del rscores[:-MAX_CLEAN_SESSIONS]
+        weight = (
+            0.4 if seg.solar_downweight_samples > max(1, seg.sample_count // 3) else 1.0
+        )
+        prev_rows.append(
             CleanSession(
                 ended_ts=seg.last_ts,
                 duration_minutes=dur_min,
-                weight=weight,
                 k=k_obs,
                 delta_t_mean=dt_mean,
                 drop_c=drop_c,
+                weight=weight,
             )
         )
-        if len(self._sessions) > MAX_CLEAN_SESSIONS:
-            self._sessions = self._sessions[-MAX_CLEAN_SESSIONS:]
-        self._last_status = "clean"
-        self._recompute()
+        if len(prev_rows) > MAX_CLEAN_SESSIONS:
+            del prev_rows[:-MAX_CLEAN_SESSIONS]
+        return score
+
+    def _close_segment(self, *, external_heat: bool = False) -> None:
+        segments = self._segments
+        self._segments = {}
+        self._expected_rooms = set()
+        self._segment_ts = None
+        if not segments:
+            return
+        if external_heat:
+            self._external_heat_rejections += 1
+            self._last_status = "external_heat"
+            return
+        accepted = 0
+        ep_scores: list[tuple[float, float, float]] = []
+        prior_status = self._last_status
+        self._last_status = "too_short"
+        for rid in sorted(segments):
+            score = self._close_room(rid, segments[rid])
+            if rid in self._room_sessions and (
+                self._room_sessions[rid]
+                and self._room_sessions[rid][-1].ended_ts == segments[rid].last_ts
+            ):
+                accepted += 1
+                if score is not None:
+                    ep_scores.append(score)
+        if accepted:
+            if ep_scores:
+                n = len(ep_scores)
+                self._scores.append(
+                    (
+                        sum(s[0] for s in ep_scores) / n,
+                        sum(s[1] for s in ep_scores) / n,
+                        sum(s[2] for s in ep_scores) / n,
+                    )
+                )
+                if len(self._scores) > MAX_CLEAN_SESSIONS:
+                    del self._scores[:-MAX_CLEAN_SESSIONS]
+            self._last_status = "clean"
+            self._recompute()
+        elif self._last_status == "too_short" and prior_status in (
+            "disturbed_warming",
+            "small_delta_t",
+        ):
+            self._last_status = prior_status
 
     def observe(
         self,
@@ -359,33 +500,27 @@ class ThermalModel:
         indoor: float,
         outdoor: float,
         sensor_temps: Optional[Mapping[str, float]] = None,
+        room_ids: Optional[Mapping[str, str]] = None,
         solar_wm2: Optional[float] = None,
         sh_power_kw: Optional[float] = None,
         compressor_on: Optional[bool] = None,
         external_heat_observed: bool = False,
         external_afterheat_observed: bool = False,
     ) -> None:
-        """Feed one control cycle into the unified idle-cooling estimator."""
+        """Feed one control cycle into the per-room idle-cooling estimator."""
         if not (math.isfinite(indoor) and math.isfinite(outdoor)):
             self.cancel_segment("invalid_input")
             return
-
         if not active:
             self._close_segment()
             return
-
         now_ts = now.timestamp()
         if not math.isfinite(now_ts):
             self.cancel_segment("invalid_input")
             return
-
-        # Reject disturbed cycles immediately. Crucially, a brief heat-pump
-        # run ends only the current segment so a fresh clean segment begins
-        # as soon as the compressor goes idle again within the same brake block.
         if external_heat_observed or external_afterheat_observed:
-            if self._segment is not None:
-                self._segment.external_heat_seen = True
-                self._close_segment()
+            if self._segments:
+                self._close_segment(external_heat=True)
             else:
                 self._external_heat_rejections += 1
                 self._last_status = "external_heat"
@@ -401,92 +536,120 @@ class ThermalModel:
             reason = "solar_disturbance"
         elif hp_active:
             reason = "heatpump_active_during_brake"
-        elif indoor - outdoor < MIN_DELTA_T_C:
-            reason = "small_delta_t"
         else:
             reason = None
         if reason:
-            had_segment = self._segment is not None
+            had_seg = bool(self._segments)
             self._close_segment()
-            if not had_segment or self._last_status != "clean":
+            if not had_seg or self._last_status != "clean":
                 self._last_status = reason
             return
 
-        finite_sensors = {
-            str(eid): float(val)
-            for eid, val in (sensor_temps or {}).items()
-            if type(val) in (int, float) and math.isfinite(float(val))
-        }
-        solar_mild = solar_valid and solar_wm2 >= SOLAR_DOWNWEIGHT_WM2
+        # Map finite sensors onto weight-independent physical room IDs.
+        readings: dict[str, float] = {}
+        if sensor_temps:
+            for eid, val in sensor_temps.items():
+                if type(val) in (int, float) and math.isfinite(float(val)):
+                    rid = (
+                        room_ids.get(str(eid), str(eid))
+                        if room_ids is not None
+                        else str(eid)
+                    )
+                    readings[rid] = float(val)
+        if not readings:
+            readings[_SINGLE_ROOM] = float(indoor)
 
-        seg = self._segment
-        if seg is not None and finite_sensors.keys() != seg.sensor_starts.keys():
+        if self._segments and set(readings) != self._expected_rooms:
+            # Restart only when the actual configured sensor set changes.
             self.cancel_segment("temperature_sources_changed")
-            seg = None
-        if seg is not None and now_ts == seg.last_ts:
-            # Duplicate report timestamp: ignore without corrupting duration or means.
+        if self._segment_ts is not None and now_ts == self._segment_ts:
             return
         if (
-            seg is None
-            or (now_ts - seg.last_ts) > MAX_SAMPLE_GAP_SECONDS
-            or now_ts < seg.last_ts
+            self._segment_ts is None
+            or (now_ts - self._segment_ts) > MAX_SAMPLE_GAP_SECONDS
+            or now_ts < self._segment_ts
         ):
-            if seg is not None:
+            if self._segments:
                 self._close_segment()
-            self._segment = _CleanSegment(
-                start_ts=now_ts,
-                last_ts=now_ts,
-                start_indoor=indoor,
-                last_indoor=indoor,
-                last_outdoor=outdoor,
-                min_indoor=indoor,
-                forecast_prior_hours=self._prior_tau_hours,
-                forecast_k=1.0 / tau if (tau := self.tau_learned_hours) else None,
-                start_outdoor=outdoor,
-                solar_downweight_samples=1 if solar_mild else 0,
-                sensor_starts=dict(finite_sensors),
-                sensor_lasts=dict(finite_sensors),
-            )
+            solar_mild = solar_valid and solar_wm2 >= SOLAR_DOWNWEIGHT_WM2
+            self._expected_rooms = set(readings)
+            started = 0
+            for rid, temp in readings.items():
+                if temp - outdoor < MIN_DELTA_T_C:
+                    continue
+                rk = self._room_k(rid)
+                self._segments[rid] = _RoomSegment(
+                    start_ts=now_ts,
+                    last_ts=now_ts,
+                    start_temp=temp,
+                    last_temp=temp,
+                    min_temp=temp,
+                    start_outdoor=outdoor,
+                    last_outdoor=outdoor,
+                    forecast_k=1.0 / _clamp_tau(rk) if rk is not None else None,
+                    forecast_prior_hours=self._prior_tau_hours,
+                    solar_downweight_samples=1 if solar_mild else 0,
+                )
+                started += 1
+            if started:
+                self._segment_ts = now_ts
+            else:
+                self._expected_rooms = set()
+                self._last_status = "small_delta_t"
             return
 
-        # Guard against unconfigured internal heat sources warming a segment mid-flight.
-        seg.min_indoor = min(seg.min_indoor, indoor)
-        if indoor - seg.min_indoor > MAX_INTRA_WARMING_C:
-            self.cancel_segment("disturbed_warming")
-            return
-
-        # Spatial divergence guard across multi-sensor rooms (catches unconfigured stoves).
-        for eid, val in finite_sensors.items():
-            seg.sensor_starts.setdefault(eid, val)
-            seg.sensor_lasts[eid] = val
-        shared_deltas = [
-            seg.sensor_lasts[eid] - seg.sensor_starts[eid]
-            for eid in seg.sensor_lasts
-            if eid in seg.sensor_starts
-        ]
-        if _localized_heat(shared_deltas):
+        # Per-room warming & delta-T isolation, plus cross-room stove guard.
+        deltas = [readings[rid] - seg.start_temp for rid, seg in self._segments.items()]
+        if _localized_heat(deltas):
             self.cancel_segment("localized_heat")
             return
 
-        dt_h = (now_ts - seg.last_ts) / 3600.0
-        seg.indoor_area_h += 0.5 * (seg.last_indoor + indoor) * dt_h
-        seg.outdoor_area_h += 0.5 * (seg.last_outdoor + outdoor) * dt_h
-        seg.last_ts = now_ts
-        seg.last_indoor = indoor
-        seg.last_outdoor = outdoor
-        seg.sample_count += 1
-        if solar_mild:
-            seg.solar_downweight_samples += 1
+        solar_mild = solar_valid and solar_wm2 >= SOLAR_DOWNWEIGHT_WM2
+        dropped_reason: Optional[str] = None
+        for rid, seg in list(self._segments.items()):
+            temp = readings[rid]
+            seg.min_temp = min(seg.min_temp, temp)
+            if temp - seg.min_temp > MAX_INTRA_WARMING_C:
+                del self._segments[rid]
+                dropped_reason = "disturbed_warming"
+                continue
+            if temp - outdoor < MIN_DELTA_T_C:
+                del self._segments[rid]
+                dropped_reason = "small_delta_t"
+                continue
+            dt_h = (now_ts - seg.last_ts) / 3600.0
+            seg.indoor_area_h += 0.5 * (seg.last_temp + temp) * dt_h
+            seg.outdoor_area_h += 0.5 * (seg.last_outdoor + outdoor) * dt_h
+            seg.last_ts = now_ts
+            seg.last_temp = temp
+            seg.last_outdoor = outdoor
+            seg.sample_count += 1
+            if solar_mild:
+                seg.solar_downweight_samples += 1
+
+        if not self._segments:
+            self._segment_ts = None
+            self._expected_rooms = set()
+            if dropped_reason:
+                self._last_status = dropped_reason
+        else:
+            self._segment_ts = now_ts
 
     def cancel_segment(self, reason: str = "interrupted") -> None:
-        """Discard an in-progress segment (e.g. sensor swap or safe mode)."""
-        if self._segment is not None:
-            self._segment = None
+        """Discard in-progress segments (e.g. sensor swap or safe mode)."""
+        if self._segments:
+            self._segments = {}
+            self._expected_rooms = set()
+            self._segment_ts = None
             self._last_status = reason
 
-    # ── Persistence (compatible with beta.6) ─────────────────────────────────
+    # ── Persistence (compatible with beta.6 / beta.10) ───────────────────────
 
     def export_state(self) -> dict[str, Any]:
+        single = self._room_sessions.get(_SINGLE_ROOM)
+        # Preserve legacy weighted sessions verbatim for beta.10 rollback unless
+        # operating in single-sensor mode (where _single IS the physical series).
+        compat_sessions = single if single else self._legacy_sessions
         return {
             "low_load_v1": [row.copy() for row in self._outcomes],
             "thermal_k_restore": round(self._k_cached, 6),
@@ -496,16 +659,27 @@ class ThermalModel:
             "forward_errors": [list(pair) for pair in self._scores],
             "thermal_external_heat_rejections": self._external_heat_rejections,
             "thermal_last_session_status": self._last_status,
-            "sessions": [s.to_row() for s in self._sessions],
+            "sessions": [s.to_row() for s in compat_sessions],
+            "room_sessions": {
+                rid: [s.to_row() for s in rows]
+                for rid, rows in sorted(self._room_sessions.items())
+                if rows
+            },
+            "room_scores": {
+                rid: [list(pair) for pair in rows]
+                for rid, rows in sorted(self._room_scores.items())
+                if rows
+            },
         }
 
     def restore_state(
         self, data: Any, fallback_attrs: Optional[dict[str, Any]] = None
     ) -> None:
-        """Read cooling_v1, or import old observations once without rewriting them."""
+        """Read cooling_v1 (per-room or legacy), or import 3.5 observations once."""
         src = data if isinstance(data, dict) else {}
         attrs = fallback_attrs if isinstance(fallback_attrs, dict) else {}
-        self._segment = None
+        self._segments = {}
+        self._segment_ts = None
         self._outcomes = []
         history = src.get("low_load_v1")
         if isinstance(history, list):
@@ -527,7 +701,25 @@ class ThermalModel:
                     and all(abs(v) < 100 for v in (row[2], row[4], row[5] or 0))
                 ):
                     self._outcomes.append(row.copy())
+
         self._k_seeded = None
+        self._room_sessions = {}
+        self._room_scores = {}
+        self._legacy_sessions = []
+
+        raw_rooms = src.get("room_sessions")
+        if isinstance(raw_rooms, dict):
+            for rid, rrows in raw_rooms.items():
+                if not isinstance(rid, str) or not isinstance(rrows, list):
+                    continue
+                parsed = [
+                    s
+                    for row in rrows
+                    if (s := CleanSession.from_row(row, versioned=True)) is not None
+                ][-MAX_CLEAN_SESSIONS:]
+                if parsed:
+                    self._room_sessions[rid] = parsed
+
         versioned = "sessions" in src
         rows = src.get("sessions")
         if not versioned:
@@ -539,11 +731,15 @@ class ThermalModel:
                 )
             except (TypeError, ValueError):
                 rows = []
-        self._sessions = [
-            session
+        legacy_parsed = [
+            s
             for row in (rows if isinstance(rows, list) else [])
-            if (session := CleanSession.from_row(row, versioned=versioned)) is not None
+            if (s := CleanSession.from_row(row, versioned=versioned)) is not None
         ][-MAX_CLEAN_SESSIONS:]
+        if _SINGLE_ROOM in self._room_sessions:
+            self._legacy_sessions = []
+        else:
+            self._legacy_sessions = legacy_parsed
 
         rej = src.get(
             "thermal_external_heat_rejections",
@@ -566,26 +762,22 @@ class ThermalModel:
         )
         k_valid = src.get("thermal_k_valid", attrs.get("thermal_k_valid"))
         self._scores = []
-        scores = src.get("forward_errors")
         prior = _finite(src.get("validation_prior_hours"))
         if (
-            versioned
-            and self._sessions
-            and isinstance(scores, list)
+            (versioned or self._room_sessions)
             and prior is not None
             and TAU_MIN_HOURS <= prior <= TAU_MAX_HOURS
         ):
             self._prior_tau_hours = prior
-            for row in scores[-len(self._sessions) :]:
-                if (
-                    isinstance(row, list)
-                    and len(row) == 3
-                    and all(_finite(v) is not None for v in row)
-                    and row[0] >= 0
-                    and row[1] > 0
-                    and row[2] >= 0
-                ):
-                    self._scores.append(tuple(row))
+            limit = self.clean_session_count
+            self._scores = _parse_scores(src.get("forward_errors"), limit)
+            raw_rs = src.get("room_scores")
+            if isinstance(raw_rs, dict):
+                for rid, rrows in self._room_sessions.items():
+                    parsed_rs = _parse_scores(raw_rs.get(rid), len(rrows))
+                    if parsed_rs:
+                        self._room_scores[rid] = parsed_rs
+
         if (
             saved_k is not None
             and (k_valid is True or src.get("seeded") is True)

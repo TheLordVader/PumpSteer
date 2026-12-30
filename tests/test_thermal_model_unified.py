@@ -237,8 +237,8 @@ def test_rejects_non_finite_duplicate_and_below_resolution_samples():
     t2 = t0 + timedelta(hours=2)
     model.observe(active=True, now=t2, indoor=20.0, outdoor=0.0)
     model.observe(active=True, now=t2, indoor=19.0, outdoor=0.0)
-    assert model._segment is not None and model._segment.sample_count == 1
-    assert model._segment.last_indoor == 20.0
+    assert "_single" in model._segments and model._segments["_single"].sample_count == 1
+    assert model._segments["_single"].last_temp == 20.0
     model.cancel_segment("done")
 
     # 45 min with tiny 0.06 C quantization drop is rejected as below_resolution

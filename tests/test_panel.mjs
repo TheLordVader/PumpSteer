@@ -1006,3 +1006,26 @@ test("room proof stays passive and a poor forecast is never presented as a perce
     assert.doesNotMatch(body,/572|Warming per hour|Uppvärmning per timme|undefined|NaN/);
   }
 });
+test("weight-independent room inertia, building inertia, and missing-data diagnostics render in sv and en", () => {
+  for (const language of ["sv", "en"]) {
+    const {p} = panel(language);
+    const {body} = p._responseLearning({
+      pi: {verified: 2, reason: "evidence"},
+      low_full: 0,
+      building_inertia: {tau_learned_hours: 56.4, sessions: 4, valid: true, weight_independent: true},
+      cooling_diag: {has_load_telemetry: true, meter_silent_steps: 120, low_short_events: 6, braking_low_steps: 40},
+      rooms: {
+        "sensor.hall": {
+          count: 10,
+          inertia: {tau_hours: 24.5, sessions: 4, confidence_percent: 66.7, valid: true},
+        },
+      },
+    }, true, [{entity_id: "sensor.hall", name: "Hall"}]);
+    assert.match(body, /56[.,]4 h/);
+    assert.match(body, /24[.,]5 h/);
+    assert.match(body, language === "sv" ? /Byggnadens tröghet \(viktoberoende\)/ : /Building inertia \(weight-independent\)/);
+    assert.match(body, language === "sv" ? /Vad som saknas och varför/ : /What is missing and why/);
+    assert.match(body, /120/);
+    assert.doesNotMatch(body, /undefined|NaN/);
+  }
+});

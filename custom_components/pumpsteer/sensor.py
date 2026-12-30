@@ -139,6 +139,23 @@ def _load_json_str(primary: Any, legacy: Any = None) -> Any:
     return json.loads(raw) if isinstance(raw, str) and raw else None
 
 
+def room_identities(hass: Any, inputs: Any) -> tuple[Dict[str, str], Dict[str, float]]:
+    """Map each indoor sensor onto a weight-independent physical room id."""
+    room_ids: Dict[str, str] = {}
+    room_weights: Dict[str, float] = {}
+    for entity, weight, _ in inputs.rows:
+        st = hass.states.get(entity)
+        attrs = getattr(st, "attributes", None) or {}
+        members = attrs.get("source_weights") or sorted(
+            attrs.get("source_temperatures_used") or {}
+        )
+        room_ids[entity] = hashlib.sha256(
+            json.dumps((entity, members), sort_keys=True).encode()
+        ).hexdigest()[:16]
+        room_weights[entity] = float(weight)
+    return room_ids, room_weights
+
+
 class PumpSteerSensor(RestoreEntity):
     """
     PumpSteer heat pump controller.
@@ -986,6 +1003,7 @@ class PumpSteerSensor(RestoreEntity):
                 self._thermal_model.cancel_segment("heatpump_unknown")
                 active, reason = False, "heatpump_unknown"
         cycle = self._temperature_cycle
+        room_ids: Dict[str, str] = {}
         if active and cycle is not None:
             if not cycle.complete_indoor:
                 self._thermal_model.cancel_segment("temperature_sources_changed")
@@ -994,6 +1012,7 @@ class PumpSteerSensor(RestoreEntity):
                 sensor_temps = {
                     eid: temp for eid, _, temp in cycle.rows if temp is not None
                 }
+            room_ids, _ = room_identities(self.hass, cycle)
         if active and self._control_strategy == STRATEGY_BASE:
             _, solar_wm2 = self._current_solar_wm2(cfg, now)
             if self._get_external_heat_sources(cfg):
@@ -1011,6 +1030,7 @@ class PumpSteerSensor(RestoreEntity):
             indoor=indoor,
             outdoor=outdoor,
             sensor_temps=sensor_temps,
+            room_ids=room_ids or None,
             solar_wm2=solar_wm2,
             sh_power_kw=sh_power_kw,
             compressor_on=compressor_on,
@@ -2041,17 +2061,7 @@ class PumpSteerSensor(RestoreEntity):
         )
         # A room keeps its own observations across changes of its share.
         # Composite sensors must still denote the same underlying sources.
-        room_ids = {}
-        room_weights = {}
-        for entity, weight, _ in inputs.rows:
-            attrs = self.hass.states.get(entity).attributes
-            members = attrs.get("source_weights") or sorted(
-                attrs.get("source_temperatures_used") or {}
-            )
-            room_ids[entity] = hashlib.sha256(
-                json.dumps((entity, members), sort_keys=True).encode()
-            ).hexdigest()[:16]
-            room_weights[entity] = float(weight)
+        room_ids, room_weights = room_identities(self.hass, inputs)
         tariff = None
         if (
             self._current_price is not None
@@ -2253,7 +2263,7 @@ class PumpSteerSensor(RestoreEntity):
                 self._observe_response(now, inputs, extra)
             if validated and mode != MODE_SAFE:
                 summary = self._response.summary(now.timestamp())
-                self._attributes["response_detail"] = {
+                detail = {
                     k: summary.pop(k)
                     for k in (
                         "pi",
@@ -2262,9 +2272,29 @@ class PumpSteerSensor(RestoreEntity):
                         "period",
                         "control_benefit",
                         "weighted_release_drop",
+                        "cooling_diag",
                     )
                     if k in summary
                 }
+                room_ids, _ = room_identities(self.hass, inputs)
+                room_inertia = self._thermal_model.room_summary(room_ids)
+                if room_inertia:
+                    rooms_detail = detail.setdefault("rooms", {})
+                    for eid, info in room_inertia.items():
+                        rooms_detail.setdefault(eid, {})["inertia"] = info
+                if self._thermal_model.clean_session_count > 0:
+                    detail["building_inertia"] = {
+                        "tau_hours": round(self._thermal_model.tau_hours, 2),
+                        "tau_learned_hours": (
+                            round(self._thermal_model.tau_learned_hours, 2)
+                            if self._thermal_model.tau_learned_hours is not None
+                            else None
+                        ),
+                        "sessions": self._thermal_model.clean_session_count,
+                        "valid": self._thermal_model.tau_valid,
+                        "weight_independent": True,
+                    }
+                self._attributes["response_detail"] = detail
                 self._attributes["thermal_response"] = summary
         except Exception:
             self._response.interrupt()

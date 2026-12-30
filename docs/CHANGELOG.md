@@ -15,6 +15,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.7.0-beta.5] — Weight-independent per-room thermal inertia, recovery fixes E–H, and cooling diagnostics
+
+- Make `ThermalModel` learn physical cooling rate (`k_r`, `tau_r`) and forward scores strictly per physical room sensor, aggregated with equal weight across rooms. Identical physical room traces now yield identical building inertia across any comfort weights (`60/30/10`, `60/25/15`, `60/20/20`), with optional on-demand comfort-weighted projection and preserved `beta.10` / `3.5` rollback sessions.
+- Fix all four independent review counterexamples (E–H) in `ResponseHistory`: follow deeper post-horizon room minima for recovery timing while keeping scored 2-hour drops frozen; track room return watches per room so one return to setpoint is counted at most once; preserve pending Pareto minimum paths for late unchanged confirmation and re-projection; and keep fresh peers' boundary cooling outcomes intact when another room waits across a `low → high` transition.
+- Surface compact, honest `cooling_diag` reasons, weight-independent per-room and building thermal inertia (`tau_r` / `tau`), and clear passive status inside the expandable Swedish/English Learning view without bloating Recorder state attributes. No change to active PI, HEPS, comfort limits, safety guards, settings, or tariff policy.
+
+---
+
 ## [3.7.0-beta.4] — Room observations and forward validation
 
 - Track low-load temperature changes and late room recovery independently of comfort weights. Restart low-load observation at the first trustworthy reading after a gap.

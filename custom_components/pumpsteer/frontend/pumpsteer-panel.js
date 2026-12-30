@@ -1928,14 +1928,21 @@ class PumpSteerPanel extends HTMLElement {
       tr("Jämför hela timmar utan prisbroms. Även en enda innegivare räcker.", "Compares full hours without price braking. A single room sensor is enough."));
     const entries = Object.entries(r.rooms || {});
     if (entries.length) {
-      let rooms = note(tr("Varje givare följs separat över vanlig drift, avsvalning, återstart och bromssläpp. Erfarenheterna bevaras vid omviktning. Bara den viktade temperaturen reglerar värmen.",
-        "Each sensor is tracked separately across normal operation, cooling, restarts, and brake releases. History is preserved across weight changes. Heating still uses the weighted temperature."));
+      let rooms = note(tr("Varje givare följs separat över vanlig drift, avsvalning, återstart, bromssläpp och byggnadströghet. Erfarenheterna bevaras vid omviktning. Bara den viktade temperaturen reglerar värmen.",
+        "Each sensor is tracked separately across normal operation, cooling, restarts, brake releases, and thermal inertia. History is preserved across weight changes. Heating still uses the weighted temperature."));
       entries.forEach(([id, room], index) => {
         const name = sensors.find(s => s.entity_id === id)?.name || this._hass?.states?.[id]?.attributes?.friendly_name || id;
         const outcomes = q => q?.checked ? stat("Prövade rumsprognoser","Room forecasts checked",q.checked) + errors(q) : "";
         const area = (title, n, value, q) => count(n) || value ?
           "<h3>" + title + "</h3>" + stat("Förlopp","Events",n) + value + outcomes(q) : "";
-        let detail = area(tr("Vanlig drift","Normal operation"),room.count,
+        let detail = "";
+        if (room.inertia && num(room.inertia.tau_hours) !== null) {
+          detail += "<h3>" + tr("Termisk tröghet (viktoberoende)","Thermal inertia (weight-independent)") + "</h3>"
+            + stat("Rummets tidskonstant (τ)","Room time constant (τ)",room.inertia.tau_hours," h",1)
+            + stat("Rena avkylningar","Clean cooling sessions",room.inertia.sessions)
+            + stat("Säkerhet","Confidence",room.inertia.confidence_percent," %",0);
+        }
+        detail += area(tr("Vanlig drift","Normal operation"),room.count,
           change(room.change) + celsius("Avvikelse från dåvarande mål","Difference from target at the time",room.offset),room.pi_eval);
         if (count(room.comparable)) detail += this._stat(tr("Under ekonomigränsen när snittet höll","Below the limit while the average held"),
           count(room.below) + " / " + count(room.comparable));
@@ -1948,17 +1955,37 @@ class PumpSteerPanel extends HTMLElement {
             + time("Tid till lägsta temperatur","Time to minimum",room.release_bottom_min)
             + time("Åter till rummets starttemp","Return to room start temp",room.release_recovery_start_min ?? room.release_recovery_min)
             + time("Åter till börvärde","Return to target",room.release_recovery_target_min),room.release_eval);
-        const summary = count(room.count) + tr(" hela timmar i vanlig drift"," full hours in normal operation");
+        const inertiaHint = room.inertia && num(room.inertia.tau_hours) !== null
+          ? " · τ " + this._fmt(room.inertia.tau_hours,1) + " h" : "";
+        const summary = count(room.count) + tr(" hela timmar i vanlig drift"," full hours in normal operation") + inertiaHint;
         rooms += group("room-" + index,esc(name),summary,detail);
       });
       body += group("rooms",tr("Rum för rum","Room by room"),"",rooms+note(tr("Jämförelsen använder timslut då snittet låg på eller över ekonomigränsen. Återgångstider räknas från rummets minimum. Rumsprognoser räknas per förlopp, husets högst en gång per dygn och område.", "The comparison uses hour endpoints when the weighted average met the economic limit. Returns are timed from the room minimum. Room forecasts count each event, house forecasts at most one per day and category.")));
     }
+    const bi = r.building_inertia;
+    if (bi && num(bi.tau_learned_hours) !== null) {
+      body += group("inertia", tr("Byggnadens tröghet (viktoberoende)","Building inertia (weight-independent)"),
+        "τ " + this._fmt(bi.tau_learned_hours,1) + " h",
+        stat("Lika-viktad tidskonstant (τ)","Equal-weight time constant (τ)",bi.tau_learned_hours," h",1)
+        + stat("Sessioner (max per rum)","Sessions (max per room)",bi.sessions)
+        + this._stat(tr("Kvalificerad tröghetsmodell","Qualified inertia model"), bi.valid ? tr("Ja","Yes") : tr("Nej","No"))
+        + note(tr("Byggs av de enskilda rummens rena avkylningsperioder under broms. Komfortvikter påverkar inte skattningen.", "Built from individual rooms' clean cooling periods during braking. Comfort weights never alter this estimate.")));
+    }
+    const cd = r.cooling_diag;
     if (count(r.low) || count(r.high)) {
       body += track("low",tr("Låg värmeproduktion","Low heat output"),cooling,r.low_full,change(r.low_60)+celsius("Förändring från minut 30 till 90","Change from minute 30 to 90",r.settled_60),
         tr("Tecken på låg last. Kvarvarande värme kan hålla temperaturen uppe.", "Low load inferred from pump data. Residual heat can keep the temperature up."));
       body += track("restart",tr("Naturlig återstart","Natural restart"),restart,r.high_full,change(r.high_60),
         tr("Första timmen efter ökad last. Pumpens elanvändning visar inte hur mycket värme huset har fått.", "First hour after load increases. Power draw alone cannot measure heat delivered."));
     } else body += note(tr("För låg last och återstart behövs sammanhängande underlag från effekt eller kompressorstatus.", "Tracking low load and restarts requires continuous power or compressor evidence."));
+    if (cd && !count(r.low_full)) {
+      const reasons = [];
+      if (!cd.has_load_telemetry) reasons.push(tr("Ingen effekt- eller kompressorgivare rapporterar.", "No power or compressor sensor is reporting."));
+      if (count(cd.meter_silent_steps)) reasons.push(tr("Effektmätaren har varit tyst eller motstridig ("+count(cd.meter_silent_steps)+" steg).", "Power meter was silent or inconsistent ("+count(cd.meter_silent_steps)+" steps)."));
+      if (count(cd.low_short_events)) reasons.push(tr("Kortare låglastperioder än 60 min: "+count(cd.low_short_events)+" st.", "Low-load spells shorter than 60 min: "+count(cd.low_short_events)+"."));
+      if (count(cd.braking_low_steps)) reasons.push(tr("Låglast under prisbroms ("+count(cd.braking_low_steps)+" steg) följs i tröghetsmodellen i stället.", "Low load during braking ("+count(cd.braking_low_steps)+" steps) is tracked in the inertia model instead."));
+      if (reasons.length) body += group("missing", tr("Vad som saknas och varför","What is missing and why"), tr("Låg last: 0 timmar","Low load: 0 hours"), note(reasons.join(" ")));
+    }
     if (heps || count(r.releases))
       body += track("release",tr("Efter prisbroms","After price braking"),r,r.releases,
         celsius("Typiskt fall till minimum","Typical drop to minimum",r.drop)
