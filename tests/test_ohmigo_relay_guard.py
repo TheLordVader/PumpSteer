@@ -415,7 +415,7 @@ def test_idle_guard_keeps_last_verified_write_and_failed_due_write_requires_base
         stamp = await push(None)
         assert ready(stamp)
         clock[0] += timedelta(minutes=3)
-        assert await manager.async_check("periodic") == "awaiting_temperature_output"
+        assert await manager.async_check("periodic") == "healthy"
         assert await push(stamp) == stamp and ready(stamp)
         assert [c[0] for c in hass.services.calls] == ["number", "switch"]
         clock[0] += timedelta(minutes=2)
@@ -672,3 +672,46 @@ def test_unknown_start_requires_live_grid_and_numeric_return(
         assert services == ["number"] and not ready(stamp)
         report("-3", attrs)
         assert not ready(stamp)
+
+
+def test_watchdog_renewal_not_recovery(guarded_output, monkeypatch):
+    hass, _, manager, clock, push, ready = guarded_output
+    sleeps = []
+
+    async def sleep(dt):
+        sleeps.append(dt)
+
+    monkeypatch.setattr(relay_guard.asyncio, "sleep", sleep)
+    changes = []
+    manager.async_add_listener(lambda: changes.append(manager.status))
+
+    async def scenario():
+        stamp = await push(None)
+        assert ready(stamp) and relay_guard._VERIFY_SECONDS in sleeps
+        sleeps.clear()
+        changes.clear()
+        clock[0] += timedelta(minutes=5)
+        assert await manager.async_check("periodic") == "healthy"
+        stamp = await push(stamp)
+        assert ready(stamp) and not sleeps and not changes
+        assert [x[0] for x in hass.services.calls] == ["number", "switch"] * 2
+        clock[0] += timedelta(seconds=900)
+        assert await manager.async_check("periodic") == "awaiting_temperature_output"
+        assert not ready(stamp)
+
+    asyncio.run(scenario())
+
+
+def test_expired_confirmation_requires_full_verification(guarded_output, monkeypatch):
+    _, _, manager, clock, push, ready = guarded_output
+    sleeps = []
+
+    async def sleep(dt):
+        sleeps.append(dt)
+
+    monkeypatch.setattr(relay_guard.asyncio, "sleep", sleep)
+    stamp = asyncio.run(push(None))
+    assert manager.status == "healthy"
+    sleeps.clear()
+    clock[0] += timedelta(minutes=16)
+    assert ready(asyncio.run(push(stamp))) and relay_guard._VERIFY_SECONDS in sleeps

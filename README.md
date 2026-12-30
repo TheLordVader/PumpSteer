@@ -18,6 +18,8 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork candidate review
 
+[3.6.0-beta.11 · Control continuity and passive recovery checks](docs/review/3.6.0-beta.11/README.md)
+
 [3.6.0-beta.3 · Upgrade continuity, thermal inputs and economic audit](docs/review/3.6.0-beta.3/README.md)
 
 [3.6.0-beta.1 · Comfort bands, economic preheat and cleanup](docs/review/3.6.0-beta.1/README.md)

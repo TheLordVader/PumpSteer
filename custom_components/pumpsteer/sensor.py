@@ -31,6 +31,7 @@ from .temperature_inputs import (
     read_inputs,
     report_cutoff,
 )
+from .response import ResponseHistory
 from .thermal_model import SOLAR_DOWNWEIGHT_WM2, ThermalModel
 
 from .const import (
@@ -114,7 +115,7 @@ from .settings import (
     RAMP_SCALE,
     resolve_comfort_band,
 )
-from .utils import safe_float
+from .utils import safe_float, temperature_report_time
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -225,6 +226,7 @@ class PumpSteerSensor(RestoreEntity):
         self._legacy_thermal = {}
         self._legacy_shadow = None
         self._thermal_model = ThermalModel()
+        self._response = ResponseHistory()
         self._external_heat = ExternalHeatTracker()
         self._last_external_heat_state: Optional[ExternalHeatState] = None
         self._external_heat_sources_cache: Optional[
@@ -368,6 +370,7 @@ class PumpSteerSensor(RestoreEntity):
             **self._memory.export_restore(),
             "thermal_model": thermal,
             "cooling_v1": self._thermal_model.export_state(),
+            "response_v1": self._response.export(),
         }
         if self._cold_limit:
             snapshot["cold_limit"] = True
@@ -517,6 +520,9 @@ class PumpSteerSensor(RestoreEntity):
         except Exception:
             self._thermal_model = ThermalModel()
             _LOGGER.warning("Discarded unreadable thermal history", exc_info=True)
+        self._response.restore(
+            data.get("response_v1") if isinstance(data, dict) else None, now.timestamp()
+        )
         for _legacy_attr in (
             "thermal_clean_sessions_json",
             "thermal_k_restore",
@@ -1075,6 +1081,7 @@ class PumpSteerSensor(RestoreEntity):
     ) -> None:
         self._comfort_sample = None
         self._thermal_model.end_low_load()
+        self._response.interrupt()
         self._thermal_model.cancel_segment(reason_code or "safe_mode")
         self._thermal_learning_active = False
         self._external_heat.observe_composition(None)
@@ -1166,6 +1173,18 @@ class PumpSteerSensor(RestoreEntity):
             if self._temperature_cycle.complete_indoor
             else None
         )
+        if (
+            basis
+            and previous_snapshot.get("preheat_off_basis")
+            and not self._preheat_enabled(cfg)
+            and previous_snapshot["preheat_off_basis"]
+            == self._control_basis(
+                {k: v for k, v in cfg.items() if k != "max_preheat_rise_c"},
+                target,
+                aggressiveness,
+            )
+        ):
+            previous_snapshot["control_basis"] = basis
         result = self._memory.try_resume(
             now,
             complete_indoor=self._temperature_cycle.complete_indoor,
@@ -1214,6 +1233,7 @@ class PumpSteerSensor(RestoreEntity):
         )
         if previous and inputs.source_identity != previous.source_identity:
             self._thermal_model.end_low_load()
+            self._response.interrupt()
             self._thermal_model.cancel_segment("temperature_sources_changed")
         self._temperature_cycle = inputs
         return inputs
@@ -1241,7 +1261,39 @@ class PumpSteerSensor(RestoreEntity):
         self._input_temperatures = {}
         self._input_temperature_attributes = {}
 
-    async def _temperature_interrupted(self, cfg) -> None:
+    async def _temperature_interrupted(self, cfg, previous=None) -> None:
+        # A newer valid sample invalidates the grant, not the physical history.
+        # Don't run the controller twice. Publish the last completed result as
+        # unconfirmed until the next regular calculation, not the pending one.
+        cycle = self._temperature_cycle
+        if not self._temperature_unloaded and cycle and self._cfg() == cfg:
+            current = self._read_temperature_inputs(
+                cfg,
+                prefer_backup=cycle.outdoor_entity == cfg.get("outdoor_temp_entity_2"),
+            )
+            if (
+                current.source_identity == cycle.source_identity
+                and current.indoor_composition == cycle.indoor_composition
+                and current.indoor is not None
+                and current.outdoor is not None
+                and (current.indoor, current.outdoor) != (cycle.indoor, cycle.outdoor)
+                and self._attributes.get("mode") != MODE_SAFE
+            ):
+                if previous is not None:
+                    self._state, self._attributes = previous
+                self._attributes = {
+                    **self._attributes,
+                    "temperature_input_status": "interrupted",
+                    "receiver_state": "unverified",
+                }
+                self._input_temperatures = {
+                    "indoor_temperature": current.indoor,
+                    "outdoor_temperature": current.outdoor,
+                }
+                self._input_temperature_attributes = {
+                    "indoor_temperature": current.indoor_attributes
+                }
+                return
         self._comfort_sample = None
         self._clear_input_temperatures()
         # Options invalidation is retried; it must not reset PI/ramp history.
@@ -1256,7 +1308,9 @@ class PumpSteerSensor(RestoreEntity):
         )
         self._attributes["temperature_input_status"] = "interrupted"
 
-    async def _push_validated_temperature(self, fake_temp, cfg, expected) -> bool:
+    async def _push_validated_temperature(
+        self, fake_temp, cfg, expected, previous=None
+    ) -> bool:
         if not cfg.get("ohmigo_entity") and not cfg.get("modbus_service"):
             return True
         interrupted = False
@@ -1348,7 +1402,7 @@ class PumpSteerSensor(RestoreEntity):
                 )
             self._ohmigo_last_push = pushed
         if not check():
-            await self._temperature_interrupted(cfg)
+            await self._temperature_interrupted(cfg, previous)
             return False
         return True
 
@@ -1380,7 +1434,7 @@ class PumpSteerSensor(RestoreEntity):
             integral_clamp=float(cfg.get("pid_integral_clamp", PID_INTEGRAL_CLAMP)),
             output_clamp=float(cfg.get("pid_output_clamp", PID_OUTPUT_CLAMP)),
             min_fake_temp=MIN_FAKE_TEMP,
-            max_fake_temp=MAX_FAKE_TEMP,
+            max_fake_temp=signal_limit(cfg),
         )
 
     def _pi_preview(self, target, indoor, outdoor, now, cfg):
@@ -1442,6 +1496,7 @@ class PumpSteerSensor(RestoreEntity):
                     error_now = dt_util.now()
                     self._clear_input_temperatures()
                     self._thermal_model.end_low_load()
+                    self._response.interrupt()
                     self._thermal_model.cancel_segment("update_error")
                     self._thermal_learning_active = False
                     self._thermal_learning_reason = "update_error"
@@ -1463,6 +1518,7 @@ class PumpSteerSensor(RestoreEntity):
                     break
         except asyncio.CancelledError:
             self._thermal_model.end_low_load()
+            self._response.interrupt()
             self._memory.clear_heps_runtime()
             self._clear_input_temperatures()
             raise
@@ -1945,9 +2001,8 @@ class PumpSteerSensor(RestoreEntity):
     def _observe_low_load(self, now, inputs, extra):
         """Use only the current cycle's observations. Never advance the detector here."""
         cfg = self._entry_options()
-        if not inputs.complete_indoor or not telemetry.low_load_observed(
-            self.hass, cfg, now
-        ):
+        if not inputs.complete_indoor:
+            self._response.interrupt()
             return False
         if (
             self._get_external_heat_sources(cfg)
@@ -1961,9 +2016,61 @@ class PumpSteerSensor(RestoreEntity):
                 or ext.afterheat
                 or self._external_heat.awaiting_observations
             ):
+                self._response.interrupt()
                 return False
         _, solar = self._current_solar_wm2(cfg, now)
         if solar is not None and solar >= SOLAR_DOWNWEIGHT_WM2:
+            self._response.interrupt()
+            return False
+        low = telemetry.low_load_observed(self.hass, cfg, now)
+        # Keep observation errors out of the legacy low-load and k paths.
+        try:
+            load = telemetry.response_load(self.hass, cfg, now, low)
+            target = extra.get("target_temperature")
+            heps = self._control_strategy == STRATEGY_HEPS
+            source = (
+                inputs.indoor_composition,
+                inputs.source_identity,
+                target,
+                heps,
+                cfg.get(HEATPUMP_POWER_ENTITY),
+                telemetry.compressor_entity(cfg),
+                cfg.get("heatpump_observations"),
+                self._get_external_heat_sources(cfg),
+                extra.get("eco_floor_c"),
+                extra.get("comfort_floor_c"),
+            )
+            key = hashlib.sha256(
+                json.dumps(source, sort_keys=True).encode()
+            ).hexdigest()[:16]
+            report = None
+            if self._response.current and self._response.current.kind == "release":
+                reports = (
+                    temperature_report_time(self.hass.states.get(k))
+                    for k, _, _ in inputs.rows
+                )
+                report = min((v.timestamp() if v else 0 for v in reports), default=0)
+            self._response.observe(
+                indoor_report=report,
+                t=now.timestamp(),
+                key=key,
+                indoor=inputs.indoor,
+                outdoor=inputs.outdoor,
+                target=target,
+                load=load,
+                rooms={key: v for key, _, v in inputs.rows},
+                braking=(extra.get("brake_factor") or 0) > 0
+                and (extra.get("price_offset_c") or 0) > 0,
+                floor=extra.get("eco_floor_c") if heps else None,
+                requested=(extra.get("heps_desired_strength") or 0) > 0,
+                clean=target is not None
+                and load != "unknown"
+                and not extra.get("cold_limit"),
+            )
+        except Exception:
+            self._response.interrupt()
+            _LOGGER.debug("Skipped passive response observation", exc_info=True)
+        if not low:
             return False
         self._thermal_model.observe_low_load(
             now,
@@ -2005,6 +2112,7 @@ class PumpSteerSensor(RestoreEntity):
             )
             log_event("SAFE_MODE_EXIT", new_mode=mode)
             self._safe_mode_warned = False
+        previous = self._state, self._attributes
         self._state = round(fake_temp, 1)
         log_mode_change(
             old_mode=self._prev_mode,
@@ -2053,10 +2161,20 @@ class PumpSteerSensor(RestoreEntity):
                 "indoor_temp_entity": extra.get("indoor_temperature", inputs.indoor),
                 "real_outdoor_entity": extra.get("outdoor_temperature", inputs.outdoor),
             },
+            previous=previous,
         )
 
         # Only a validated cycle can renew live and restart memory.
         # An interval-limited output still counts as a valid control cycle.
+        if (
+            not validated
+            and self._attributes.get("temperature_input_status") == "interrupted"
+            and self._attributes.get("status") == "ok"
+        ):
+            self._send_savings_sample(
+                now, 0, action_confirmed=False, accounting_basis="cycle_interrupted"
+            )
+            return
         if not validated or mode == MODE_SAFE:
             self._memory.steady_since = None
         if validated:
@@ -2104,6 +2222,12 @@ class PumpSteerSensor(RestoreEntity):
                 pi_integral=self._pi.integral,
                 block=block,
             )
+            if basis and mem.resume_from is None and not self._preheat_enabled(cfg):
+                mem.snapshot["preheat_off_basis"] = self._control_basis(
+                    {k: v for k, v in cfg.items() if k != "max_preheat_rise_c"},
+                    extra.get("target_temperature"),
+                    extra.get("aggressiveness"),
+                )
 
         action_confirmed, accounting_basis = self._output_accounting(
             cfg, destinations, before
@@ -2120,10 +2244,17 @@ class PumpSteerSensor(RestoreEntity):
                 not validated
                 or self._attributes.get("status") != "ok"
                 or mode not in (MODE_PI, MODE_BRAKING, MODE_BRAKE_HOLD, MODE_PREBRAKE)
-                or not self._observe_low_load(now, inputs, extra)
             ):
+                self._response.interrupt()
                 self._thermal_model.end_low_load()
+            elif not self._observe_low_load(now, inputs, extra):
+                self._thermal_model.end_low_load()
+            if validated and mode != MODE_SAFE:
+                self._attributes["thermal_response"] = self._response.summary(
+                    now.timestamp()
+                )
         except Exception:
+            self._response.interrupt()
             self._thermal_model.end_low_load()
             _LOGGER.debug("Skipped passive low-load observation", exc_info=True)
 

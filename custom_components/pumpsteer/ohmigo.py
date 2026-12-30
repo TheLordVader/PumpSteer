@@ -429,6 +429,7 @@ async def async_push_ohmigo(
             pass
 
     guard = runtime.get("relay_guard")
+    renewal = guard is not None and guard.confirms_output(last_push_time, now)
     _invalidate(runtime)
     runtime.pop("blocked_setpoint", None)
     if "step" in getattr(cur_state, "attributes", {}):
@@ -468,7 +469,10 @@ async def async_push_ohmigo(
 
     context = (
         guard.temperature_write(
-            output_check, written_at=now, source_entities=temperature_sources
+            output_check,
+            written_at=now,
+            source_entities=temperature_sources,
+            renewal=renewal,
         )
         if guard is not None and temperature_check is not None
         else nullcontext(output_check if temperature_check is not None else None)

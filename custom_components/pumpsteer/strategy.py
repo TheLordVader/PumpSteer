@@ -1347,7 +1347,9 @@ def _run_heps_pi_and_overlay(
     ):
         temp_gate = max(0.0, min(1.0, (ctx.indoor - (ctx.target - 0.15)) / 0.30))
         ext_relief_cap = min(2.0, hc.ext_state.estimated_gain_c * 0.45) * temp_gate
-    overlay_active = abs(preview_fake - preview_pi) > 1e-4
+    overlay_active = (
+        abs(min(preview_fake, ctx.signal_cap) - min(preview_pi, ctx.signal_cap)) > 1e-4
+    )
 
     # Curve-bias-aware unwind: only accelerate recovery when heating is genuinely
     # needed (not on mild fluctuations around a naturally negative heat-curve balance),

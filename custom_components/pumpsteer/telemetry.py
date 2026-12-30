@@ -200,6 +200,35 @@ def low_load_observed(hass, cfg, now):
     )
 
 
+def response_load(hass, cfg, now, low):
+    """Report electrical load only. A meter cannot prove space heating."""
+    obs = cfg.get("heatpump_observations") or {}
+    for role, expected in (
+        ("valve", obs.get("valve_heat_state")),
+        ("auxiliary", "off"),
+    ):
+        if obs.get(role) and expected:
+            state, _, _, valid = read_state_timing(hass, obs[role], now, None)
+            if not valid or state.state != expected:
+                return "unknown"
+    if low:
+        return "low"
+    meter = cfg.get(HEATPUMP_POWER_ENTITY)
+    comp = compressor_entity(cfg)
+    if not meter and not comp:
+        return None
+    power, running = read_heatpump_power_and_compressor(hass, cfg)
+    if comp and (running is not True or not recent_witness(hass, comp, now)):
+        return "unknown"
+    if meter and (
+        power is None
+        or power < ACTIVE_HEATPUMP_POWER_KW
+        or not recent_witness(hass, meter, now, power=True)
+    ):
+        return "unknown"
+    return "high"
+
+
 def read_external_heat_state(
     hass: Any,
     now: datetime,

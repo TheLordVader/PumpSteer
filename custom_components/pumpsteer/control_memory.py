@@ -25,6 +25,7 @@ RESTORE_WAS_BRAKING = "was_braking_last_cycle"
 RESTORE_LAST_CONTROL_T = "last_control_t"
 _CONTROL_MEMORY_KEYS = (
     "control_basis",
+    "preheat_off_basis",
     "pi_integral",
     "preheat_ramp",
     "heps_brake",

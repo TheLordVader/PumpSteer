@@ -1866,6 +1866,57 @@ class PumpSteerPanel extends HTMLElement {
     return this._details("sources", t.sensors, preview, body, "access-point");
   }
 
+  _responseLearning(r, heps) {
+    const tr = (sv, en) => this._lang.startsWith("sv") ? sv : en;
+    const count = v => Math.max(0, Math.trunc(num(v) ?? 0));
+    const label = r.qualified ? tr("Kvalificerad", "Qualified")
+      : r.reason === "paused" ? tr("Pausad", "Paused")
+      : count(r.verified) ? tr("Under utvärdering", "Under evaluation") : tr("Samlar underlag", "Collecting data");
+    const why = {
+      paused: tr("Väntar på ett sammanhängande förlopp utan kända störningar.", "Waiting for a continuous period without known disturbances."),
+      evidence: tr("Väntar på fler oberoende prognosutfall efter bromssläpp.", "Waiting for more independent outcomes after price braking ends."),
+      weather: tr("Dagens temperaturer ligger utanför det prövade intervallet.", "Current temperatures are outside the verified range."),
+      under: tr("Prognosen har underskattat ett temperaturfall.", "A forecast underestimated a temperature drop."),
+      skill: tr("Prognoserna slår ännu inte enkla jämförelser tillräckligt ofta.", "Forecasts have yet to beat simple estimates consistently."),
+      ready: tr("Prognoserna har klarat jämförelsen i liknande temperaturer.", "Forecasts passed the checks at similar temperatures."),
+    };
+    const stat = (sv,en,v,unit="",digits=0) => num(v) === null ? "" :
+      this._stat(tr(sv,en), this._fmt(v,digits) + unit);
+    const total = count(r.low) + count(r.high);
+    const checked = count(r.evaluated);
+    const verified = count(r.verified);
+    const heading = tr("Temperaturrespons", "Temperature response");
+    const preview = heading + " · " + label + " · " + tr("Passiv","Passive");
+    let body = `<h3>${heading} · ${label}</h3><p class="small muted">${why[r.reason] || why.evidence}</p>`;
+    if (total || count(r.releases)) {
+      body += `<p class="small muted">${tr("Medianer för uppmätt rumstemperatur. Även kvarvarande värme räknas in.", "Median room temperature changes include residual heat.")}</p>`;
+      if (total) body += stat("Observerade lastväxlingar","Observed load changes",total)
+        + stat("Första 15 min vid låg last","First 15 min at low load",r.low_15," °C",2)
+        + stat("Första 15 min vid högre last","First 15 min at higher load",r.high_15," °C",2);
+      if (count(r.releases)) body += stat("Bromssläpp följda i två timmar","Releases tracked for two hours",r.releases)
+        + stat("Fortsatt temperaturfall","Further drop",r.drop," °C",2)
+        + stat("Tid till lägsta temperatur vid fall","Time to minimum when falling",r.minimum_min," min");
+      if (count(r.recovered)) body += stat("Observerade återgångar till målet","Observed returns to target",r.recovered)
+        + stat("Från lägsta temperatur till mål","Minimum to target",r.recovery_min," min");
+    }
+    if (verified) body += `<h3>${tr("Prognos för fortsatt fall inom två timmar", "Forecast of further drop within two hours")}</h3>`
+      + stat("Verifierade prognoser","Verified forecasts",verified)
+      + stat("Genomsnittligt absolut fel","Mean absolute error",r.mae," °C",2)
+      + stat("Underskattade fall","Underestimated drops",r.underestimated)
+      + stat("Förbättring mot bästa enkla metod","Improvement over best simple estimate",r.improvement," %");
+    if (heps) {
+      body += `<h3>${tr("Skuggstyrning · 30 dygn","Shadow decisions · 30 days")}</h3>`;
+      body += checked ? stat("Bedömda bromsperioder","Evaluated brake periods",checked)
+        + stat("Samma beslut","Same decision", checked - count(r.earlier))
+        + stat("Tidigare släpp föreslaget","Earlier releases suggested",r.earlier)
+        + stat("Föreslagen kortare bromstid","Proposed time reduction",r.proposed_min," min")
+        : `<p class="small muted">${tr("Inga bromsperioder har kunnat jämföras ännu.", "No eligible brake periods to compare yet.")}</p>`;
+      if (count(r.earlier)) body += `<p class="small muted">${tr("Tidigare släpp föreslogs när fortsatt temperaturfall kunde nå komfortgränsen. Tiden räknas fram till ordinarie nedtrappning.", "An earlier release was suggested when further cooling could reach the comfort limit. Time is measured up to the normal release ramp.")}</p>`;
+    }
+    body += `<p class="small muted">${tr("Uppföljningen är passiv. Inga styrsignaler ändras.", "Tracking is passive. Heating commands stay unchanged.")}</p>`;
+    return {preview,body};
+  }
+
   _learning(a, cfg) {
     const t = this._t;
     const confidence = num(a.thermal_confidence_percent);
@@ -1875,7 +1926,6 @@ class PumpSteerPanel extends HTMLElement {
     const preheatText = !preheatEnabled
       ? t.hepsPreheatOff
       : (preheatActive ? t.hepsPreheatActive : t.hepsPreheatStandby);
-    const tauVal = num(a.thermal_tau_hours ?? a.heps_tau_active_hours);
     const extOn = a.heps_external_heat_control_enabled ?? (cfg?.heps_external_heat_control_enabled === true);
     const stageKey = a.heps_thermal_stage || (a.heps_thermal_active ? "influencing" : (a.thermal_tau_valid ? "learning" : "observing"));
     const stageTxt = t.thermalStages?.[stageKey] || stageKey;
@@ -1900,11 +1950,11 @@ class PumpSteerPanel extends HTMLElement {
       : "";
     const strategy = isHeps ? t.hepsLabel : "Base";
     const quality = confidence === null ? t.waitingEvidence : `${t.confidence} ${this._fmt(confidence, 0)} %`;
-    const preview = `${strategy} · ${quality}`;
+    const response = this._responseLearning(a.thermal_response || {}, isHeps);
+    const preview = a.thermal_response ? response.preview : `${strategy} · ${quality}`;
     return this._details("learning", t.model, preview,
-      `${hepsBlock}<h3>${t.thermalModel}</h3><p class="small muted">${t.thermalHelp}</p>
+      `${response.body}${hepsBlock}<h3>${t.thermalModel}</h3><p class="small muted">${t.thermalHelp}</p>
        ${this._stat(t.confidence, confidence !== null ? `${this._fmt(confidence, 0)} %` : "–")}
-       ${isHeps && tauVal !== null ? this._stat(t.thermalTau, `${this._fmt(tauVal, 1)} h${a.thermal_tau_valid ? " ✓" : ""}`) : ""}
        ${this._stat(t.sessions, this._fmt(a.thermal_clean_sessions, 0))}`, "chart-timeline-variant");
   }
 
@@ -1918,6 +1968,7 @@ class PumpSteerPanel extends HTMLElement {
     const isHeps = a.control_strategy === "heps" || !!a.heps_reason;
     const preheatEnabled = a.heps_preheat_enabled ?? a.preheat_enabled ?? (this._state("preheat")?.state === "on");
     const preheatActive = a.heps_preheat_active === true || mode === "preheating";
+    const tauVal = num(a.thermal_tau_hours ?? a.heps_tau_active_hours);
     const hepsStats = isHeps
       ? (num(a.heps_desired_strength) !== null ? this._stat(t.economicIntent, esc(this._hepsSignedStrength(a.heps_desired_strength))) : "")
         + (num(a.heps_applied_strength) !== null ? this._stat(t.appliedStrength, esc(this._hepsSignedStrength(a.heps_applied_strength))) : "")
@@ -1925,7 +1976,7 @@ class PumpSteerPanel extends HTMLElement {
       : "";
     const body = this._stat(t.recentDecision, esc(updated)) + this._stat(t.status, esc(this._statusText(a) || "–"))
       + (outdoor !== null && signal !== null ? this._stat(t.temperatureDiff, delta(signal - outdoor)) : "")
-      + hepsStats;
+      + (isHeps && tauVal !== null ? this._stat(t.thermalTau, `${this._fmt(tauVal, 1)} h${a.thermal_tau_valid ? " ✓" : ""}`) : "") + hepsStats;
     return this._details("technical", t.tech, "", body, "pulse");
   }
 

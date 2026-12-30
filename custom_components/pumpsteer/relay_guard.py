@@ -125,6 +125,7 @@ class OhmigoRelayGuard:
         # Passive evidence only. Neither receipt is an ACTIVE command grant.
         self._pending_receipt = None
         self._confirmed_receipt = None
+        self._renewal = False
 
     @contextmanager
     def temperature_write(
@@ -132,6 +133,7 @@ class OhmigoRelayGuard:
         check: Callable[[], bool],
         *,
         written_at: datetime | None = None,
+        renewal: bool = False,
         source_entities: tuple[str, ...] | None = None,
     ):
         """Latch source changes from before number dispatch through ACTIVE."""
@@ -162,10 +164,12 @@ class OhmigoRelayGuard:
         )
         if written_at is not None:
             self._pending_receipt = (written_at, self._transport_key())
+        self._renewal = renewal
         try:
             yield valid
         finally:
             self._pending_receipt = None
+            self._renewal = False
             unsubscribe()
 
     def _transport_key(self):
@@ -356,6 +360,13 @@ class OhmigoRelayGuard:
         if eligibility != _STATUS_RECOVERING:
             if eligibility != _STATUS_TEMPERATURE or self._relay_state() != "on":
                 self.invalidate_output_receipt()
+            elif (
+                self._temperature_check is None
+                and self._confirmed_receipt
+                and self.confirms_output(self._confirmed_receipt[0], dt_util.now())
+            ):
+                # A passive check can preserve health but cannot issue ACTIVE.
+                eligibility = _STATUS_HEALTHY
             self._temperature_check = None
             self._set_status(eligibility)
             return eligibility
@@ -369,7 +380,9 @@ class OhmigoRelayGuard:
     async def _recover(self, reason: str) -> None:
         self._attempts = 0
         was_active = self._relay_state() == "on"
-        self._set_status(_STATUS_STABILIZING)
+        renewal = self._renewal and was_active and self._status == _STATUS_HEALTHY
+        if not renewal:
+            self._set_status(_STATUS_STABILIZING)
         if not was_active:
             await asyncio.sleep(_STABILIZE_SECONDS)
 
@@ -385,7 +398,8 @@ class OhmigoRelayGuard:
                 return
 
             self._attempts = attempt
-            self._set_status(_STATUS_RECOVERING)
+            if not renewal or attempt > 1:
+                self._set_status(_STATUS_RECOVERING)
 
             try:
                 await self.hass.services.async_call(
@@ -403,7 +417,13 @@ class OhmigoRelayGuard:
                 )
                 continue
 
-            await asyncio.sleep(_VERIFY_SECONDS)
+            if not (
+                renewal
+                and attempt == 1
+                and self._relay_state() == "on"
+                and self._pending_receipt is not None
+            ):
+                await asyncio.sleep(_VERIFY_SECONDS)
 
             eligibility = self._eligibility()
             if eligibility != _STATUS_RECOVERING:

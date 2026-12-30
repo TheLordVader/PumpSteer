@@ -182,6 +182,20 @@ class PIController:
             ):
                 target_floor = max(neg_integral_clamp, -integral_clamp)
                 lower_bound = max(-integral_clamp, min(prev_integral, target_floor))
+            # Integrate only the part that can still raise simulated outdoor
+            # temperature. Never erase an existing curve bias when the cap moves.
+            # The PI offset limit alone retains its existing curve adaptation.
+            ceiling = max_fake_temp - outdoor_temp
+            if self._integral < prev_integral and ceiling <= output_clamp:
+                d = (
+                    kd * (error - self._last_error) / dt_minutes
+                    if kd > 0 and self._last_error is not None
+                    else 0.0
+                )
+                lower_bound = max(
+                    lower_bound,
+                    min(prev_integral, -ceiling - kp * error - d - feedforward_bias),
+                )
             self._integral = max(lower_bound, min(integral_clamp, self._integral))
 
         result = self._compute_terms(

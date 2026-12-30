@@ -15,6 +15,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.6.0-beta.11] — Control continuity and passive temperature response
+
+- Preserve ongoing observations and ramps when a valid replacement reading arrives during dispatch. A superseded command loses verification. A fresh control cycle is still required.
+- Keep routine watchdog renewal quiet when both the receipt and active relay are verified. Preserve bypass and recovery checks.
+- Prevent further integral windup at the configured outdoor ceiling. Keep compatible controller memory across edits to an inactive preheat ceiling.
+- Summarize observed temperature changes and forecast checks under Learning. A qualified observer can record a hypothetical earlier HEPS release. These observations never request heat or contribute to savings.
+
+---
+
 ## [3.6.0-beta.10] — Passive low-load observations
 
 - Track one subsequent hour of room temperature response after the first half hour of sustained low power or a reported compressor stop. A price peak is unnecessary.

@@ -182,7 +182,7 @@ def test_base_ceiling_limits_price_credit(monkeypatch, phase, minute, forecast):
     assert attrs.get("brake_factor", 0) == 0
 
 
-def test_output_limit_is_not_a_new_integral_clamp(monkeypatch):
+def test_output_limit_stops_windup_and_releases_with_demand(monkeypatch):
     traces = []
     for limit in (25, 15):
         sensor, states = _sensor()
@@ -199,4 +199,6 @@ def test_output_limit_is_not_a_new_integral_clamp(monkeypatch):
             trace.append((a["pi_i_term"], sensor.state))
         traces.append(trace)
     assert traces[0][59][1] > 15 and traces[0][-1][1] < 15
-    assert traces[1] == [(i, min(y, 15)) for i, y in traces[0]]
+    assert traces[1][:60] == [(0, 15)] * 60
+    assert traces[1][-1][1] < 15
+    assert traces[1][-1][0] > traces[0][-1][0]

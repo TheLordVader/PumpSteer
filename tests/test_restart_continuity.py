@@ -435,3 +435,70 @@ def test_interrupted_output_does_not_renew_control_time(
     assert run(31)["pi_i_term"] > -1
     assert stamp == previous
     assert interrupted["last_control_t"] == saved["last_control_t"]
+
+
+@pytest.mark.parametrize("strategy", ["base", "heps"])
+def test_valid_report_during_write_keeps_last_publication_and_retries_once(
+    run, strategy, monkeypatch
+):
+    s = run.sensor
+    s._config_entry.options.update(control_strategy=strategy, ohmigo_interval_minutes=5)
+    run(0)
+    previous = s.state
+    stamp = run.save()["last_control_t"]
+    sent = s.hass.services.async_call
+    model = s._thermal_model
+    model.observe_low_load(s._memory.last_control_t, 18, 2, {"sensor.indoor": 18})
+    window = model._low
+    original = s._external_heat.observe_composition
+    changes = []
+
+    def record(identity):
+        changes.append(identity)
+        return original(identity)
+
+    monkeypatch.setattr(s._external_heat, "observe_composition", record)
+
+    async def race(*args, **kw):
+        await sent(*args, **kw)
+        s.hass.states.get("sensor.outdoor").state = "4"
+
+    s.hass.services.async_call = race
+    a = run(5, primary=3)
+    assert s.state == previous and previous is not None
+    assert a["receiver_state"] == "unverified"
+    assert run.save()["last_control_t"] == stamp
+    assert model._low is window and None not in changes
+    s.hass.services.async_call = sent
+    assert run(5.5, primary=4)["outdoor_temperature"] == 4
+    run(6, primary=4)
+    assert sum(c[0] == "number" for c in s.hass.services.calls) == 3
+
+
+@pytest.mark.parametrize("strategy", ["base", "heps"])
+def test_active_output_ceiling_prevents_only_further_negative_windup(run, strategy):
+    s = run.sensor
+    s._config_entry.options.update(control_strategy=strategy)
+    s._pi.restore_integral(-4)
+    run(0, primary=12)
+    run(5, primary=12)
+    assert s.state == 15
+    assert s._pi.integral == -4
+    run(10, primary=12, indoor=17.8, second=17.8)
+    assert s._pi.integral > -4
+    run(20, primary=2, indoor=19, second=19)
+    assert s._pi.integral < -4
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_preheat_ceiling_memory_only_when_unused(run, enabled):
+    s = run.sensor
+    s._config_entry.options.update(
+        preheat_boost_enabled=enabled, max_preheat_rise_c=1.5
+    )
+    s._pi.restore_integral(-4)
+    run(0, indoor=18, second=18)
+    s._config_entry.options["max_preheat_rise_c"] = 0.5
+    run.restart()
+    run(1, indoor=18, second=18)
+    assert (run.sensor._pi.integral == -4) is (not enabled)

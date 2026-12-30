@@ -430,7 +430,7 @@ test("HEPS explanation, planned_action chart, and learning disclosure render cle
     assert.ok(!learnHtml.includes(passiveTxt));
     assert.ok(learnHtml.includes(activeTxt));
     assert.match(learnHtml, /17[.,]0°.*17[.,]5°.*18[.,]0°.*19[.,]5°/);
-    assert.match(learnHtml, /42[.,]5 h ✓/);
+    assert.match(p._technical({}, attrs, "braking"), /42[.,]5 h ✓/);
   }
 });
 
@@ -510,7 +510,7 @@ test("Base view stays free of HEPS noise while complementary heat sources render
     assert.ok(srcHtml.includes("Köksspis"));
     assert.ok(srcHtml.includes(frozenTxt));
     const learnHtml = p._learning(a, cfg);
-    assert.ok(learnHtml.includes("62"));
+    assert.ok(p._technical({}, a, "normal").includes("62"));
     assert.ok(learnHtml.includes(activeTxt));
     assert.ok(learnHtml.includes("Köksspis"));
   }
@@ -912,5 +912,26 @@ test("power with expired climate mode shows unknown direction", () => {
       external_heat_sensor_health: {hp:"direction_unknown"},
     }, {external_heat_sources:[{id:"hp", name:"Unit", kind:"aux_heatpump"}]});
     assert.match(html, language === "sv" ? /driftläge okänt/ : /operating mode unknown/);
+  }
+});
+
+test("passive shadow distinguishes no eligible brakes, proposals and measured response", () => {
+  for (const [lang, proposal, status, empty] of [
+    ["sv","Tidigare släpp","Kvalificerad","Väntar på"],
+    ["en","Earlier releases","Qualified","Waiting for"],
+  ]) {
+    const {p} = panel(lang);
+    const a = {control_strategy:"heps",thermal_response:{verified:0,reason:"evidence"}};
+    const fresh=p._learning(a,{});
+    assert.ok(fresh.includes(empty));
+    assert.doesNotMatch(fresh,/NaN|undefined|0[.,]00 °C/);
+    a.thermal_response={qualified:true,reason:"ready",verified:8,mae:0.065,improvement:14,earlier:2,
+        low:7,high:4,releases:10,recovered:3,recovery_min:29,proposed_min:71,evaluated:5,drop:0.12};
+    const html=p._learning(a,{});
+    for(const text of [proposal,status,"71 min","14 %"]) assert.ok(html.includes(text),text);
+    assert.doesNotMatch(html,/kWh|NaN|undefined/);
+    a.thermal_response.reason="weather";a.thermal_response.qualified=false;
+    assert.ok(!p._learning(a,{}).includes(status));
+    assert.ok(!p._learning({...a,control_strategy:"base"},{}).includes(proposal));
   }
 });
