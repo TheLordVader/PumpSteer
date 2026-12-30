@@ -18,7 +18,15 @@ from .thermal_model import (
     _localized_heat,
 )
 
-from .response_metrics import _MIN_PAIRS, _DAY, _BrakePeriod, _predict, _quality
+from .response_metrics import (
+    _DAY,
+    _MIN_PAIRS,
+    _BrakePeriod,
+    _predict,
+    _quality,
+    summarize_room_tracks,
+    weighted_event_drop,
+)
 
 _WINDOW = 30 * _DAY
 _SEASON = 180 * _DAY
@@ -70,7 +78,17 @@ class _Event:
         return replace(
             self,
             changes=self.changes.copy(),
-            rooms={k: v.copy() for k, v in self.rooms.items()},
+            rooms={
+                k: (
+                    {
+                        rk: (rv.copy() if isinstance(rv, list) else rv)
+                        for rk, rv in v.items()
+                    }
+                    if isinstance(v, dict)
+                    else v.copy()
+                )
+                for k, v in self.rooms.items()
+            },
             bill=self.bill.copy(),
             settled=self.settled.copy(),
         )
@@ -191,9 +209,22 @@ class _Event:
             and isinstance(self.rooms, dict)
             and all(
                 isinstance(k, str)
-                and isinstance(v, list)
-                and len(v) == 2
-                and all(number(x) for x in v)
+                and (
+                    (isinstance(v, list) and len(v) == 2 and all(number(x) for x in v))
+                    or (
+                        isinstance(v, dict)
+                        and set(v) <= {"c", "d", "b", "r", "o"}
+                        and (
+                            "c" not in v
+                            or (
+                                isinstance(v["c"], list)
+                                and 1 <= len(v["c"]) <= len(_HORIZONS)
+                                and all(number(x) for x in v["c"])
+                            )
+                        )
+                        and all(number(v[rk]) for rk in ("d", "b", "r", "o") if rk in v)
+                    )
+                )
                 for k, v in self.rooms.items()
             )
             and self.method in ("gradient", "median", "trend", "flat")
@@ -233,6 +264,7 @@ class ResponseHistory:
         self.shadow = []
         self.partial = []
         self.room_ids = {}
+        self.room_weights = {}
         self.key = None
         self.context = None
         self.quality = {"verified": 0}
@@ -364,10 +396,14 @@ class ResponseHistory:
                         e.confirmed_at = t
                         if e.kind == "pi":
                             for k, x in waiting.items():
-                                e.rooms[self.room_ids[k]] = [
-                                    0.0,
-                                    round(x - e.target, 4),
-                                ]
+                                e.rooms[self.room_ids[k]] = (
+                                    {
+                                        "c": [0.0, 0.0, 0.0],
+                                        "o": round(x - e.target, 4),
+                                    }
+                                    if e.target is not None
+                                    else {"c": [0.0, 0.0, 0.0]}
+                                )
                 del self.pending[token]
 
     def _start(self, kind, t, indoor, outdoor, target, rooms, rows):
@@ -384,7 +420,7 @@ class ResponseHistory:
             pred,
             ref,
             target=target,
-            floor=self.context[2] if kind == "pi" else None,
+            floor=self._active_floor if kind == "pi" else None,
             method=method,
             normalized=norm,
             trend=trend,
@@ -408,8 +444,30 @@ class ResponseHistory:
             if prior:
                 e.prior = round(median(prior) * e.gradient, 4)
         self.active[kind] = e
-        e._rooms = rooms
+        e._rooms = dict(rooms)
+        e._room_state = {
+            k: {"drop": 0.0, "bottom": 0.0, "rec": None, "changes": []} for k in rooms
+        }
         return e
+
+    def _pack_room_entry(self, e, k, val, waiting):
+        """Compact per-room trajectory record across ALL 4 event types."""
+        if k in waiting:
+            return None
+        rs = getattr(e, "_room_state", {}).get(k)
+        start_v = e._rooms.get(k)
+        if rs is None or start_v is None:
+            return None
+        entry: dict = {"c": [round(x, 4) for x in rs["changes"]]}
+        if e.target is not None:
+            entry["o"] = round(val - e.target, 4)
+        if e.kind != "pi":
+            if rs["drop"] > 0:
+                entry["d"] = round(rs["drop"], 4)
+                entry["b"] = round(rs["bottom"], 2)
+            if rs["rec"] is not None:
+                entry["r"] = round(rs["rec"], 2)
+        return entry
 
     def _advance(self, e, t, indoor, rooms, reports, indoor_report):
         minutes = (t - e.start) / 60
@@ -423,6 +481,28 @@ class ResponseHistory:
             e.drop = round(e.indoor - indoor, 4)
             e.bottom = round(minutes, 2)
             e.recovered = e.return_min = None
+        # Track every physical room's own drop, bottom minute, and recovery minute!
+        rstate = getattr(e, "_room_state", None)
+        if rstate:
+            for k, val in rooms.items():
+                rs = rstate.get(k)
+                start_v = e._rooms.get(k)
+                if rs is None or start_v is None:
+                    continue
+                rdrop = start_v - val
+                if rdrop > rs["drop"] + 1e-6:
+                    rs["drop"] = round(rdrop, 4)
+                    rs["bottom"] = round(minutes, 2)
+                    rs["rec"] = None
+                room_goal = min(e.target, start_v) if e.target is not None else start_v
+                if (
+                    e.kind in ("high", "release")
+                    and start_v - rs["drop"] < room_goal
+                    and val >= room_goal
+                    and rs["rec"] is None
+                    and (reports is None or reports.get(k, 0) > e.start)
+                ):
+                    rs["rec"] = round(minutes - rs["bottom"], 2)
         if (
             e.below
             and indoor >= e.target
@@ -445,6 +525,12 @@ class ResponseHistory:
         if late >= _HORIZONS[0]:
             del self.active[e.kind]
             return
+        if rstate:
+            for k, val in rooms.items():
+                rs = rstate.get(k)
+                start_v = e._rooms.get(k)
+                if rs is not None and start_v is not None:
+                    rs["changes"].append(round(val - start_v, 4))
         terminal = len(e.changes) == (2 if e.kind == "pi" else len(_HORIZONS) - 1)
         check = terminal if e.kind == "release" else len(e.changes) == 2
         if check:
@@ -456,19 +542,23 @@ class ResponseHistory:
                 for k, x in rooms.items()
                 if reports is not None and reports.get(k, 0) <= e.start
             }
-            if e.kind == "pi":
-                e.rooms = {
-                    self.room_ids[k]: [
-                        round(v - e._rooms[k], 4),
-                        round(v - e.target, 4),
-                    ]
-                    for k, v in rooms.items()
-                    if k not in waiting
-                }
+            for k, v in rooms.items():
+                packed = self._pack_room_entry(e, k, v, waiting)
+                if packed is not None:
+                    e.rooms[self.room_ids[k]] = packed
             if waiting:
                 self.pending[e.kind, e.start] = waiting
             else:
                 e.checked = True
+        elif terminal and e.kind in ("low", "high") and rstate:
+            # Refresh room records at terminal 120-min horizon so cooling/restart
+            # trajectories and recovery minutes cover the full window!
+            for k, v in rooms.items():
+                rid = self.room_ids.get(k)
+                if rid and rid in e.rooms:
+                    packed = self._pack_room_entry(e, k, v, {})
+                    if packed is not None:
+                        e.rooms[rid] = packed
         if e.kind == "low":
             if len(e.changes) == 1:
                 rates = [x.settled[4] for x in self._mine("low") if x.settled]
@@ -545,6 +635,18 @@ class ResponseHistory:
         reports,
         indoor_report,
     ):
+        if load == "unknown_meter":
+            # Silent/stale meter: close load-dependent segments without fabricating
+            # a stop or restart, and keep temperature tracking (pi/release/watch) alive.
+            self.active.pop("low", None)
+            self.active.pop("high", None)
+            self.low_since = None
+            return
+        if previous_load == "unknown_meter":
+            # Returning from meter silence never invents a fake transition.
+            if load == "low":
+                self.low_since = t
+            return
         if load == "low":
             self.low_since = t
             if previous_load:
@@ -583,14 +685,20 @@ class ResponseHistory:
         indoor_report=None,
         reports=None,
         room_ids=None,
+        room_weights=None,
         tariff=None,
         power_kw=None,
     ):
         """One sample per validated cycle. Gaps do not imply load transitions."""
         rooms = rooms or {}
         self.outdoor = outdoor
+        self._active_floor = floor
         self.room_ids = room_ids or {k: str(k) for k in rooms}
-        context = (key, target, floor, tuple(sorted(self.room_ids.values())))
+        if room_weights is not None:
+            self.room_weights = dict(room_weights)
+        # Weight- and threshold-independent context: minor target/eco_floor tweaks
+        # or comfort-weight changes never destroy ongoing watch recovery or history!
+        context = (key, tuple(sorted(self.room_ids.values())))
         if (
             self.context != context
             or self.last is None
@@ -645,7 +753,13 @@ class ResponseHistory:
                 _BrakePeriod(t, floor) if requested and floor is not None else None
             )
         if self.ledger:
-            self.ledger.add(t, indoor, braking, tariff, power_kw)
+            self.ledger.add(
+                t,
+                indoor,
+                braking,
+                tariff,
+                None if load == "unknown_meter" else power_kw,
+            )
         if self.partial_taper:
             # Boot or data gap inside a ramp: the decision time is unknown.
             self.partial_taper = braking and not requested
@@ -762,33 +876,34 @@ class ResponseHistory:
         def middle(values):
             return round(median(values), 3) if values else None
 
-        room_results = {}
-        for name, identity in self.room_ids.items():
-            samples = [e.rooms[identity] for e in self.events if identity in e.rooms]
-            if samples:
-                joint = [
-                    e
-                    for e in self.events
-                    if e.checked
-                    and identity in e.rooms
-                    and e.floor is not None
-                    and e.target is not None
-                    and len(e.changes) >= 3
-                    and e.indoor + e.changes[2] >= e.floor
-                ]
-                room_results[name] = dict(
-                    below=sum(e.target + e.rooms[identity][1] < e.floor for e in joint)
-                    if joint
-                    else None,
-                    comparable=len(joint),
-                    count=len(samples),
-                    change=middle([x[0] for x in samples]),
-                    offset=middle([x[1] for x in samples]),
-                )
+        room_results = summarize_room_tracks(self.events, self.room_ids)
         complete = [e for e in pi if e.checked]
         latest = full[-1] if full else None
+        reconstructed_rel = (
+            [
+                d
+                for e in full
+                if (d := weighted_event_drop(e, self.room_weights, self.room_ids))
+                is not None
+            ]
+            if self.room_weights
+            else []
+        )
+        # 3-tier separated verdict for the summary payload
+        control_benefit = dict(
+            evaluated=len(shadow),
+            earlier=sum(x > 0 for x in shadow),
+            proposed_min=round(sum(shadow) / 60),
+            partial_brakes=sum(
+                key == self.key and (now is None or 0 <= now - end < _WINDOW)
+                for key, end in self.partial
+            ),
+            proven=False,
+        )
         return dict(
             self.quality,
+            control_benefit=control_benefit,
+            weighted_release_drop=middle(reconstructed_rel),
             period=dict(
                 latest.bill,
                 time=latest.start,

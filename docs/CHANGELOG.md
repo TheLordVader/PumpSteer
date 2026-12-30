@@ -15,6 +15,19 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.7.0-beta.2] — Weight-independent per-room learning, decoupled telemetry, and unified planning contract
+
+- Track time-aligned per-room trajectories across all four passive event types (`pi`, `low`, `high`, `release`), including per-room cooling, restart, overshoot, minimum time, recovery time, and simple out-of-sample evaluation.
+- Remove comfort weights from the physical observation key so weight changes (for example `60/30/10` → `60/25/15` → `60/20/20`) retain all learned room history and support simultaneous weighted reconstruction without summing independent room worst-case drops.
+- Keep valid temperature observations (`pi`, `release`, recovery) running uninterrupted when a configured power meter is silent or stale (`classify_load` returns `unknown_meter` instead of `clean = False`), while never fabricating `0 W` or fake load transitions.
+- Separate qualification into observed coverage, forecast reliability (`ready` vs `ready_simple` — eliminating the self-disqualification catch-22 when a reliable median/trend wins), and passive shadow control benefit.
+- Add `EconomicIntent` and `plan_economic_step` in `price_planner.py` as a single economic contract across Base and HEPS, preserving existing HEPS core behavior.
+- Share `integrate_tariff_interval` in `savings.py` between cost accounting helpers while keeping observed cost and counterfactual savings strictly separate.
+- Add dimensionless, physics-based capacity-headroom braking taper in `strategy.py` (no arbitrary universal outdoor temperature cutoffs) and fix the hardcoded `2.4` Kp preheat deficit term to use configured `pid_kp`.
+- Expand the Learning panel with per-room cooling/restart/release summaries and clear `ready_simple` labeling in Swedish and English.
+
+---
+
 ## [3.7.0-beta.1] — Passive room and recovery observations
 
 - Follow ordinary one-hour temperature changes, including homes with one indoor sensor and no pump telemetry. Keep comparable room observations across weight changes.

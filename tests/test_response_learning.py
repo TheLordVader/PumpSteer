@@ -107,13 +107,19 @@ def test_release_two_clocks_and_censored_return():
     assert not restored.summary()["recovered"]
 
 
-def test_simple_tie_does_not_authorise_shadow_or_imply_skill():
+def test_simple_tie_is_reliable_simple_without_claiming_extra_skill():
     r = ResponseHistory()
     for d in range(10):
         release(r, START + d * DAY, 0.10)
     s = r.summary()
-    assert s["verified"] >= 5 and s["mae"] == 0 and s["reason"] == "reference"
-    assert not s["qualified"] and not s["evaluated"]
+    # 3.7.0-beta.2 separates forecast reliability from beating simple rules:
+    # an accurate simple median is verified (`ready_simple`), NOT self-disqualified!
+    assert s["verified"] >= 5 and s["mae"] == 0
+    assert s["forecast_reliable"] is True
+    assert s["beats_reference"] is False
+    assert s["reason"] == "ready_simple"
+    assert s["qualified"] is True
+    assert s["control_benefit"]["proven"] is False
 
 
 def test_old_miss_is_not_a_season_veto_and_recent_ones_are_counted():
@@ -161,7 +167,7 @@ def test_untrusted_event_extension_is_ignored_and_snapshot_does_not_alias():
     for m in range(0, 61, 5):
         cycle(r, m, rooms={"hall": 18}, reports={"hall": START + 60 * m})
     snap = r.export()
-    snap["events"][0]["rooms"]["hall"][0] = float("nan")
+    snap["events"][0]["rooms"]["hall"]["c"][0] = float("nan")
     assert r.summary()["rooms"]["hall"]["change"] == 0
     n = ResponseHistory()
     n.restore(snap)

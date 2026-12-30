@@ -178,3 +178,35 @@ def price_scale_to_currency(unit: str | None) -> float:
     if head in {"öre", "ore", "cent", "cents", "c", "ct", "øre"}:
         return 0.01
     return 1.0
+
+
+def integrate_tariff_interval(
+    then_ts: float,
+    now_ts: float,
+    old_tariff: tuple[float, str, float, float] | None,
+    new_tariff: tuple[float, str, float, float] | None,
+) -> tuple[bool, list[tuple[float, float]]]:
+    """Split [then_ts, now_ts) cleanly across at most one tariff slot boundary.
+
+    Shared by observed brake-period billing and cost tracking so tariff
+    alignment, currency checks, and gap handling live in one place.
+    Returns (coverage_ok, [(seconds, price), ...]).
+    """
+    if (
+        not old_tariff
+        or not new_tariff
+        or old_tariff[1] != new_tariff[1]
+        or not old_tariff[2] <= then_ts < old_tariff[3]
+        or not new_tariff[2] <= now_ts < new_tariff[3]
+        or (old_tariff[3] < now_ts and old_tariff[3] != new_tariff[2])
+    ):
+        return False, []
+    dt = now_ts - then_ts
+    if dt <= 0:
+        return True, []
+    first = min(dt, old_tariff[3] - then_ts)
+    parts: list[tuple[float, float]] = [(first, old_tariff[0])]
+    rest = dt - first
+    if rest > 0:
+        parts.append((rest, new_tariff[0]))
+    return True, parts

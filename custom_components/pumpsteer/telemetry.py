@@ -200,8 +200,18 @@ def low_load_observed(hass, cfg, now):
     )
 
 
-def response_load(hass, cfg, now, low):
-    """Report electrical load only. A meter cannot prove space heating."""
+def classify_load(
+    hass: Any, cfg: Dict[str, Any], now: datetime
+) -> Tuple[Optional[str], bool, Optional[float]]:
+    """Classify heat-pump electrical load separately from thermal disturbances.
+
+    Returns (load_state, disturbed, power_kw):
+      - disturbed=True only for active DHW valve, auxiliary electric heat, or
+        unavailable/invalid configured disturbance sensors.
+      - load_state is "low" | "high" | "unknown_meter" | None (no meter/comp).
+      - A silent/stale power meter yields "unknown_meter" with power_kw=None:
+        never fabricates 0 W and never forces valid temperature learning off.
+    """
     obs = cfg.get("heatpump_observations") or {}
     for role, expected in (
         ("valve", obs.get("valve_heat_state")),
@@ -210,23 +220,36 @@ def response_load(hass, cfg, now, low):
         if obs.get(role) and expected:
             state, _, _, valid = read_state_timing(hass, obs[role], now, None)
             if not valid or state.state != expected:
-                return "unknown"
-    if low:
-        return "low"
+                return "unknown", True, None
+
     meter = cfg.get(HEATPUMP_POWER_ENTITY)
     comp = compressor_entity(cfg)
     if not meter and not comp:
-        return None
+        return None, False, None
+
+    low = low_load_observed(hass, cfg, now)
     power, running = read_heatpump_power_and_compressor(hass, cfg)
+    if low:
+        return "low", False, power
     if comp and (running is not True or not recent_witness(hass, comp, now)):
-        return "unknown"
+        return "unknown_meter", False, None
     if meter and (
         power is None
         or power < ACTIVE_HEATPUMP_POWER_KW
         or not recent_witness(hass, meter, now, power=True)
     ):
+        return "unknown_meter", False, None
+    return "high", False, power
+
+
+def response_load(hass, cfg, now, low):
+    """Report electrical load only (legacy wrapper over classify_load)."""
+    load_state, disturbed, _ = classify_load(hass, cfg, now)
+    if disturbed:
         return "unknown"
-    return "high"
+    if low:
+        return "low"
+    return "unknown" if load_state == "unknown_meter" else load_state
 
 
 def read_external_heat_state(

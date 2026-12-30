@@ -1869,7 +1869,7 @@ class PumpSteerPanel extends HTMLElement {
   _responseLearning(r, heps, sensors = []) {
     const tr = (sv, en) => this._lang.startsWith("sv") ? sv : en;
     const count = v => Math.max(0, Math.trunc(num(v) ?? 0));
-    const label = q => q.qualified ? tr("Kvalificerad", "Qualified")
+    const label = q => q.qualified ? (q.reason === "ready_simple" ? tr("Tillförlitlig enkel prognos", "Reliable simple forecast") : tr("Kvalificerad", "Qualified"))
       : q.reason === "paused" ? tr("Pausad", "Paused")
       : q.reason === "reference" ? tr("Enkel uppskattning räcker", "Simple estimate sufficient")
       : count(q.verified) ? tr("Under utvärdering", "Under evaluation") : tr("Samlar underlag", "Collecting data");
@@ -1880,6 +1880,7 @@ class PumpSteerPanel extends HTMLElement {
       under: tr("Ett temperaturfall har underskattats eller en uppvärmning överskattats med mer än 0,1 °C. Fler träffsäkra prognoser behövs.", "A fall was underestimated or warming overestimated by more than 0.1 °C. More accurate forecasts are needed."),
       skill: tr("Prognosen behöver oftare slå antagandet att temperaturen står still.", "The forecast needs to beat an unchanged temperature more consistently."),
       reference: tr("En enkel tumregel eller tidigare median fungerar lika bra eller bättre.", "A rule of thumb or the historical median works as well or better."),
+      ready_simple: tr("En enkel historisk median eller trend klarar säkerhetskraven och slår oförändrad temperatur.", "A simple historical median or trend passes the safety checks and beats an unchanged temperature."),
       ready: tr("Prognoserna har klarat jämförelsen vid liknande temperaturer.", "Forecasts passed the checks at similar temperatures."),
     };
     const stat = (sv,en,v,unit="",digits=0) => num(v) === null ? "" :
@@ -1913,12 +1914,16 @@ class PumpSteerPanel extends HTMLElement {
       tr("Jämför hela timmar utan prisbroms. Även en enda innegivare räcker.", "Compares full hours without price braking. A single room sensor is enough."));
     const entries = Object.entries(r.rooms || {});
     if (entries.length) {
-      let rooms = note(tr("Varje givare följs separat under vanlig drift. Siffrorna visar medianer från bekräftade mätningar. Bara den viktade temperaturen reglerar värmen.",
-        "Sensors are tracked separately during normal operation. Values are medians of confirmed readings. Heating still uses the weighted temperature."));
+      let rooms = note(tr("Varje givare följs separat över vanlig drift, avsvalning, återstart och bromssläpp. Erfarenheterna bevaras vid omviktning. Bara den viktade temperaturen reglerar värmen.",
+        "Each sensor is tracked separately across normal operation, cooling, restarts, and brake releases. History is preserved across weight changes. Heating still uses the weighted temperature."));
       for (const [id,room] of entries) {
         const name = sensors.find(s => s.entity_id === id)?.name || this._hass?.states?.[id]?.attributes?.friendly_name || id;
         rooms += `<h3>${esc(name)}</h3>` + stat("Observerade timmar","Hours observed",room.count)
-          + change(room.change) + celsius("Avvikelse från dåvarande mål","Difference from target at the time",room.offset);
+          + change(room.change) + celsius("Avvikelse från dåvarande mål","Difference from target at the time",room.offset)
+          + celsius("Avsvalning per timme (låg last)","Cooling per hour (low load)",room.cooling_1h)
+          + celsius("Uppvärmning per timme (återstart)","Warming per hour (restart)",room.restart_1h)
+          + celsius("Fall efter bromssläpp","Drop after brake release",room.release_drop)
+          + time("Återhämtning efter bromssläpp","Recovery after brake release",room.release_recovery_min);
         if (count(room.comparable)) rooms += this._stat(tr("Under ekonomigränsen när snittet höll","Below the limit while the average held"),
           count(room.below) + " / " + count(room.comparable));
       }

@@ -12,6 +12,7 @@ Pure Python (no Home Assistant I/O).  Computes:
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -906,6 +907,83 @@ def plan_heps_step(
         recovery_window=recovery,
         profitable_minutes=prof_min_if_normal,
         scheduled_block_minutes=sched_min_if_normal,
+    )
+
+
+@dataclass(frozen=True)
+class EconomicIntent:
+    """Unified economic policy output shared by Base and HEPS strategies.
+
+    Both policies express their intent through one contract (`action`,
+    `desired_strength`, `reference_price`, `reason`, `block`) so ramp
+    application, comfort limits, and capacity protection live in one place.
+    """
+
+    policy: str  # "base" | "heps"
+    action: str  # "normal" | "braking" | "preheating"
+    desired_strength: float  # +1 braking, 0 normal, -1 preheating
+    reference_price: Optional[float]
+    reason: str
+    block_start: Optional[datetime] = None
+    block_end: Optional[datetime] = None
+    decision: Any = None
+
+
+def plan_economic_step(
+    policy: str,
+    *,
+    intervals: Sequence[PriceInterval] = (),
+    now: Optional[datetime] = None,
+    base_category: Optional[str] = None,
+    base_reference: Optional[float] = None,
+    price_now: Optional[float] = None,
+    min_brake_price: Optional[float] = None,
+    **heps_kwargs: Any,
+) -> EconomicIntent:
+    """Single entry point returning an EconomicIntent for Base or HEPS."""
+    if policy == "heps" and now is not None:
+        dec = plan_heps_step(
+            intervals, now, min_brake_price=min_brake_price, **heps_kwargs
+        )
+        return EconomicIntent(
+            policy="heps",
+            action=dec.action,
+            desired_strength=dec.desired_strength,
+            reference_price=dec.reference_price,
+            reason=dec.reason,
+            block_start=dec.preheat_block_start
+            or (dec.recovery_window.start if dec.recovery_window else None),
+            block_end=dec.preheat_block_end
+            or (dec.recovery_window.end if dec.recovery_window else None),
+            decision=dec,
+        )
+    # Base P30/P80 policy mapped cleanly onto the same contract
+    cat_norm = base_category.lower() if isinstance(base_category, str) else ""
+    if cat_norm == "expensive" and (
+        min_brake_price is None
+        or (price_now is not None and price_now >= min_brake_price)
+    ):
+        return EconomicIntent(
+            policy="base",
+            action="braking",
+            desired_strength=1.0,
+            reference_price=base_reference,
+            reason="base_expensive",
+        )
+    if cat_norm == "cheap":
+        return EconomicIntent(
+            policy="base",
+            action="preheating",
+            desired_strength=-1.0,
+            reference_price=base_reference,
+            reason="base_cheap",
+        )
+    return EconomicIntent(
+        policy="base",
+        action="normal",
+        desired_strength=0.0,
+        reference_price=base_reference,
+        reason="base_normal",
     )
 
 

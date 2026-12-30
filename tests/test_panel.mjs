@@ -965,3 +965,23 @@ test("rooms and tariffs stay escaped, comparable and separate from hypothetical 
     assert.doesNotMatch(blank,/learn-period|learn-rooms|NaN|undefined/);
   }
 });
+
+test("ready_simple forecast and per-room cooling/release metrics render in both languages", () => {
+  for (const language of ["en","sv"]) {
+    const {p} = panel(language);
+    const res = p._responseLearning({
+      verified: 7, qualified: true, forecast_reliable: true, beats_reference: false,
+      reason: "ready_simple", mae: 0.04, releases: 7,
+      pi: {verified: 7, qualified: true, reason: "ready_simple"},
+      rooms: {
+        "sensor.hall": {
+          count: 5, change: -0.12, offset: -0.45,
+          cooling_1h: -0.22, restart_1h: 0.35, release_drop: 0.28, release_recovery_min: 42,
+        },
+      },
+    }, true, [{entity_id: "sensor.hall", name: "Hall"}]);
+    assert.match(res.body, language === "sv" ? /Tillförlitlig enkel prognos/ : /Reliable simple forecast/);
+    assert.match(res.body, /[-−]0[.,]22/);
+    assert.match(res.body, /0[.,]28/);
+  }
+});

@@ -2060,15 +2060,14 @@ class PumpSteerSensor(RestoreEntity):
         if solar is not None and solar >= SOLAR_DOWNWEIGHT_WM2:
             self._response.interrupt()
             return
-        low = telemetry.low_load_observed(self.hass, cfg, now)
-        load = telemetry.response_load(self.hass, cfg, now, low)
+        load, disturbed, power_kw = telemetry.classify_load(self.hass, cfg, now)
         target = extra.get("target_temperature")
         heps = self._control_strategy == STRATEGY_HEPS
-        # Compare physical signals, not labels, menu order or setpoints.
-        # A changed target ends an open window in the observer.
+        # Weight-independent physical key: changing comfort weights (e.g.
+        # 60/30/10 -> 60/25/15) preserves all per-room learning & enables
+        # immediate simultaneous weighted reconstruction!
         obs = cfg.get("heatpump_observations") or {}
         source = (
-            inputs.indoor_composition,
             inputs.source_identity,
             heps,
             cfg.get(HEATPUMP_POWER_ENTITY),
@@ -2095,7 +2094,8 @@ class PumpSteerSensor(RestoreEntity):
         # A room keeps its own observations across changes of its share.
         # Composite sensors must still denote the same underlying sources.
         room_ids = {}
-        for entity, _, _ in inputs.rows:
+        room_weights = {}
+        for entity, weight, _ in inputs.rows:
             attrs = self.hass.states.get(entity).attributes
             members = attrs.get("source_weights") or sorted(
                 attrs.get("source_temperatures_used") or {}
@@ -2103,6 +2103,7 @@ class PumpSteerSensor(RestoreEntity):
             room_ids[entity] = hashlib.sha256(
                 json.dumps((entity, members), sort_keys=True).encode()
             ).hexdigest()[:16]
+            room_weights[entity] = float(weight)
         tariff = None
         if (
             self._current_price is not None
@@ -2116,10 +2117,9 @@ class PumpSteerSensor(RestoreEntity):
             )
         self._response.observe(
             tariff=tariff,
-            power_kw=telemetry.read_heatpump_power_and_compressor(self.hass, cfg)[0]
-            if load in ("low", "high")
-            else None,
+            power_kw=power_kw if load in ("low", "high") else None,
             room_ids=room_ids,
+            room_weights=room_weights,
             reports=observation_reports(self.hass, inputs, cutoff),
             t=now.timestamp(),
             key=key,
@@ -2132,9 +2132,7 @@ class PumpSteerSensor(RestoreEntity):
             and (extra.get("price_offset_c") or 0) > 0,
             floor=extra.get("eco_floor_c") if heps else None,
             requested=(extra.get("heps_desired_strength") or 0) > 0,
-            clean=target is not None
-            and load != "unknown"
-            and not extra.get("cold_limit"),
+            clean=target is not None and not disturbed and not extra.get("cold_limit"),
         )
 
     async def _set_state(
@@ -2308,7 +2306,16 @@ class PumpSteerSensor(RestoreEntity):
             if validated and mode != MODE_SAFE:
                 summary = self._response.summary(now.timestamp())
                 self._attributes["response_detail"] = {
-                    k: summary.pop(k) for k in ("pi", "pi_change", "rooms", "period")
+                    k: summary.pop(k)
+                    for k in (
+                        "pi",
+                        "pi_change",
+                        "rooms",
+                        "period",
+                        "control_benefit",
+                        "weighted_release_drop",
+                    )
+                    if k in summary
                 }
                 self._attributes["thermal_response"] = summary
         except Exception:
