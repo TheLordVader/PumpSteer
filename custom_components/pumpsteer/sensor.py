@@ -178,6 +178,7 @@ class PumpSteerSensor(RestoreEntity):
     _unrecorded_attributes = frozenset(
         {
             "price_plan",
+            "response_detail",
             "extra_temperature_zones",
             "external_heat_sensor_health",
             "external_heat_source_activity",
@@ -251,6 +252,7 @@ class PumpSteerSensor(RestoreEntity):
         self._control_strategy: str = self._control_strategy_mode(self._cfg())
         self._thresholds = PriceThresholds()
         self._current_price: Optional[float] = None
+        self._response_price_slot = None
         self._current_price_unit: Optional[str] = None
         # Display/estimation only; never read by control decisions.
         self._price_reference: Optional[float] = None
@@ -1081,7 +1083,6 @@ class PumpSteerSensor(RestoreEntity):
         reason_code: str | None = None,
     ) -> None:
         self._comfort_sample = None
-        self._thermal_model.end_low_load()
         self._response.interrupt()
         self._thermal_model.cancel_segment(reason_code or "safe_mode")
         self._thermal_learning_active = False
@@ -1233,7 +1234,6 @@ class PumpSteerSensor(RestoreEntity):
             else None
         )
         if previous and inputs.source_identity != previous.source_identity:
-            self._thermal_model.end_low_load()
             self._response.interrupt()
             self._thermal_model.cancel_segment("temperature_sources_changed")
         self._temperature_cycle = inputs
@@ -1535,7 +1535,6 @@ class PumpSteerSensor(RestoreEntity):
                 except Exception as err:
                     error_now = dt_util.now()
                     self._clear_input_temperatures()
-                    self._thermal_model.end_low_load()
                     self._response.interrupt()
                     self._thermal_model.cancel_segment("update_error")
                     self._thermal_learning_active = False
@@ -1557,7 +1556,6 @@ class PumpSteerSensor(RestoreEntity):
                 if not self._options_update_pending:
                     break
         except asyncio.CancelledError:
-            self._thermal_model.end_low_load()
             self._response.interrupt()
             self._memory.clear_heps_runtime()
             self._clear_input_temperatures()
@@ -2038,12 +2036,12 @@ class PumpSteerSensor(RestoreEntity):
             return True, "confirmed_output_estimate"
         return True, "dispatched_output_estimate"
 
-    def _observe_low_load(self, now, inputs, extra):
+    def _observe_response(self, now, inputs, extra):
         """Use only the current cycle's observations. Never advance the detector here."""
         cfg = self._entry_options()
         if not inputs.complete_indoor:
             self._response.interrupt()
-            return False
+            return
         if (
             self._get_external_heat_sources(cfg)
             or self._external_heat.awaiting_observations
@@ -2057,74 +2055,87 @@ class PumpSteerSensor(RestoreEntity):
                 or self._external_heat.awaiting_observations
             ):
                 self._response.interrupt()
-                return False
+                return
         _, solar = self._current_solar_wm2(cfg, now)
         if solar is not None and solar >= SOLAR_DOWNWEIGHT_WM2:
             self._response.interrupt()
-            return False
+            return
         low = telemetry.low_load_observed(self.hass, cfg, now)
-        # Keep observation errors out of the legacy low-load and k paths.
-        try:
-            load = telemetry.response_load(self.hass, cfg, now, low)
-            target = extra.get("target_temperature")
-            heps = self._control_strategy == STRATEGY_HEPS
-            # Compare physical signals, not labels, menu order or setpoints.
-            # A changed target ends an open window in the observer.
-            obs = cfg.get("heatpump_observations") or {}
-            source = (
-                inputs.indoor_composition,
-                inputs.source_identity,
-                heps,
-                cfg.get(HEATPUMP_POWER_ENTITY),
-                telemetry.compressor_entity(cfg),
-                tuple(obs.get(k) for k in ("valve", "valve_heat_state", "auxiliary")),
-                sorted(
-                    json.dumps(
-                        {k: v for k, v in row.items() if k not in ("name", "id")},
-                        sort_keys=True,
-                    )
-                    for row in self._get_external_heat_sources(cfg)
-                ),
-            )
-            key = hashlib.sha256(
-                json.dumps(source, sort_keys=True).encode()
-            ).hexdigest()[:16]
-            cutoff = report_cutoff(
-                cfg,
-                now,
-                self._temperature_reported_after,
-                outdoor=False,
-                require_age=True,
-            )
-            self._response.observe(
-                reports=observation_reports(self.hass, inputs, cutoff),
-                t=now.timestamp(),
-                key=key,
-                indoor=inputs.indoor,
-                outdoor=inputs.outdoor,
-                target=target,
-                load=load,
-                rooms={key: v for key, _, v in inputs.rows},
-                braking=(extra.get("brake_factor") or 0) > 0
-                and (extra.get("price_offset_c") or 0) > 0,
-                floor=extra.get("eco_floor_c") if heps else None,
-                requested=(extra.get("heps_desired_strength") or 0) > 0,
-                clean=target is not None
-                and load != "unknown"
-                and not extra.get("cold_limit"),
-            )
-        except Exception:
-            self._response.interrupt()
-            _LOGGER.debug("Skipped passive response observation", exc_info=True)
-        if not low:
-            return False
-        self._thermal_model.observe_low_load(
-            now,
-            inputs.indoor,
-            inputs.outdoor,
-            {key: v for key, _, v in inputs.rows if v is not None},
+        load = telemetry.response_load(self.hass, cfg, now, low)
+        target = extra.get("target_temperature")
+        heps = self._control_strategy == STRATEGY_HEPS
+        # Compare physical signals, not labels, menu order or setpoints.
+        # A changed target ends an open window in the observer.
+        obs = cfg.get("heatpump_observations") or {}
+        source = (
+            inputs.indoor_composition,
+            inputs.source_identity,
+            heps,
+            cfg.get(HEATPUMP_POWER_ENTITY),
+            telemetry.compressor_entity(cfg),
+            tuple(obs.get(k) for k in ("valve", "valve_heat_state", "auxiliary")),
+            sorted(
+                json.dumps(
+                    {k: v for k, v in row.items() if k not in ("name", "id")},
+                    sort_keys=True,
+                )
+                for row in self._get_external_heat_sources(cfg)
+            ),
         )
-        return True
+        key = hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest()[
+            :16
+        ]
+        cutoff = report_cutoff(
+            cfg,
+            now,
+            self._temperature_reported_after,
+            outdoor=False,
+            require_age=True,
+        )
+        # A room keeps its own observations across changes of its share.
+        # Composite sensors must still denote the same underlying sources.
+        room_ids = {}
+        for entity, _, _ in inputs.rows:
+            attrs = self.hass.states.get(entity).attributes
+            members = attrs.get("source_weights") or sorted(
+                attrs.get("source_temperatures_used") or {}
+            )
+            room_ids[entity] = hashlib.sha256(
+                json.dumps((entity, members), sort_keys=True).encode()
+            ).hexdigest()[:16]
+        tariff = None
+        if (
+            self._current_price is not None
+            and self._response_price_slot
+            and self._current_price_unit
+        ):
+            tariff = (
+                self._current_price,
+                self._current_price_unit,
+                *self._response_price_slot,
+            )
+        self._response.observe(
+            tariff=tariff,
+            power_kw=telemetry.read_heatpump_power_and_compressor(self.hass, cfg)[0]
+            if load in ("low", "high")
+            else None,
+            room_ids=room_ids,
+            reports=observation_reports(self.hass, inputs, cutoff),
+            t=now.timestamp(),
+            key=key,
+            indoor=inputs.indoor,
+            outdoor=inputs.outdoor,
+            target=target,
+            load=load,
+            rooms={key: v for key, _, v in inputs.rows},
+            braking=(extra.get("brake_factor") or 0) > 0
+            and (extra.get("price_offset_c") or 0) > 0,
+            floor=extra.get("eco_floor_c") if heps else None,
+            requested=(extra.get("heps_desired_strength") or 0) > 0,
+            clean=target is not None
+            and load != "unknown"
+            and not extra.get("cold_limit"),
+        )
 
     async def _set_state(
         self,
@@ -2292,17 +2303,17 @@ class PumpSteerSensor(RestoreEntity):
                 or mode not in (MODE_PI, MODE_BRAKING, MODE_BRAKE_HOLD, MODE_PREBRAKE)
             ):
                 self._response.interrupt()
-                self._thermal_model.end_low_load()
-            elif not self._observe_low_load(now, inputs, extra):
-                self._thermal_model.end_low_load()
+            else:
+                self._observe_response(now, inputs, extra)
             if validated and mode != MODE_SAFE:
-                self._attributes["thermal_response"] = self._response.summary(
-                    now.timestamp()
-                )
+                summary = self._response.summary(now.timestamp())
+                self._attributes["response_detail"] = {
+                    k: summary.pop(k) for k in ("pi", "pi_change", "rooms", "period")
+                }
+                self._attributes["thermal_response"] = summary
         except Exception:
             self._response.interrupt()
-            self._thermal_model.end_low_load()
-            _LOGGER.debug("Skipped passive low-load observation", exc_info=True)
+            _LOGGER.debug("Skipped passive response observation", exc_info=True)
 
 
 class PumpSteerInputTemperatureSensor(SensorEntity):

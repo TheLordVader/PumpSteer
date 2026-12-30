@@ -18,6 +18,8 @@ Full documentation is available at **[johanalvedal.github.io/PumpSteer](https://
 
 ### Fork candidate review
 
+[3.7.0-beta.1 · Passive learning during ordinary heating and recovery](docs/review/3.7.0-beta.1/README.md)
+
 [3.6.0-beta.12 · Independent response checks and safe dispatch](docs/review/3.6.0-beta.12/README.md)
 
 [3.6.0-beta.11 · Control continuity and passive recovery checks](docs/review/3.6.0-beta.11/README.md)

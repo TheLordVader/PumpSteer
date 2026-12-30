@@ -136,7 +136,14 @@ def test_release_shadow_has_no_control_side_effects(request, monkeypatch):
                 s, d, clock, ([5.0] * 8 + [0.5] * 16) if 1 <= i < 10 else [1.0] * 24
             )
             rows.append(
-                (s.state, {k: v for k, v in a.items() if k != "thermal_response"})
+                (
+                    s.state,
+                    {
+                        k: v
+                        for k, v in a.items()
+                        if k not in ("thermal_response", "response_detail")
+                    },
+                )
             )
         snap = s.extra_restore_state_data.as_dict()
         snap.pop("response_v1")

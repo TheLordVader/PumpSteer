@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import json
 import math
-from statistics import median
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Mapping, Optional
@@ -171,28 +170,12 @@ class CleanSession:
         return None
 
 
-@dataclass
-class _LowLoad:
-    """One conditional forecast per uninterrupted low-load spell."""
-
-    start: float
-    last: float
-    initial: float
-    minimum: float
-    rooms: dict[str, float]
-    origin: float | None = None
-    indoor: float = 0.0
-    delta: float = 0.0
-    predicted: float | None = None
-    done: bool = False
-
-
 class ThermalModel:
     """Single clean RC cooling estimator backed by uninterrupted idle segments."""
 
     def __init__(self) -> None:
         self._prior_tau_hours: float = DEFAULT_TAU_HOURS
-        self._low: _LowLoad | None = None
+        # Legacy archive for downgrade. New observations live only in ResponseHistory.
         # Forecast UTC epoch, elapsed seconds, initial drop, starting indoor–outdoor
         # difference, observed and previously predicted cooling rates (°C/h).
         self._outcomes: list[list[float | None]] = []
@@ -527,64 +510,6 @@ class ThermalModel:
         if solar_mild:
             seg.solar_downweight_samples += 1
 
-    def end_low_load(self) -> None:
-        self._low = None
-
-    def observe_low_load(
-        self, now: datetime, indoor: float, outdoor: float, rooms: Mapping[str, float]
-    ) -> None:
-        """Observe the combined system including residual radiator heat.
-
-        This signed response is never a clean cooling session, a source of k
-        or an input to control. Keep flat and rising outcomes too.
-        """
-        ts = now.timestamp()
-        if (
-            not all(math.isfinite(v) for v in (ts, indoor, outdoor, *rooms.values()))
-            or indoor - outdoor < MIN_DELTA_T_C
-        ):
-            self.end_low_load()
-            return
-        w = self._low
-        if (
-            w is None
-            or not 0 <= ts - w.last <= MAX_SAMPLE_GAP_SECONDS
-            or w.rooms.keys() != rooms.keys()
-        ):
-            self._low = _LowLoad(ts, ts, indoor, indoor, dict(rooms))
-            return
-        if ts == w.last:
-            return
-        w.last = ts
-        if w.done:
-            return
-        w.minimum = min(w.minimum, indoor)
-        rises = [v - w.rooms[k] for k, v in rooms.items()]
-        if indoor - w.minimum > MAX_INTRA_WARMING_C or _localized_heat(rises):
-            w.done = True
-            return
-        if w.origin is None:
-            # Score a later hour separately from the transient first half hour.
-            if ts - w.start >= 1800:
-                w.origin, w.indoor, w.delta = ts, indoor, indoor - outdoor
-                if self._outcomes:
-                    # Do not train or score overlapping windows after clock rollback.
-                    if ts < self._outcomes[-1][0] + self._outcomes[-1][1]:
-                        w.done = True
-                        return
-                    w.predicted = median(row[4] for row in self._outcomes)
-            return
-        elapsed = ts - w.origin
-        if elapsed >= 3600:
-            # First actual sample at/after the horizon. Record duration and
-            # compare rates per hour, without inventing a boundary reading.
-            drop = (w.indoor - indoor) * 3600 / elapsed
-            self._outcomes.append(
-                [w.origin, elapsed, w.initial - w.indoor, w.delta, drop, w.predicted]
-            )
-            del self._outcomes[:-MAX_CLEAN_SESSIONS]
-            w.done = True
-
     def cancel_segment(self, reason: str = "interrupted") -> None:
         """Discard an in-progress segment (e.g. sensor swap or safe mode)."""
         if self._segment is not None:
@@ -613,7 +538,6 @@ class ThermalModel:
         src = data if isinstance(data, dict) else {}
         attrs = fallback_attrs if isinstance(fallback_attrs, dict) else {}
         self._segment = None
-        self.end_low_load()
         self._outcomes = []
         history = src.get("low_load_v1")
         if isinstance(history, list):

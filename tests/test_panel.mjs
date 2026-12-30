@@ -823,7 +823,7 @@ test("Reduced coverage explains effective weights and passive pause in both lang
     assert.match(html,/75[.,]0%/);
     assert.match(html,/25[.,]0%/);
     assert.match(html,language==="sv"?/Väntar på ny rapport/:/Waiting for a fresh report/);
-    assert.match(p._responseCard({steps:0,excluded:"indoor_coverage"}),language==="sv"?/innegivare/:/indoor sensors/);
+    assert.match(p._responseLearning({pi:{reason:"paused"}},true).body,language==="sv"?/Pausad/:/Paused/);
   }
 });
 
@@ -948,5 +948,20 @@ test("response evidence is independent by track and empty tracks stay honest", (
       ["Low heat output · Qualified", "Natural restart · Paused", "After price braking · Collecting", "Interrupted"])) assert.ok(body.includes(text),text);
     assert.match(body,/512 min/);
     assert.doesNotMatch(body,/undefined|NaN|kWh/);
+  }
+});
+
+test("rooms and tariffs stay escaped, comparable and separate from hypothetical decisions", () => {
+  for (const language of ["en","sv"]) {
+    const {p} = panel(language);
+    const r = {pi_hours:9, pi:{verified:5, reason:"reference",mae:0.03},
+      rooms:{"sensor.a":{count:9, change:-.05, offset:-.12}},
+      period:{time:1780000000,energy:.75,cost:1.75,unit:"<bad>/kWh",final_min:151,returned:512},
+      partial_brakes:3,evaluated:0};
+    const h=p._learning({control_strategy:"heps",thermal_response:r},{indoor:[{name:"<Hall>",entity_id:"sensor.a"}]});
+    for(const text of ["&lt;Hall&gt;","&lt;bad&gt;","151 min","512 min","learn-rooms","learn-period","learn-shadow"]) assert.ok(h.includes(text),text);
+    assert.doesNotMatch(h,/<Hall>|<bad>|NaN|undefined|Same decision|Samma beslut/);
+    const blank=p._learning({thermal_response:{}},{});
+    assert.doesNotMatch(blank,/learn-period|learn-rooms|NaN|undefined/);
   }
 });

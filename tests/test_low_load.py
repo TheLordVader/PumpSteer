@@ -8,41 +8,57 @@ from test_heps_integration import _setup_heps
 from test_min_brake_price import step
 from custom_components.pumpsteer.thermal_model import ThermalModel
 from custom_components.pumpsteer import telemetry
+from custom_components.pumpsteer.response import ResponseHistory
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def feed(m, t, x=18, rooms=None):
-    m.observe_low_load(START + timedelta(minutes=t), x, 0, rooms or {"a": x})
+    m.observe(
+        START.timestamp() + t * 60,
+        key="a",
+        indoor=x,
+        outdoor=0,
+        target=18,
+        load="low",
+        braking=False,
+        clean=True,
+        floor=None,
+        rooms=rooms or {"a": x},
+    )
 
 
 def history(m):
-    return m.export_state()["low_load_v1"]
+    return [x.settled for x in m.events if x.settled]
 
 
 def test_signed_forward_only_and_no_window_across_boot():
-    m = ThermalModel()
+    m = ResponseHistory()
     for i, d in enumerate([0.1, 0, -0.1, 0.2]):
         for t in range(0, 200, 5):
             feed(m, 240 * i + t, 18 - d * max(0, min(1, (t - 30) / 60)))
-        m.end_low_load()
+        m.interrupt()
     rows = history(m)
     assert len(rows) == 4 and rows[0][-1] is None
     assert [round(r[4], 4) for r in rows] == [0.1, 0, -0.1, 0.2]
     assert [round(r[-1], 4) for r in rows[1:]] == [0.1, 0.05, 0]
     for t in range(1000, 1081, 5):
         feed(m, t)
-    state = m.export_state()
+    old = ThermalModel()
+    state = old.export_state()
+    state["low_load_v1"] = rows.copy()
     state["low_load_v1"] += [[1], [1, 3600, 1, 4, 0, float("nan")], None]
-    m.restore_state(state)
+    old.restore_state(state)
+    assert old.export_state()["low_load_v1"] == rows
+    m.restore(m.export())
     feed(m, 1090)
     assert history(m) == rows
-    assert not m.tau_valid and not m.clean_session_count and not m.segment_active
+    assert not old.tau_valid and not old.clean_session_count and not old.segment_active
 
 
 @pytest.mark.parametrize("bad", ["gap", "spike", "swap", "local", "reverse", "nan"])
 def test_window_breaks(bad):
-    m = ThermalModel()
+    m = ResponseHistory()
     for t in range(0, 91, 5):
         if bad == "gap" and 40 <= t <= 50:
             continue
@@ -117,6 +133,8 @@ def test_no_price_peak(request, monkeypatch, case):
     for t in range(0, 91, 5):
         c[0] = start + timedelta(minutes=t)
 
+        d["sensor.indoor"].last_reported = c[0]
+
         def reading(x, aged=False):
             return NS(
                 state=str(x),
@@ -147,7 +165,7 @@ def test_no_price_peak(request, monkeypatch, case):
                 d["sensor.a"].state = "900"
         a = step(s, d, c, [1.0] * 48, categories=["normal"] * 48)
         assert a["mode"] == "normal"
-    assert len(history(s._thermal_model)) == int(
+    assert len(history(s._response)) == int(
         case
         in ("ok", "silent_zero", "no_price_control", "base", "aux_idle", "stop_only")
     )
@@ -157,20 +175,20 @@ def test_no_price_peak(request, monkeypatch, case):
 
 
 def test_ring_and_late_sample():
-    m = ThermalModel()
+    m = ResponseHistory()
     for i in range(34):
         for t in (0, 15, 30, 45, 60, 75, 89, 94):
             feed(m, 120 * i + t, 18.0 - 0.1 * t / 60)
     rows = history(m)
     assert len(rows) == 30 and rows[-1][1] == 3840
     assert round(rows[-1][4], 4) == round(rows[-1][5], 4) == 0.1
-    assert not m.tau_valid and not m.export_state()["forward_errors"]
+    assert not hasattr(m, "tau_valid") and "forward_errors" not in m.export()
 
 
 def test_no_future_training_on_clock_rollback():
-    m = ThermalModel()
+    m = ResponseHistory()
     for start in [300, 0, 350, 500]:
         for t in range(0, 91, 5):
             feed(m, start + t)
-        m.end_low_load()
+        m.interrupt()
     assert len(history(m)) == 2

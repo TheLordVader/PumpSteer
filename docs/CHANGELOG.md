@@ -15,6 +15,16 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.7.0-beta.1] — Passive room and recovery observations
+
+- Follow ordinary one-hour temperature changes, including homes with one indoor sensor and no pump telemetry. Keep comparable room observations across weight changes.
+- Compare frozen forecasts with simple estimates, track recent misses and separate incomplete brake periods from hypothetical decisions.
+- Keep the two-hour forecast outcome separate from later cooling and the full return to target. Show actual price opportunities and estimated input cost only where coverage permits.
+- Share the PI entry point between Base and HEPS. The new evidence cannot set a target, change a brake or dispatch a command.
+- Summarise learning and expand individual rooms and episodes in English and Swedish.
+
+---
+
 ## [3.6.0-beta.12] — Independent observation checks and safe dispatch
 
 - Keep controller history when valid sensor readings change and return during a write. Revoke the write receipt even when the final reading is identical. A transient fault still interrupts the cycle.

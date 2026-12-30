@@ -447,9 +447,19 @@ def test_valid_report_during_write_keeps_last_publication_and_retries_once(
     previous = s.state
     stamp = run.save()["last_control_t"]
     sent = s.hass.services.async_call
-    model = s._thermal_model
-    model.observe_low_load(s._memory.last_control_t, 18, 2, {"sensor.indoor": 18})
-    window = model._low
+    model = s._response
+    model.observe(
+        s._memory.last_control_t.timestamp(),
+        key="history",
+        indoor=18,
+        outdoor=2,
+        target=18,
+        load="low",
+        braking=False,
+        floor=None,
+        clean=True,
+    )
+    window = model.active["low"]
     original = s._external_heat.observe_composition
     changes = []
 
@@ -468,7 +478,7 @@ def test_valid_report_during_write_keeps_last_publication_and_retries_once(
     assert s.state == previous and previous is not None
     assert a["receiver_state"] == "unverified"
     assert run.save()["last_control_t"] == stamp
-    assert model._low is window and None not in changes
+    assert model.active["low"] is window and None not in changes
     s.hass.services.async_call = sent
     assert run(5.5, primary=4)["outdoor_temperature"] == 4
     run(6, primary=4)

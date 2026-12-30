@@ -165,7 +165,7 @@ def apply_heps_overlay(
         fake_temp = outdoor - (pi_demand + preheat_boost_c)
     else:
         fake_temp = pi_fake
-    return max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, fake_temp)), preheat_boost_c
+    return _clamp_fake(fake_temp), preheat_boost_c
 
 
 def resolve_heps_thermal_tau(
@@ -352,6 +352,13 @@ def _ensure_display_plan(
             host._heps_plan_cached = False
 
 
+def _pi_demand(host: Any, ctx: CycleContext, **options) -> float:
+    """Base and HEPS share the same PI inputs and computation."""
+    return host._pi_output(
+        ctx.target, ctx.indoor, ctx.outdoor, ctx.now, ctx.cfg, **options
+    )
+
+
 def _clamp_fake(value: float) -> float:
     return max(MIN_FAKE_TEMP, min(MAX_FAKE_TEMP, value))
 
@@ -389,9 +396,7 @@ def _evaluate_precool_mode(host: Any, ctx: CycleContext) -> StepResult:
         indoor=ctx.indoor,
         outdoor=ctx.outdoor,
     )
-    host._pi_output(
-        ctx.target, ctx.indoor, ctx.outdoor, ctx.now, ctx.cfg, freeze_integral=True
-    )
+    _pi_demand(host, ctx, freeze_integral=True)
     host._pi_precool_paused = True
     brake_temp = host._brake_temp(ctx.outdoor)
     factor = host._update_brake_ramp(True, ctx.now, ramp_in=10.0, ramp_out=20.0)
@@ -435,12 +440,9 @@ def _evaluate_plain_pi_mode(host: Any, ctx: CycleContext) -> StepResult:
     else:
         host._memory.clear_heps_runtime(clear_had_preheat=True, now=ctx.now)
     host._prev_aggressiveness = ctx.aggressiveness
-    demand = host._pi_output(
-        ctx.target,
-        ctx.indoor,
-        ctx.outdoor,
-        ctx.now,
-        ctx.cfg,
+    demand = _pi_demand(
+        host,
+        ctx,
         freeze_integral=cold and ctx.indoor <= ctx.target and host._pi.integral >= 0,
     )
     # Limit simulated cold, never the measured winter baseline. Preserve
@@ -639,12 +641,9 @@ def evaluate_base_step(
             and not bridge_short_dip
         ):
             factor = host._update_brake_ramp(True, ctx.now, ctx.ramp_in, ctx.ramp_out)
-            pi_demand = host._pi_output(
-                ctx.target,
-                ctx.indoor,
-                ctx.outdoor,
-                ctx.now,
-                ctx.cfg,
+            pi_demand = _pi_demand(
+                host,
+                ctx,
                 freeze_integral=True,
             )
             pi_fake = _clamp_fake(ctx.outdoor - pi_demand)
@@ -720,9 +719,7 @@ def _base_expensive_step(host: Any, ctx: CycleContext) -> StepResult:
         brake_requested, ctx.now, ctx.ramp_in, ctx.ramp_out, hold_minutes=brake_hold
     )
     if factor > 0.0:
-        pi_demand = host._pi_output(
-            ctx.target, ctx.indoor, ctx.outdoor, ctx.now, ctx.cfg, freeze_integral=True
-        )
+        pi_demand = _pi_demand(host, ctx, freeze_integral=True)
         pi_fake = _clamp_fake(ctx.outdoor - pi_demand)
         brake_temp = host._brake_temp(ctx.outdoor, delta_c=brake_delta)
         fake_temp = pi_fake + (brake_temp - pi_fake) * factor
@@ -762,8 +759,9 @@ def _base_expensive_step(host: Any, ctx: CycleContext) -> StepResult:
             outdoor=ctx.outdoor,
         )
         host._finish_brake()
-        pi_demand = host._pi_output(
-            ctx.target, ctx.indoor, ctx.outdoor, ctx.now, ctx.cfg
+        pi_demand = _pi_demand(
+            host,
+            ctx,
         )
         fake_temp = pi_fake = _clamp_fake(ctx.outdoor - pi_demand)
         mode = MODE_PI
@@ -820,7 +818,10 @@ def _base_preheat_step(
         ramp_out=max(ctx.ramp_out, 10.0),
         dt_seconds=ctx.preheat_dt_seconds,
     )
-    base_demand = host._pi_output(ctx.target, ctx.indoor, ctx.outdoor, ctx.now, ctx.cfg)
+    base_demand = _pi_demand(
+        host,
+        ctx,
+    )
     strength = outlook.preheat_strength if outlook is not None else 1.0
     boost = PREHEAT_BOOST_C * preheat_factor * strength * ctx.headroom_factor
     boosted_demand = base_demand + boost
@@ -875,12 +876,9 @@ def _base_normal_step(
             False, ctx.now, ctx.ramp_in, ctx.ramp_out, hold_minutes=0.0
         )
 
-    pi_demand = host._pi_output(
-        ctx.target,
-        ctx.indoor,
-        ctx.outdoor,
-        ctx.now,
-        ctx.cfg,
+    pi_demand = _pi_demand(
+        host,
+        ctx,
         freeze_integral=factor > 0.0,
     )
     pi_fake = _clamp_fake(ctx.outdoor - pi_demand)
@@ -1277,12 +1275,9 @@ def _run_heps_pi_and_overlay(
         # Target-based preheating: clear stale negative integral so it never fights
         # intentional economic charging, and drive smoothly toward preheat_target.
         host._pi.clear_negative_integral(mem.learned_offset)
-        pi_demand = host._pi_output(
-            ctx.target,
-            ctx.indoor,
-            ctx.outdoor,
-            ctx.now,
-            ctx.cfg,
+        pi_demand = _pi_demand(
+            host,
+            ctx,
             freeze_integral=True,
         )
         pi_fake = _clamp_fake(ctx.outdoor - pi_demand)
@@ -1363,12 +1358,9 @@ def _run_heps_pi_and_overlay(
     accelerate_unwind = (not ext_guard) and (
         error >= 0.25 or (mem.heps_had_preheat and error >= 0.15)
     )
-    pi_demand = host._pi_output(
-        ctx.target,
-        ctx.indoor,
-        ctx.outdoor,
-        ctx.now,
-        ctx.cfg,
+    pi_demand = _pi_demand(
+        host,
+        ctx,
         freeze_integral=overlay_active,
         neg_integral_clamp=-1.5 if ext_guard else None,
         neg_unwind_gain=2.0 if accelerate_unwind else 1.0,
