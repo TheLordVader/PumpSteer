@@ -872,15 +872,18 @@ test("HEPS ignores legacy Base and labels modelled cost", () => {
   }
 });
 
-test("HEPS shows applied external relief in receiver units in both languages", () => {
+test("HEPS fireplace hero explains PI regulation, paused preheat, and protected learning", () => {
   for (const language of ["sv", "en"]) {
     const {p} = panel(language);
     const html = p._heroHeat({
-      heps_external_heat_control_enabled: true, external_heat_source_activity: {hp:"active"},
-      external_heat_relief_c: 1, external_heat_cost_kind: "purchased"
-    }, {external_heat_sources: [{id:"hp", name:"Aux", kind:"aux_heatpump"}]});
-    assert.ok(html.includes(language === "sv" ? "Minskad värmebegäran" : "Reduced heating request"));
-    assert.ok(html.includes(language === "sv" ? "+1,0 °C" : "+1.0 °C"));
+      heps_external_heat_control_enabled: true,
+      external_heat_source_activity: {stove:"active"},
+      external_heat_relief_c: 1,
+    }, {external_heat_sources: [{id:"stove", name:"Stove", kind:"fireplace"}]});
+    assert.ok(html.includes(language === "sv" ? "PI reglerar värmen automatiskt" : "PI regulates heat automatically"));
+    assert.ok(html.includes(language === "sv" ? "förvärmning pausad" : "preheating paused"));
+    assert.ok(html.includes(language === "sv" ? "inlärning skyddad" : "learning protected"));
+    assert.doesNotMatch(html, /is-applied|Minskad värmebegäran|Reduced heating request/);
   }
 });
 
@@ -1042,5 +1045,77 @@ test("weight-independent room inertia, building inertia, and missing-data diagno
     assert.match(body, language === "sv" ? /Vad som saknas och varför/ : /What is missing and why/);
     assert.match(body, /120/);
     assert.doesNotMatch(body, /undefined|NaN/);
+  }
+});
+
+test("beta.10 sampling_paused keeps verified badge and shows pause reason and room fire_spread", () => {
+  for (const language of ["sv", "en"]) {
+    const {p} = panel(language);
+    const {preview, body} = p._responseLearning({
+      sampling_paused: true,
+      pause_reason: "external_afterheat",
+      pi: {verified: 8, qualified: true, reason: "ready_simple", mae: 0.08, reference_mae: 0.14},
+      rooms: {
+        "sensor.hall": {
+          count: 12,
+          fire_spread: {
+            kitchen: {source_name: "Kökskamin", typical_rise_c: 0.8, onset_lag_min: 30, afterheat_half_life_min: 95, episodes: 3},
+          },
+        },
+      },
+    }, true, [{entity_id: "sensor.hall", name: "Hall"}]);
+    assert.match(preview, language === "sv" ? /8 prognoser/ : /8 forecasts/);
+    assert.match(preview, language === "sv" ? /1 kvalificerat område/ : /1 qualified area/);
+    assert.match(preview, language === "sv" ? /Insamling pausad/ : /Sampling paused/);
+    assert.match(body, language === "sv" ? /Eftervärme efter eldning/ : /Afterheat following fire/);
+    assert.match(body, language === "sv" ? /Tillförlitlig enkel prognos/ : /Reliable simple forecast/);
+    assert.match(body, language === "sv" ? /Värmespridning vid eldning/ : /Fire heat spread/);
+    assert.match(body, /Kökskamin/);
+    assert.match(body, /\+0[.,]8 °C/);
+    assert.match(body, /30 min/);
+    assert.match(body, /95 min/);
+    assert.doesNotMatch(body, /undefined|NaN/);
+  }
+});
+
+test("beta.10 honest thermal_tau_source labels never present priors as verified", () => {
+  for (const language of ["sv", "en"]) {
+    const {p} = panel(language);
+    const priorHtml = p._technical({state: "2"}, {
+      control_strategy: "heps",
+      thermal_tau_hours: 100,
+      thermal_clean_sessions: 0,
+      thermal_tau_valid: false,
+      thermal_tau_source: "prior",
+    }, "normal");
+    assert.match(priorHtml, language === "sv" ? /100[.,]0 h \(startvärde\)/ : /100[.,]0 h \(default prior\)/);
+    assert.doesNotMatch(priorHtml, /✓/);
+
+    const legacyHtml = p._technical({state: "2"}, {
+      control_strategy: "heps",
+      thermal_tau_hours: 64.2,
+      thermal_clean_sessions: 0,
+      thermal_tau_valid: false,
+      thermal_tau_source: "legacy",
+    }, "normal");
+    assert.match(legacyHtml, language === "sv" ? /64[.,]2 h \(ärvd, 0 nya perioder\)/ : /64[.,]2 h \(inherited, 0 new sessions\)/);
+
+    const prelimHtml = p._learning({
+      control_strategy: "heps",
+      thermal_tau_hours: 58.0,
+      thermal_clean_sessions: 2,
+      thermal_tau_valid: false,
+      thermal_tau_source: "preliminary",
+    }, {control_strategy: "heps"});
+    assert.match(prelimHtml, language === "sv" ? /58[.,]0 h \(preliminär\)/ : /58[.,]0 h \(preliminary\)/);
+
+    const verifiedHtml = p._technical({state: "2"}, {
+      control_strategy: "heps",
+      thermal_tau_hours: 52.3,
+      thermal_clean_sessions: 5,
+      thermal_tau_valid: true,
+      thermal_tau_source: "verified",
+    }, "normal");
+    assert.match(verifiedHtml, /52[.,]3 h ✓/);
   }
 });

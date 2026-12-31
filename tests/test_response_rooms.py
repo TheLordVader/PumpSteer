@@ -258,6 +258,9 @@ def test_repeated_pauses_do_not_recompute_history_or_retain_qualification(monkey
     assert before["pi_hours"] == 1
     monkeypatch.setattr(r, "_history_summary", lambda: pytest.fail("unnecessary scan"))
     for _ in range(5):
-        r.interrupt()
-        assert r.summary()["pi"]["reason"] == "paused"
-    assert before["pi"]["reason"] == "evidence"
+        r.interrupt("external_heat")
+        after = r.summary()
+        assert after["sampling_paused"] is True
+        assert after["pause_reason"] == "external_heat"
+        assert after["pi"]["reason"] == before["pi"]["reason"] == "evidence"
+    assert before["sampling_paused"] is False

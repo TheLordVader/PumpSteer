@@ -24,9 +24,9 @@ from custom_components.pumpsteer.sensor import PumpSteerSensor  # noqa: E402
 
 
 def previous_run():
-    """End a synthetic fire with an outstanding comfort watch."""
+    """End a synthetic fire with pending room observations."""
     tracker = ExternalHeatTracker()
-    tracker.observe_composition((("sensor.room_a", 1.0), ("sensor.room_b", 1.0)))
+    tracker.observe_composition(("sensor.room_a", "sensor.room_b"))
     start = dt_util.now() - timedelta(minutes=21)
     for step, (indoor, stove) in enumerate(
         [(21, 21), (21, 24), (21.3, 25), (21.3, 21.3)]
@@ -35,10 +35,14 @@ def previous_run():
         reading = RoomSourceReading(
             "stove", stove, 0, 0, source_kind="fireplace", entity_id="sensor.stove"
         )
-        state = tracker.update(now, indoor, [reading])
-        tracker.observe_recovery(state, now, indoor, 21, 1.0 if step == 2 else 0.0)
+        tracker.update(
+            now,
+            indoor,
+            [reading],
+            room_temps={"sensor.room_a": indoor, "sensor.room_b": indoor},
+        )
     rooms = tracker.export_observations()
-    assert rooms["stove"]["peak"] == 0 and rooms["stove"]["recovery"]
+    assert rooms["stove"]["peak"] == 0
     return {
         "thermal_model": {
             "external_heat_profiles_json": json.dumps(tracker.export_profiles()),
@@ -100,8 +104,7 @@ async def main(config):
             ]["stove"]
             == watch
         )
-        assert not sensor._external_heat._replacement_recovery
-        assert not sensor.extra_state_attributes.get("external_heat_relief_c")
+        assert "external_heat_relief_c" not in sensor.extra_state_attributes
 
     def report(key, value):
         hass.states.async_set(
@@ -135,8 +138,7 @@ async def main(config):
         report("room_b", 21.2)
         await sensor.async_update()
         assert not sensor._external_heat.awaiting_observations
-        assert sensor._external_heat._replacement_recovery
-        assert sensor.extra_state_attributes["external_heat_relief_c"] == 0
+        assert "external_heat_relief_c" not in sensor.extra_state_attributes
         # Exercise HA's real RestoreEntity serialization on a second load.
         sensor._pi.restore_integral(-4)
         await sensor.async_update()
@@ -172,18 +174,10 @@ async def main(config):
         await resumed.async_update()
         assert -4.1 < resumed._pi.integral < -3.99, resumed._pi.integral
         print("PASS Core PI memory after Store round trip and reload")
-        for key in ("room_a", "room_b", "stove"):
-            report(key, 20.8)
-        await sensor.async_update()
-        assert (
-            abs(sensor._external_heat.profiles["stove"].recovery_shortfall_c - 0.2)
-            < 1e-6
-        )
         for room in ("room_a", "room_b"):
             report(room, "unavailable")
         await sensor.async_update()
         assert sensor.extra_state_attributes["mode"] == "safe_mode"
-        assert not sensor._external_heat._replacement_recovery
         assert not sensor._external_heat.export_observations()
         print(
             "PASS Core",

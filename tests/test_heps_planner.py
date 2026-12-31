@@ -505,35 +505,6 @@ def test_late_entry_14min_into_30min_block_rejected_and_continuation_preserved()
     assert d_cont.profitable_minutes == 14.85
 
 
-def test_afterheat_forecast_limits_saturated_request_by_source():
-    from custom_components.pumpsteer.price_planner import _gain_at
-
-    def step(curves, later=1.5):
-        return plan_heps_step(
-            _intervals([0.5] * 4 + [5.0] * 8 + [later] * 20),
-            T0,
-            target_temp=18,
-            outdoor_now=2,
-            summer_threshold=15,
-            house_inertia=2,
-            aggressiveness=3,
-            preheat_enabled=True,
-            preheat_headroom_c=0.7,
-            heat_curves=curves,
-            external_heat_gain_c=sum(g for g, _ in curves),
-            external_heat_remaining_hours=max((t for _, t in curves), default=0),
-        )
-
-    assert step((), 0.25).action == "braking"
-    assert step((), 0.5).action == "normal"
-    assert step(()).desired_strength == -1
-    short = ((0.6, 0.25), (0.4, 3.0))
-    assert _gain_at(1, short) == _gain_at(1, short[1:])
-    assert step(short) == step(short[::-1])
-    assert -1 < step(short).desired_strength < step(((1.0, 3.0),)).desired_strength < 0
-    assert step(((2.0, 4.0),)).action == "normal"
-
-
 def test_short_recovery_and_equal_rate_before_short_peak():
     for after in ([0.5] * 4, [1.0] * 8):
         decision = plan_heps_step(
@@ -549,38 +520,10 @@ def test_short_recovery_and_equal_rate_before_short_peak():
         assert decision.action != "preheating", after
 
 
-def test_plan_uses_original_tail_time_constant():
-    from custom_components.pumpsteer.price_planner import _compute_reference_price
-
-    ivs = _intervals([0.5] * 8 + [5.0] * 8 + [1.0] * 20)
-    plan = build_heps_price_plan(
-        ivs,
-        T0,
-        target_temp=18,
-        outdoor_now=2,
-        summer_threshold=15,
-        house_inertia=2,
-        aggressiveness=3,
-        external_heat_gain_c=1.4,
-        external_heat_remaining_hours=2,
-    )
-    for i in [4, 8, 10]:
-        ref = _compute_reference_price(
-            ivs[i:],
-            18,
-            True,
-            now=T0,
-            fallback_outdoor=2,
-            external_heat_gain_c=1.4,
-            external_heat_remaining_hours=2,
-        )
-        assert plan[i]["reference_price"] == round(ref, 4)
-
-
-def test_reference_does_not_switch_units_when_heat_decays():
+def test_reference_does_not_switch_units_on_missing_weather():
     prices = [2.0] + [3.2] * 9 + [1.5] * 86
 
-    def decide(weather, gain):
+    def decide(weather, ext_active=False):
         return plan_heps_step(
             _intervals(prices, outdoor=weather),
             T0,
@@ -591,18 +534,16 @@ def test_reference_does_not_switch_units_when_heat_decays():
             aggressiveness=3,
             preheat_enabled=False,
             solar_gain_c_per_100wm2=0,
-            external_heat_gain_c=gain,
-            external_heat_remaining_hours=1,
-            heat_curves=((gain, 1),) if gain else (),
+            external_heat_active=ext_active,
         )
 
-    for gain in (0.0001, 0.1, 1):
-        explicit = decide(2, gain)
-        for weather in (None, [None, 2] * 48):
-            d = decide(weather, gain)
-            assert abs(d.reference_price - explicit.reference_price) < 1e-8
-            assert abs(d.desired_strength - 0.155097) < 1e-5
-    assert abs(decide(None, 0).reference_price - 1.664583) < 1e-6
+    explicit = decide(2, False)
+    for weather in (None, [None, 2] * 48):
+        d = decide(weather, False)
+        assert abs(d.reference_price - explicit.reference_price) < 1e-8
+        assert d.desired_strength == explicit.desired_strength
+    assert abs(decide(None, False).reference_price - 1.664583) < 1e-6
+    assert abs(decide(None, True).reference_price - 1.664583) < 1e-6
 
 
 def test_reference_price_consistent_on_partial_weather_and_solar_horizons():
@@ -644,7 +585,7 @@ def test_reference_price_consistent_on_partial_weather_and_solar_horizons():
 
     # Without explicit fallback_outdoor, mean available forecast temperature avoids 16x jumps.
     ref_no_fb = _compute_reference_price(
-        ivs_partial, 18.0, use_weather=True, now=T0, fallback_outdoor=None
+        ivs_partial, 18.0, use_weather=True, fallback_outdoor=None
     )
     assert abs(ref_no_fb - d_full.reference_price) < 1e-9
 
@@ -664,7 +605,6 @@ def test_reference_price_consistent_on_partial_weather_and_solar_horizons():
         ivs_solar_partial,
         18.0,
         use_weather=True,
-        now=T0,
         fallback_outdoor=2.0,
         solar_gain_c_per_100wm2=0.5,
     )
@@ -676,7 +616,7 @@ def test_reference_price_consistent_on_partial_weather_and_solar_horizons():
             [constant] * 96, outdoor=[2.0 if i < 48 else None for i in range(96)]
         )
         ref_const = _compute_reference_price(
-            const_ivs, 18.0, use_weather=True, now=T0, fallback_outdoor=2.0
+            const_ivs, 18.0, use_weather=True, fallback_outdoor=2.0
         )
         assert abs(ref_const - constant) < 1e-9
 
@@ -686,7 +626,6 @@ def test_reference_price_consistent_on_partial_weather_and_solar_horizons():
         ivs_none,
         18.0,
         use_weather=True,
-        now=T0,
         fallback_outdoor=2.0,
         solar_gain_c_per_100wm2=0.0,
     )
@@ -698,6 +637,6 @@ def test_reference_price_consistent_on_partial_weather_and_solar_horizons():
         outdoor=[18.0 if i < 48 else None for i in range(96)],
     )
     ref_warm = _compute_reference_price(
-        ivs_warm, 18.0, use_weather=True, now=T0, fallback_outdoor=18.0
+        ivs_warm, 18.0, use_weather=True, fallback_outdoor=18.0
     )
     assert abs(ref_warm - 1.5) < 1e-9

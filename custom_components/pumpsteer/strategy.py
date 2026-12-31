@@ -115,7 +115,6 @@ class _HepsContext:
     eff_ext_active: bool
     eff_ext_gain: float
     eff_ext_rem: float
-    curves: Any
     supplied: bool
     continuing: bool
     progress: float
@@ -509,7 +508,8 @@ def _evaluate_plain_pi_mode(host: Any, ctx: CycleContext) -> StepResult:
         ):
             if host._temperature_cycle is not None:
                 host._external_heat.observe_composition(
-                    host._temperature_cycle.indoor_composition
+                    host._temperature_cycle.physical_identity
+                    or host._temperature_cycle.source_identity
                 )
             ext = host._read_external_heat_state(ctx.cfg, ctx.now, ctx.indoor)
             host._last_external_heat_state = ext
@@ -517,7 +517,6 @@ def _evaluate_plain_pi_mode(host: Any, ctx: CycleContext) -> StepResult:
                 external_heat_active=ext.active,
                 external_heat_afterheat=ext.afterheat,
                 external_heat_reason=ext.reason,
-                external_heat_relief_c=0.0,
             )
     else:
         extra["note"] = "Price control disabled (aggressiveness=0)"
@@ -959,7 +958,8 @@ def _build_heps_context(host: Any, ctx: CycleContext, resumed: Any) -> _HepsCont
         solar_coeff = 0.0
     if has_ext and host._temperature_cycle is not None:
         host._external_heat.observe_composition(
-            host._temperature_cycle.indoor_composition
+            host._temperature_cycle.physical_identity
+            or host._temperature_cycle.source_identity
         )
     ext_state = (
         host._read_external_heat_state(
@@ -971,7 +971,6 @@ def _build_heps_context(host: Any, ctx: CycleContext, resumed: Any) -> _HepsCont
     eff_active = ext_state.controllable_heat if ext_enabled else False
     eff_gain = ext_state.estimated_gain_c if ext_enabled else 0.0
     eff_rem = ext_state.estimated_remaining_hours if ext_enabled else 0.0
-    curves = ext_state.heat_curves if ext_enabled else ()
     preview_demand = host._pi_preview(
         ctx.target, ctx.indoor, ctx.outdoor, ctx.now, ctx.cfg
     )
@@ -996,7 +995,6 @@ def _build_heps_context(host: Any, ctx: CycleContext, resumed: Any) -> _HepsCont
         eff_ext_active=eff_active,
         eff_ext_gain=eff_gain,
         eff_ext_rem=eff_rem,
-        curves=curves,
         supplied=supplied,
         continuing=continuing,
         progress=(resumed[0] if resumed else 0.0),
@@ -1032,10 +1030,6 @@ def _plan_and_cache_heps(host: Any, ctx: CycleContext, hc: _HepsContext) -> Any:
         currently_braking=hc.continuing,
         tau_hours_override=(hc.tau_active if hc.heps_thermal_active else None),
         solar_gain_c_per_100wm2=hc.solar_gain_coeff,
-        external_heat_gain_c=hc.eff_ext_gain,
-        external_heat_remaining_hours=hc.eff_ext_rem,
-        heat_curves=hc.curves,
-        preheat_headroom_c=ctx.preheat_headroom,
     )
     decision = plan_economic_step(
         "heps",
@@ -1072,9 +1066,6 @@ def _plan_and_cache_heps(host: Any, ctx: CycleContext, hc: _HepsContext) -> Any:
         round(hc.solar_gain_coeff, 2),
         hc.eff_ext_active,
         hc.supplied,
-        round(hc.eff_ext_gain, 1),
-        round(hc.eff_ext_rem, 1),
-        tuple((round(g, 1), round(h, 1)) for g, h in hc.curves),
     )
     if host._heps_plan_cache is not None and host._heps_plan_cache[0] == cache_key:
         host._price_plan = [
@@ -1143,11 +1134,9 @@ def _record_heps_learning(
         fake_temp=fake_temp,
         solar_wm2=solar_guard,
         external_heat_observed=(
-            hc.ext_state.learning_inhibited or host._external_heat.awaiting_observations
+            hc.ext_state.learning_blocked or host._external_heat.awaiting_observations
         ),
-        external_afterheat_observed=(
-            hc.ext_state.afterheat and hc.ext_state.control_guard
-        ),
+        external_afterheat_observed=hc.ext_state.afterheat,
         idle_driven=True,
         summer_threshold=ctx.summer_threshold,
     )
@@ -1205,7 +1194,6 @@ def _build_heps_extra(
         external_heat_afterheat=ext.afterheat,
         external_heat_reason=ext.reason,
         external_heat_cost_kind=ext.cost_kind,
-        external_heat_relief_c=round(out.get("ext_relief_c", 0.0), 2),
         external_heat_gain_c=ext.estimated_gain_c,
         external_heat_remaining_hours=ext.estimated_remaining_hours,
         external_heat_afterheat_half_life_hours=ext.afterheat_half_life_hours,
@@ -1246,21 +1234,9 @@ def _active_heps_block(host: Any, ctx: CycleContext, decision: Any) -> Any:
     return host._block_key(start, end)
 
 
-def _min_indoor_reading(host: Any) -> Optional[float]:
-    temp_cycle = getattr(host, "_temperature_cycle", None)
-    if temp_cycle is None:
-        return None
-    vals = [
-        float(temp)
-        for _, _, temp in getattr(temp_cycle, "rows", ())
-        if type(temp) in (int, float)
-    ]
-    return min(vals) if vals else None
-
-
 def _run_heps_pi_and_overlay(
     host: Any, ctx: CycleContext, hc: _HepsContext
-) -> tuple[float, float, float, float, float, float, bool, float]:
+) -> tuple[float, float, float, float, float, float, bool]:
     mem = host._memory
     preview_demand = hc.preview_demand
     if mem.heps_had_preheat and mem.heps_applied > 0.0 and ctx.indoor < ctx.target:
@@ -1310,7 +1286,6 @@ def _run_heps_pi_and_overlay(
             price_offset_c,
             effective,
             limited,
-            0.0,
         )
 
     preview_pi = _clamp_fake(ctx.outdoor - preview_demand)
@@ -1318,22 +1293,6 @@ def _run_heps_pi_and_overlay(
         mem.heps_applied, preview_demand, preview_pi, ctx.outdoor, hc.brake_temp
     )
     ext_guard = hc.ext_heat_control_enabled and hc.ext_state.control_guard
-    min_room = _min_indoor_reading(host)
-    room_floor_ok = min_room is None or min_room >= hc.eco_floor + 0.15
-    ext_relief_cap = 0.0
-    if (
-        hc.ext_heat_control_enabled
-        and hc.ext_state.controllable_heat
-        and not hc.ext_state.uncertain_heat
-        and host._temperature_cycle is not None
-        and host._temperature_cycle.complete_indoor
-        and mem.heps_applied == 0.0
-        and hc.ext_state.estimated_gain_c >= 0.35
-        and ctx.indoor >= ctx.target - 0.15
-        and room_floor_ok
-    ):
-        temp_gate = max(0.0, min(1.0, (ctx.indoor - (ctx.target - 0.15)) / 0.30))
-        ext_relief_cap = min(2.0, hc.ext_state.estimated_gain_c * 0.45) * temp_gate
     overlay_active = (
         abs(min(preview_fake, ctx.signal_cap) - min(preview_pi, ctx.signal_cap)) > 1e-4
     )
@@ -1363,18 +1322,6 @@ def _run_heps_pi_and_overlay(
     fake_temp, preheat_boost_c = apply_heps_overlay(
         mem.heps_applied, pi_demand, pi_fake, ctx.outdoor, hc.brake_temp
     )
-    ext_relief_c = 0.0
-    if ext_relief_cap > 0.0 and mem.heps_applied == 0.0:
-        # Reduce purchased primary heat demand while leaving mild negative margin intact.
-        max_relief = max(
-            0.0,
-            min(
-                ctx.signal_cap - pi_fake, pi_demand - min(0.0, host._pi.integral) + 1.0
-            ),
-        )
-        ext_relief_c = min(ext_relief_cap, max_relief)
-        if ext_relief_c > 0.0:
-            fake_temp = _clamp_fake(fake_temp + ext_relief_c)
 
     fake_temp, pi_fake, price_offset_c, capped_demand, effective, limited = (
         _apply_signal_cap(
@@ -1383,18 +1330,14 @@ def _run_heps_pi_and_overlay(
     )
     if limited:
         preheat_boost_c, pi_demand = max(0.0, -price_offset_c), capped_demand
-        ext_relief_c = max(0.0, min(ext_relief_c, max(0.0, price_offset_c)))
-    # Relief and price shifting are mutually exclusive. Only the latter
-    # belongs in the savings ledger, including when a signal cap applies.
     return (
         fake_temp,
         pi_fake,
         pi_demand,
         preheat_boost_c,
-        0.0 if ext_relief_c else price_offset_c,
+        price_offset_c,
         effective,
         limited,
-        ext_relief_c,
     )
 
 
@@ -1540,7 +1483,6 @@ def evaluate_heps_step(
         price_offset_c,
         effective,
         limited,
-        ext_relief_c,
     ) = _run_heps_pi_and_overlay(host, ctx, hc)
     mode = (
         MODE_HOLIDAY
@@ -1573,7 +1515,6 @@ def evaluate_heps_step(
             mode=mode,
             solar_now_wm2=solar_now_wm2,
             solar_gain_now_c=solar_gain_now_c,
-            ext_relief_c=ext_relief_c,
         ),
     )
     return StepResult(

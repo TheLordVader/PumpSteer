@@ -15,6 +15,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.7.0-beta.10] — Simplified fireplace control, per-physical-sensor learning, passive room heat spread, and clearer panel status
+
+- Remove extra direct fireplace relief (`external_heat_relief_c` / `ext_relief_cap`), the legacy `1.4` multiplier, redundant price-planner decay math (`HeatCurves`, `_gain_at`, `_decaying_external_gain`), and dead/write-only symbols (`observe_recovery`, `recovery_shortfall_c`, `typical_peak_kw`, `_replacement_recovery`) while preserving fireplace detection, profile learning, afterheat tracking, preheat-suppression guard, `neg_integral_clamp=-1.5` during external heat guard, and dynamic PI recovery.
+- Move external-heat baseline, detection, and observation-composition tracking to physical sensor identity and per-room temperatures (median for ≥ 3 rooms, mean for 2, single for 1), completely independent of comfort weights across weight changes, mid-fire reweighting, dropout, restart, and 1-sensor minimal installations.
+- Add passive per-room fire heat-spread tracking (`RoomSpreadProfile`: `episodes`, `typical_rise_c`, `spread_ratio`, `onset_lag_min`, `afterheat_half_life_min`) exposed in unrecorded `response_detail` (zero Recorder bloat). Unify learning pause gates (`learning_blocked or awaiting_observations`) across `ThermalModel`, `ResponseHistory`, and HEPS learning, while separating `sampling_paused` + `pause_reason` from previously verified `qualified`/`forecast_reliable` state.
+- Expose compact `thermal_tau_source` (`verified` / `preliminary` / `legacy` / `prior`) and update the sidebar panel (SV & EN) with simplified fireplace copy, per-room heat-spread details, visible pause reasons that keep verified status visible, and honest labeling of default/inherited thermal inertia priors (`0` validated sessions never look verified). Keep all new learning strictly passive and compatible with `3.7.0-beta.9` rollback.
+
+---
+
 ## [3.7.0-beta.9] — Order-independent qualification, fresh idle start guard, single-owner recovery, and pre-start pulse boundary
 
 - Make `ThermalModel` qualification (`_active_scores_valid`, `_score_group_beats`) strictly independent of room-ID sort order by evaluating both all active scores and each active room's recent validation window with `math.fsum` aggregation across active rooms, while keeping retired sensors excluded and `forward_errors` invalidation intact. Also use `math.fsum` in building inertia, confidence, and episode score averaging for permutation-invariant rounding.

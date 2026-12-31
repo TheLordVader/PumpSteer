@@ -246,14 +246,12 @@ def test_preheat_suppressed_by_active_or_afterheat_external_source():
         aggressiveness=3,
         preheat_enabled=True,
         external_heat_active=True,
-        external_heat_gain_c=2.5,
-        external_heat_remaining_hours=4.0,
     )
     assert d_norm.action == "preheating"
     assert d_ext.action == "normal"
     assert d_ext.reason == "external_heat_active"
 
-    # Build 24h plan with strong decaying afterheat -> near-term slots suppressed cleanly
+    # Build 24h plan with active external heat -> immediate slot suppressed cleanly
     plan = build_heps_price_plan(
         ivs,
         now,
@@ -264,8 +262,6 @@ def test_preheat_suppressed_by_active_or_afterheat_external_source():
         aggressiveness=3,
         preheat_enabled=True,
         external_heat_active=True,
-        external_heat_gain_c=2.5,
-        external_heat_remaining_hours=3.0,
     )
     assert plan[0]["planned_action"] == "normal"
 
@@ -921,7 +917,7 @@ def test_two_channels_share_one_gain_and_keep_independent_learning(monkeypatch):
     assert tracker.room_channel("stove", False) == channel
     assert tracker.profiles[channel].episodes == 5
     monkeypatch.setattr(
-        tracker, "_update_room", lambda *args: ("ok", True, False, 2, 1, 1)
+        tracker, "_update_room", lambda *args, **kwargs: ("ok", True, False, 2, 1, 1)
     )
     result = tracker.update(
         datetime.now(timezone.utc),
@@ -939,7 +935,6 @@ def test_two_channels_share_one_gain_and_keep_independent_learning(monkeypatch):
         ],
     )
     assert result.estimated_gain_c == 2
-    assert result.heat_curves == ((2, 1),)
     assert result.source_profile_basis[channel] == "learned"
     assert result.source_profile_basis["stove"] == "heuristic_default"
     assert result.source_activity == {
@@ -1108,13 +1103,14 @@ def test_afterheat_with_and_without_residual_pi_demand(
     assert run(0, 21, 21)["preheat_boost_c"] > 0
     active = run(20, 21, 23)
     assert active["external_heat_active"]
-    assert active["external_heat_relief_c"] > 0
+    assert "external_heat_relief_c" not in active
     assert active["external_heat_cost_kind"] == "free"
     assert active["price_offset_c"] == 0
+    assert active["preheat_boost_c"] == 0
     s._pi._integral = integral
     tail = run(70, 21.2, local)
     assert tail["external_heat_afterheat"] and 0 < tail["external_heat_gain_c"] < 1.5
-    assert tail["external_heat_relief_c"] == 0.0
+    assert "external_heat_relief_c" not in tail
     assert tail["price_offset_c"] == 0
     assert s._price_plan[0]["planned_action"] == "normal"
     s._config_entry.options["heps_external_heat_control_enabled"] = False
@@ -1672,10 +1668,8 @@ def test_weak_second_fire_with_independent_appliance_status():
     ambiguous = observe(False)
     assert ambiguous.source_activity["second:temp"] == "unknown"
     assert ambiguous.source_activity["primary"] == "active"
-    assert len(ambiguous.heat_curves) == 1
     independent = observe(True)
     assert independent.source_activity["second:temp"] == "active"
-    assert len(independent.heat_curves) == 2
 
 
 def test_llvp_fresh_low_power_overrides_stuck_hvac_action_heating():
@@ -2047,10 +2041,10 @@ def test_uncertainty_does_not_change_pi_with_weak_confirmed_afterheat(
     assert attrs["pi_i_term"] < -1.5
     if spread:
         assert attrs["external_heat_source_activity"]["b"] == "unknown"
-        assert thermal_flags == (True, False)
     else:
         assert attrs["external_heat_source_activity"]["b"] == "idle"
-        assert thermal_flags == (False, False)
+    # beta.10 unified gate: active fire and afterheat both protect ThermalModel and ResponseHistory.
+    assert thermal_flags == (True, True)
 
 
 def test_weak_afterheat_pi_parity_with_and_without_spread(request, monkeypatch):
@@ -2230,7 +2224,7 @@ def test_appliance_evidence_is_passive(mode, action, watts, active, inhibit):
     )
     assert s.active is active and s.learning_inhibited is inhibit
     assert not s.control_guard and not s.controllable_heat
-    assert not s.heat_curves and s.estimated_gain_c == 0
+    assert s.estimated_gain_c == 0
     assert not t.profiles
 
 
@@ -2267,7 +2261,6 @@ def test_fire_and_tail_are_independent_of_electricity(kind):
             "control_guard",
             "controllable_heat",
             "afterheat",
-            "heat_curves",
             "estimated_gain_c",
             "estimated_remaining_hours",
             "uncertain_heat",
@@ -2297,7 +2290,7 @@ def test_ambiguous_electrical_source(mode, action, watts, p_age, c_age, health):
     )
     s = tr.update(now, 18, aux_sources=[reading])
     assert s.learning_inhibited and s.sensor_health["hp"] == health
-    assert not s.control_guard and not s.heat_curves and not s.estimated_gain_c
+    assert not s.control_guard and not s.estimated_gain_c
     assert s.active == (health == "direction_unknown")
     clear = tr.update(
         now + timedelta(seconds=30),
@@ -2348,7 +2341,7 @@ def test_room_only_residual_is_passive_and_uses_physical_identity(kind):
     assert report(30, 23).primary_source == "unit"
     s = report(80, 20)
     assert s.reason == "external_afterheat" and s.afterheat and s.learning_inhibited
-    assert s.primary_source == "unit" and not s.control_guard and not s.heat_curves
+    assert s.primary_source == "unit" and not s.control_guard
 
 
 def test_mixed_last_sample_cannot_teach_spread():

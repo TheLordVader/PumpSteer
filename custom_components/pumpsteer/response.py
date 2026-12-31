@@ -305,13 +305,17 @@ class ResponseHistory:
 
     def __init__(self):
         self.events = []
-        self.shadow = []
         self.partial = []
+        self.shadow = []
+        self.context = None
+        self.key = None
+        self.outdoor = None
+        self._active_floor = None
         self.room_ids = {}
         self.room_weights = {}
         self._wkey = ""
-        self.key = None
-        self.context = None
+        self.sampling_paused = False
+        self.pause_reason = None
         self.quality = {"verified": 0}
         self.natural = {}
         self._reset_diag()
@@ -342,7 +346,7 @@ class ResponseHistory:
             or self.active.get("low")
         )
 
-    def interrupt(self):
+    def interrupt(self, reason="paused"):
         self._close_low("low_disturbed_events")
         self.last = None
         self.previous = None
@@ -359,8 +363,10 @@ class ResponseHistory:
         self.partial_taper = False
         self.proposal = None
         self.covered = False
-        for q in (self.quality, *self.natural.values()):
-            q.update(qualified=False, forecast_reliable=False, reason="paused")
+        # Preserve prior verified qualification status across brief disturbances;
+        # expose sampling_paused + pause_reason separately for UI and diagnostics.
+        self.sampling_paused = True
+        self.pause_reason = reason or "paused"
 
     def export(self):
         return {
@@ -1042,8 +1048,19 @@ class ResponseHistory:
                 and any(not 0 < reports.get(k, 0) <= t for k in rooms)
             )
         ):
-            self.interrupt()
+            pause_why = (
+                "dhw"
+                if load == "dhw"
+                else "aux"
+                if load == "aux"
+                else "plant_disturbed"
+                if not clean
+                else "sensor_unavailable"
+            )
+            self.interrupt(pause_why)
             return
+        self.sampling_paused = False
+        self.pause_reason = None
         if braking or load != "low":
             self._drop_pending_low()
         self._confirm(t, reports or {}, rooms)
@@ -1205,6 +1222,8 @@ class ResponseHistory:
         )
         result = dict(self._summary, **self.quality)
         result.update(
+            sampling_paused=self.sampling_paused,
+            pause_reason=self.pause_reason,
             control_benefit=control_benefit,
             partial_brakes=partial_n,
             cooling_diag=self._low_diag.copy(),

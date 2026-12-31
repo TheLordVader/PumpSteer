@@ -132,6 +132,7 @@ def test_external_relief_without_price_brake(request, monkeypatch):
     a = step(s, d, c, [0.5] * 8 + [0.1] * 16)
     assert (
         a["brake_price_blocked"]
-        and a["external_heat_relief_c"] > 0
+        and a["external_heat_active"]
+        and "external_heat_relief_c" not in a
         and a["price_offset_c"] == 0
     )

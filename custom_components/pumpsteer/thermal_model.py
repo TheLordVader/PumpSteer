@@ -337,6 +337,17 @@ class ThermalModel:
         return self._active_scores_valid()
 
     @property
+    def tau_source(self) -> str:
+        """Honest provenance label for the displayed thermal time constant."""
+        if self.tau_valid:
+            return "verified"
+        if self._legacy_sessions and not self._room_sessions:
+            return "legacy"
+        if self.clean_session_count > 0:
+            return "preliminary"
+        return "prior"
+
+    @property
     def clean_session_count(self) -> int:
         rooms = self._active_rooms()
         if rooms:

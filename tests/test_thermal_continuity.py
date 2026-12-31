@@ -189,7 +189,7 @@ def test_paid_auxiliary_observation_only(request, monkeypatch, initial):
     attrs = sensor.extra_state_attributes
     assert attrs["external_heat_active"]
     assert attrs["external_heat_cost_kind"] == "purchased"
-    assert attrs["external_heat_relief_c"] == 0
+    assert "external_heat_relief_c" not in attrs
     assert attrs["price_offset_c"] == 0
 
 
@@ -248,7 +248,7 @@ def test_heps_electric_heat_is_observation_only(request, monkeypatch, prices):
                 )
             asyncio.run(s.async_update())
             a = s.extra_state_attributes
-            assert a["external_heat_relief_c"] == 0
+            assert "external_heat_relief_c" not in a
             if enabled:
                 assert a["external_heat_active"]
                 assert s._last_external_heat_state.learning_inhibited

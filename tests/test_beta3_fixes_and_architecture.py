@@ -328,10 +328,17 @@ def test_finding6_paused_resets_forecast_reliable():
                 reports={"room": ts},
             )
     assert r.quality["method"] == "gradient"
-    r.interrupt()
-    assert r.quality["qualified"] is False
-    assert r.quality["forecast_reliable"] is False
-    assert r.quality["reason"] == "paused"
+    prev_qualified = r.quality["qualified"]
+    prev_reliable = r.quality["forecast_reliable"]
+    prev_reason = r.quality["reason"]
+    r.interrupt("external_heat")
+    # beta.10: pausing sampling preserves prior verified qualification state
+    # and reports sampling_paused + pause_reason separately.
+    assert r.sampling_paused is True
+    assert r.pause_reason == "external_heat"
+    assert r.quality["qualified"] is prev_qualified
+    assert r.quality["forecast_reliable"] is prev_reliable
+    assert r.quality["reason"] == prev_reason
 
 
 def test_finding7_sparse_unchanged_room_confirmed_across_all_kinds():

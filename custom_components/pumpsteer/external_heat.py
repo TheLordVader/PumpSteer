@@ -218,33 +218,95 @@ class AuxApplianceReading:
 
 
 @dataclass
+class RoomSpreadProfile:
+    """Passive, weight-independent heat-spread signature for one (source, room) pair."""
+
+    episodes: int = 0
+    typical_rise_c: float = 0.0
+    spread_ratio: float = 0.0
+    onset_lag_min: Optional[float] = None
+    afterheat_half_life_min: float = _ROOM_DEFAULT_HALF_LIFE_MINUTES
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "episodes": int(self.episodes),
+            "typical_rise_c": round(self.typical_rise_c, 3),
+            "spread_ratio": round(self.spread_ratio, 3),
+            "afterheat_half_life_min": round(self.afterheat_half_life_min, 1),
+        }
+        if self.onset_lag_min is not None:
+            out["onset_lag_min"] = round(self.onset_lag_min, 1)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Optional["RoomSpreadProfile"]:
+        try:
+            episodes = max(0, int(data.get("episodes", 0) or 0))
+            if episodes <= 0:
+                return None
+            lag_raw = data.get("onset_lag_min")
+            lag = _clamp(float(lag_raw), 0.0, 480.0) if lag_raw is not None else None
+            prof = cls(
+                episodes=episodes,
+                typical_rise_c=max(0.0, float(data.get("typical_rise_c", 0.0) or 0.0)),
+                spread_ratio=_clamp(
+                    float(data.get("spread_ratio", 0.0) or 0.0), 0.0, 1.5
+                ),
+                onset_lag_min=lag,
+                afterheat_half_life_min=_clamp(
+                    float(
+                        data.get(
+                            "afterheat_half_life_min", _ROOM_DEFAULT_HALF_LIFE_MINUTES
+                        )
+                        or _ROOM_DEFAULT_HALF_LIFE_MINUTES
+                    ),
+                    10.0,
+                    480.0,
+                ),
+            )
+            return (
+                prof
+                if all(
+                    math.isfinite(v)
+                    for v in vars(prof).values()
+                    if isinstance(v, float)
+                )
+                else None
+            )
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+
+@dataclass
 class ExternalSourceProfile:
     """Learned thermal signature for one complementary heat source."""
 
     source_id: str
     source_kind: str
     episodes: int = 0
-    recovery_shortfall_c: float = 0.0
     typical_peak_c: float = 0.0
-    typical_peak_kw: float = 0.0
     typical_duration_min: float = 60.0
     spread_ratio: float = 0.45
     afterheat_half_life_min: float = 90.0
     profile_basis: str = "heuristic_default"
+    room_spread: dict[str, RoomSpreadProfile] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "source_id": self.source_id,
             "source_kind": self.source_kind,
             "episodes": int(self.episodes),
-            "recovery_shortfall_c": round(self.recovery_shortfall_c, 3),
             "typical_peak_c": round(self.typical_peak_c, 3),
-            "typical_peak_kw": round(self.typical_peak_kw, 3),
             "typical_duration_min": round(self.typical_duration_min, 1),
             "spread_ratio": round(self.spread_ratio, 3),
             "afterheat_half_life_min": round(self.afterheat_half_life_min, 1),
             "profile_basis": self.profile_basis,
         }
+        if self.room_spread:
+            out["room_spread"] = {
+                rid: rs.to_dict() for rid, rs in sorted(self.room_spread.items())
+            }
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Optional["ExternalSourceProfile"]:
@@ -273,17 +335,20 @@ class ExternalSourceProfile:
                 basis = basis_raw
             else:
                 basis = "partial_learned" if is_aux else "learned"
+            room_spread: dict[str, RoomSpreadProfile] = {}
+            raw_rs = data.get("room_spread")
+            if isinstance(raw_rs, Mapping):
+                for rid, rdata in raw_rs.items():
+                    if isinstance(rid, str) and rid and isinstance(rdata, Mapping):
+                        parsed_rs = RoomSpreadProfile.from_dict(rdata)
+                        if parsed_rs is not None:
+                            room_spread[rid] = parsed_rs
+            # Silently ignore legacy recovery_shortfall_c / typical_peak_kw for clean upgrades.
             profile = cls(
                 source_id=sid,
                 source_kind=kind,
                 episodes=episodes,
-                recovery_shortfall_c=max(
-                    0.0, float(data.get("recovery_shortfall_c", 0))
-                ),
                 typical_peak_c=max(0.0, float(data.get("typical_peak_c", 0.0) or 0.0)),
-                typical_peak_kw=max(
-                    0.0, float(data.get("typical_peak_kw", 0.0) or 0.0)
-                ),
                 typical_duration_min=_clamp(
                     float(data.get("typical_duration_min", 60.0) or 60.0), 10.0, 720.0
                 ),
@@ -294,6 +359,7 @@ class ExternalSourceProfile:
                     0.0 if is_aux else _clamp(hl_val, 10.0, 480.0)
                 ),
                 profile_basis=basis,
+                room_spread=room_spread,
             )
             return (
                 profile
@@ -310,7 +376,7 @@ class ExternalSourceProfile:
 
 @dataclass(frozen=True)
 class ExternalHeatState:
-    """Combined external-heat status used by ThermalModel, planner, and PI."""
+    """Combined external-heat status used by learning guards, planner, and panel."""
 
     active: bool
     afterheat: bool
@@ -326,8 +392,6 @@ class ExternalHeatState:
     primary_profile_basis: str = "heuristic_default"
     source_activity: dict[str, str] = field(default_factory=dict)
     source_profile_basis: dict[str, str] = field(default_factory=dict)
-    # One (gain, remaining hours) pair per physical source.
-    heat_curves: tuple[tuple[float, float], ...] = ()
     control_guard: bool = False
     uncertain_heat: bool = False
     cost_kind: str = "none"
@@ -336,6 +400,11 @@ class ExternalHeatState:
     def controllable_heat(self) -> bool:
         """Only attributed room heat can modify an economic decision."""
         return self.active and self.control_guard
+
+    @property
+    def learning_blocked(self) -> bool:
+        """Single unified gate protecting physical models across active fire and afterheat."""
+        return self.learning_inhibited or self.afterheat
 
 
 NEUTRAL_EXTERNAL_HEAT_STATE = ExternalHeatState(
@@ -367,6 +436,11 @@ class _RoomEpisode:
     interrupted: bool = False
     afterheat_min_local: Optional[float] = None
     phase_peak: Optional[float] = None
+    room_start: dict[str, float] = field(default_factory=dict)
+    room_peak: dict[str, float] = field(default_factory=dict)
+    room_peak_ts: dict[str, float] = field(default_factory=dict)
+    room_onset_min: dict[str, float] = field(default_factory=dict)
+    room_half_decayed_min: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -374,6 +448,8 @@ class _RoomTrackerState:
     entity_id: Optional[str] = None
     baseline: Optional[float] = None
     quiet_samples: int = 0
+    room_baselines: dict[str, float] = field(default_factory=dict)
+    room_quiet_samples: dict[str, int] = field(default_factory=dict)
     competing_peak: float = 0.0
     competing_until_ts: float = 0.0
     tail_min_local: Optional[float] = None
@@ -394,7 +470,6 @@ class ExternalHeatTracker:
 
     def __init__(self) -> None:
         self._pending_rooms = {}
-        self._replacement_recovery: dict[str, tuple[float, float, float]] = {}
         self._restart_ts = 0.0
         self._indoor_identity = None
         self._profiles: dict[str, ExternalSourceProfile] = {}
@@ -405,6 +480,16 @@ class ExternalHeatTracker:
     def profiles(self) -> dict[str, ExternalSourceProfile]:
         return dict(self._profiles)
 
+    def room_spread_summary(self) -> dict[str, dict[str, dict[str, Any]]]:
+        """Passive per-(source, room) heat-spread profiles for display/diagnostics."""
+        out: dict[str, dict[str, dict[str, Any]]] = {}
+        for sid, prof in self._profiles.items():
+            if prof.room_spread:
+                out[sid] = {
+                    rid: rs.to_dict() for rid, rs in sorted(prof.room_spread.items())
+                }
+        return out
+
     def _evict_if_full(self) -> None:
         while len(self._profiles) >= _MAX_PROFILES:
             victim = min(
@@ -413,7 +498,6 @@ class ExternalHeatTracker:
             )[0]
             self._profiles.pop(victim, None)
             self._rooms.pop(victim, None)
-            self._replacement_recovery.pop(victim, None)
             self._stoves.pop(victim, None)
 
     def _get_profile(self, source_id: str, source_kind: str) -> ExternalSourceProfile:
@@ -460,47 +544,17 @@ class ExternalHeatTracker:
         )
 
     def observe_composition(self, identity):
+        """Reset baselines only when physical sensor identity changes (never on weight edits)."""
         if identity != self._indoor_identity:
-            # Differences, slopes and episode peaks require the same indoor basis.
             if self._indoor_identity is not None:
                 self._rooms.clear()
-                self._replacement_recovery.clear()
             self._indoor_identity = identity
-
-    def observe_recovery(self, state, now, indoor, target, relief):
-        """Track the observed comfort outcome, without assigning causal credit."""
-        ts = now.timestamp()
-        for sid, room in self._rooms.items():
-            prof = self._profiles[sid]
-            if prof.source_kind != EXTERNAL_HEAT_KIND_FIREPLACE:
-                continue
-            if state.sensor_health.get(sid) != "ok":
-                self._replacement_recovery.pop(sid, None)
-                continue
-            end, old_target, drop = self._replacement_recovery.get(sid, (0, target, 0))
-            if old_target != target or ts > end:
-                self._replacement_recovery.pop(sid, None)
-                drop = 0
-            active = state.source_activity.get(sid) == "active"
-            if relief and active and room.episode is not None:
-                end = ts + prof.afterheat_half_life_min * 60
-            elif sid not in self._replacement_recovery:
-                continue
-            drop = max(drop, target - indoor)
-            if drop > 0 or not active:
-                prof.recovery_shortfall_c = drop
-            self._replacement_recovery[sid] = (end, target, drop)
 
     def export_observations(self):
         rows = {sid: dict(row) for sid, row in self._pending_rooms.items()}
         for sid, room in self._rooms.items():
             ep = room.episode
-            recovery = self._replacement_recovery.get(sid)
-            if (
-                (ep or recovery or room.competing_peak > 0)
-                and room.history
-                and room.entity_id
-            ):
+            if (ep or room.competing_peak > 0) and room.history and room.entity_id:
                 rows[sid] = {
                     "entity": room.entity_id,
                     "kind": self._profiles[sid].source_kind,
@@ -511,8 +565,10 @@ class ExternalHeatTracker:
                     "peak_ts": ep.peak_ts if ep else room.history[-1][0],
                     "firing": bool(ep and ep.firing),
                 }
-                if recovery:
-                    rows[sid]["recovery"] = list(recovery)
+                if room.room_baselines:
+                    rows[sid]["room_baselines"] = {
+                        rid: round(val, 4) for rid, val in room.room_baselines.items()
+                    }
                 if room.competing_peak > 0:
                     rows[sid]["competing_peak"] = room.competing_peak
                     if room.competing_until_ts > 0:
@@ -571,6 +627,17 @@ class ExternalHeatTracker:
             return False
         del self._pending_rooms[r.source_id]
         st.baseline = baseline
+        saved_rb = row.get("room_baselines")
+        if isinstance(saved_rb, Mapping):
+            for rid, val in saved_rb.items():
+                if (
+                    isinstance(rid, str)
+                    and rid
+                    and type(val) in (float, int)
+                    and math.isfinite(val)
+                    and -_BASELINE_CLAMP_C <= val <= _BASELINE_CLAMP_C
+                ):
+                    st.room_baselines[rid] = float(val)
         competing = row.get("competing_peak", 0.0)
         competing_until = row.get("competing_until")
         if (
@@ -604,22 +671,6 @@ class ExternalHeatTracker:
                 interrupted=True,
                 afterheat_min_local=None if is_firing else r.temp_c,
             )
-
-        # Requalify a 3.5 watch only on the same live, complete temperature basis.
-        recovery = row.get("recovery")
-        if (
-            isinstance(recovery, list)
-            and len(recovery) == 3
-            and all(type(v) in (float, int) and math.isfinite(v) for v in recovery)
-        ):
-            end, target, deficit = recovery
-            if (
-                now <= end <= last + 480 * 60
-                and -50 <= target <= 60
-                and 0 <= deficit <= 110
-                and indoor >= target - deficit
-            ):
-                self._replacement_recovery[r.source_id] = (end, target, deficit)
         return True
 
     def export_profiles(self) -> dict[str, Any]:
@@ -718,6 +769,81 @@ class ExternalHeatTracker:
             )
         prof.episodes += 1
         prof.profile_basis = "learned"
+        # Passive per-room heat-spread learning (independent of comfort weights).
+        for rid, start_t in ep.room_start.items():
+            peak_rise = max(0.0, ep.room_peak.get(rid, start_t) - start_t)
+            r_ratio = _clamp(peak_rise / max(0.8, ep.peak_excess), 0.0, 1.5)
+            r_lag = ep.room_onset_min.get(rid)
+            r_pk_ts = ep.room_peak_ts.get(rid, ep.peak_ts)
+            r_hl_raw = ep.room_half_decayed_min.get(rid)
+            r_hl = (
+                _clamp(r_hl_raw, 10.0, 480.0)
+                if r_hl_raw is not None
+                else _clamp((end_ts - r_pk_ts) / 60.0 * 0.7, 15.0, 480.0)
+            )
+            existing = prof.room_spread.get(rid)
+            if existing is None or existing.episodes == 0:
+                prof.room_spread[rid] = RoomSpreadProfile(
+                    episodes=1,
+                    typical_rise_c=peak_rise,
+                    spread_ratio=r_ratio,
+                    onset_lag_min=r_lag,
+                    afterheat_half_life_min=r_hl,
+                )
+            else:
+                ra = 0.5 if existing.episodes == 1 else 0.35
+                existing.typical_rise_c = (
+                    1.0 - ra
+                ) * existing.typical_rise_c + ra * peak_rise
+                existing.spread_ratio = _clamp(
+                    (1.0 - ra) * existing.spread_ratio + ra * r_ratio, 0.0, 1.5
+                )
+                if r_lag is not None:
+                    existing.onset_lag_min = (
+                        r_lag
+                        if existing.onset_lag_min is None
+                        else (1.0 - ra) * existing.onset_lag_min + ra * r_lag
+                    )
+                existing.afterheat_half_life_min = _clamp(
+                    (1.0 - ra) * existing.afterheat_half_life_min + ra * r_hl,
+                    10.0,
+                    480.0,
+                )
+                existing.episodes += 1
+
+    @staticmethod
+    def _record_room_spread_step(
+        ep: _RoomEpisode,
+        room_temps: Optional[Mapping[str, float]],
+        now_ts: float,
+    ) -> None:
+        if not room_temps:
+            return
+        for rid, temp in room_temps.items():
+            if temp is None or not math.isfinite(temp):
+                continue
+            start_t = ep.room_start.setdefault(rid, temp)
+            rise = temp - start_t
+            prev_peak = ep.room_peak.get(rid, start_t)
+            if temp > prev_peak:
+                ep.room_peak[rid] = temp
+                ep.room_peak_ts[rid] = now_ts
+                ep.room_half_decayed_min.pop(rid, None)
+            elif rid not in ep.room_peak:
+                ep.room_peak[rid] = temp
+                ep.room_peak_ts[rid] = now_ts
+            if rid not in ep.room_onset_min and rise >= 0.15:
+                ep.room_onset_min[rid] = max(0.0, (now_ts - ep.start_ts) / 60.0)
+            peak_rise = ep.room_peak[rid] - start_t
+            if (
+                not ep.firing
+                and peak_rise >= 0.2
+                and rid not in ep.room_half_decayed_min
+                and rise <= 0.5 * peak_rise
+            ):
+                ep.room_half_decayed_min[rid] = max(
+                    10.0, (now_ts - ep.room_peak_ts.get(rid, ep.peak_ts)) / 60.0
+                )
 
     def _update_room(
         self,
@@ -726,6 +852,7 @@ class ExternalHeatTracker:
         indoor_temp: float,
         competing_peak: float,
         completed: list[tuple[ExternalSourceProfile, _RoomEpisode]],
+        room_temps: Optional[Mapping[str, float]] = None,
     ) -> tuple[str, bool, bool, float, float, float]:
         """Return (health, active, afterheat, gain_c, remaining_h, half_life_h)."""
         prof = self._get_profile(r.source_id, r.source_kind)
@@ -737,6 +864,20 @@ class ExternalHeatTracker:
 
         # Keep episode identity across a short outage without crediting gain or
         # fitting duration/spread across missing samples.
+        valid_rooms: dict[str, float] = (
+            {
+                rid: float(t)
+                for rid, t in room_temps.items()
+                if t is not None and math.isfinite(t)
+            }
+            if room_temps
+            else {}
+        )
+        ref_indoor = (
+            math.fsum(valid_rooms.values()) / len(valid_rooms)
+            if valid_rooms
+            else indoor_temp
+        )
         health = "ok"
         if not r.valid or r.temp_c is None or not math.isfinite(r.temp_c):
             health = "unavailable"
@@ -744,7 +885,7 @@ class ExternalHeatTracker:
             health = "stale"
         elif (
             r.unchanged_seconds > _ROOM_FROZEN_SECONDS
-            and r.temp_c > indoor_temp + _ROOM_FROZEN_MIN_DELTA_C
+            and r.temp_c > ref_indoor + _ROOM_FROZEN_MIN_DELTA_C
         ):
             health = "frozen"
         if health != "ok":
@@ -777,11 +918,38 @@ class ExternalHeatTracker:
             if st.history and now_ts > st.history[-1][0]
             else 0.0
         )
-        raw_delta = r.temp_c - indoor_temp
-        if st.baseline is None:
-            st.baseline = _clamp(
-                raw_delta, -_INITIAL_BASELINE_CLAMP_C, _INITIAL_BASELINE_CLAMP_C
-            )
+
+        # Per-physical-room baselines make detection & episode life invariant to comfort weights
+        # and avoid step jumps when one room sensor drops out.
+        def _room_agg_signed() -> float:
+            signed_excesses = []
+            for rid, t_r in valid_rooms.items():
+                raw_r = r.temp_c - t_r
+                if rid not in st.room_baselines:
+                    st.room_baselines[rid] = _clamp(
+                        raw_r, -_INITIAL_BASELINE_CLAMP_C, _INITIAL_BASELINE_CLAMP_C
+                    )
+                signed_excesses.append(raw_r - st.room_baselines[rid])
+            if len(signed_excesses) >= 3:
+                s_ord = sorted(signed_excesses)
+                mid = len(s_ord) // 2
+                return (
+                    s_ord[mid]
+                    if len(s_ord) % 2 == 1
+                    else 0.5 * (s_ord[mid - 1] + s_ord[mid])
+                )
+            return math.fsum(signed_excesses) / len(signed_excesses)
+
+        if valid_rooms:
+            if st.baseline is None:
+                st.baseline = 0.0
+            raw_delta = st.baseline + _room_agg_signed()
+        else:
+            raw_delta = r.temp_c - indoor_temp
+            if st.baseline is None:
+                st.baseline = _clamp(
+                    raw_delta, -_INITIAL_BASELINE_CLAMP_C, _INITIAL_BASELINE_CLAMP_C
+                )
 
         # Keep a time-bounded window independent of poll frequency.
         while st.history and now_ts - st.history[0][0] > _SLOPE_WINDOW_SECONDS:
@@ -797,29 +965,46 @@ class ExternalHeatTracker:
         )
         slope = self._compute_slope(st.history, now_ts, raw_delta)
         prov_excess = raw_delta - st.baseline
-        if (
-            not competing_uncertain
-            and st.episode is None
-            and abs(slope) <= 0.15
-            and abs(prov_excess) < 1.2
-        ):
-            alpha = 0.15 if st.quiet_samples < 5 else 0.02
-            st.baseline = _clamp(
-                st.baseline + alpha * (raw_delta - st.baseline),
-                -_BASELINE_CLAMP_C,
-                _BASELINE_CLAMP_C,
-            )
-            st.quiet_samples += 1
-
-        excess = max(0.0, raw_delta - st.baseline)
+        if valid_rooms:
+            if not competing_uncertain and st.episode is None and abs(slope) <= 0.15:
+                for rid, t_r in valid_rooms.items():
+                    raw_r = r.temp_c - t_r
+                    rb = st.room_baselines[rid]
+                    if abs(raw_r - rb) < 1.2:
+                        qs = st.room_quiet_samples.get(rid, 0)
+                        alpha = 0.15 if qs < 5 else 0.02
+                        st.room_baselines[rid] = _clamp(
+                            rb + alpha * (raw_r - rb),
+                            -_BASELINE_CLAMP_C,
+                            _BASELINE_CLAMP_C,
+                        )
+                        st.room_quiet_samples[rid] = qs + 1
+                prov_excess = _room_agg_signed()
+            excess = max(0.0, prov_excess)
+        else:
+            if (
+                not competing_uncertain
+                and st.episode is None
+                and abs(slope) <= 0.15
+                and abs(prov_excess) < 1.2
+            ):
+                alpha = 0.15 if st.quiet_samples < 5 else 0.02
+                st.baseline = _clamp(
+                    st.baseline + alpha * (raw_delta - st.baseline),
+                    -_BASELINE_CLAMP_C,
+                    _BASELINE_CLAMP_C,
+                )
+                st.quiet_samples += 1
+            excess = max(0.0, raw_delta - st.baseline)
         # A cold room catching up with the house can show a steep relative rise.
         # For weak fireplace evidence require a local surplus. Larger rises
         # retain their own paths even in rooms that normally run colder.
+        raw_local_surplus = r.temp_c > ref_indoor if valid_rooms else raw_delta > 0
         firing_now = (
             (
                 slope >= _ACTIVE_SLOPE_MIN_C_PER_H
                 and excess >= _ACTIVE_SLOPE_EXCESS_C
-                and (r.source_kind != "fireplace" or raw_delta > 0)
+                and (r.source_kind != "fireplace" or raw_local_surplus)
             )
             or excess >= _ACTIVE_EXCESS_STRONG_C
             or (
@@ -901,14 +1086,15 @@ class ExternalHeatTracker:
             if can_start:
                 st.episode = _RoomEpisode(
                     start_ts=now_ts,
-                    start_indoor=indoor_temp,
+                    start_indoor=ref_indoor,
                     peak_excess=excess,
                     peak_ts=now_ts,
-                    peak_indoor=indoor_temp,
+                    peak_indoor=ref_indoor,
                     firing=True,
                     interrupted=len(st.history) < 2 or started_from_competing,
                 )
                 ep = st.episode
+                self._record_room_spread_step(ep, valid_rooms or None, now_ts)
             else:
                 return "ok", False, False, 0.0, 0.0, prof.afterheat_half_life_min / 60.0
         else:
@@ -916,7 +1102,7 @@ class ExternalHeatTracker:
             # second load cools relative to its own peak.
             phase_peak = ep.peak_excess if ep.phase_peak is None else ep.phase_peak
             ep.peak_excess = max(ep.peak_excess, excess)
-            ep.peak_indoor = max(ep.peak_indoor, indoor_temp)
+            ep.peak_indoor = max(ep.peak_indoor, ref_indoor)
             if ep.firing:
                 if excess > phase_peak:
                     phase_peak = ep.phase_peak = excess
@@ -989,8 +1175,10 @@ class ExternalHeatTracker:
             ):
                 ep.half_decayed_min = max(10.0, (now_ts - ep.peak_ts) / 60.0)
 
+            self._record_room_spread_step(ep, valid_rooms or None, now_ts)
+
             hl_h = prof.afterheat_half_life_min / 60.0
-            gain_c = min(6.0, max(0.0, excess * prof.spread_ratio * 1.4))
+            gain_c = min(6.0, max(0.0, excess * prof.spread_ratio))
             afterheat_elapsed_h = (now_ts - ep.peak_ts) / 3600.0
             max_ah_h = (
                 min(_MAX_AFTERHEAT_HOURS, max(2.0, 2.5 * hl_h))
@@ -1008,7 +1196,7 @@ class ExternalHeatTracker:
                 return "ok", False, False, 0.0, 0.0, hl_h
 
         hl_h = prof.afterheat_half_life_min / 60.0
-        gain_c = min(6.0, max(0.0, excess * prof.spread_ratio * 1.4))
+        gain_c = min(6.0, max(0.0, excess * prof.spread_ratio))
         if ep.firing:
             elapsed_m = (now_ts - ep.start_ts) / 60.0
             rem_fire_m = (
@@ -1121,9 +1309,6 @@ class ExternalHeatTracker:
             duration = (now_ts - st.start_ts) / 60 if st.start_ts is not None else 0
             if status == "ok" and st.active and duration >= 10:
                 alpha = 0.35 if profile.episodes else 1.0
-                profile.typical_peak_kw += alpha * (
-                    st.peak_kw - profile.typical_peak_kw
-                )
                 profile.typical_duration_min += alpha * (
                     duration - profile.typical_duration_min
                 )
@@ -1160,6 +1345,7 @@ class ExternalHeatTracker:
         room_sources: Sequence[RoomSourceReading] = (),
         aux_sources: Sequence[AuxApplianceReading] = (),
         indoor_report: Optional[float] = None,
+        room_temps: Optional[Mapping[str, float]] = None,
     ) -> ExternalHeatState:
         """Observe all configured complementary sources and return aggregate external heat state."""
         if self._pending_rooms:
@@ -1255,7 +1441,7 @@ class ExternalHeatTracker:
                     room.competing_until_ts = 0.0
                     room.tail_min_local = None
             st_h, act, ah, gain, rem, hl = self._update_room(
-                r, now_ts, indoor_temp, competing, completed
+                r, now_ts, indoor_temp, competing, completed, room_temps=room_temps
             )
             room = self._rooms[r.source_id]
             uncertain = (
@@ -1401,7 +1587,6 @@ class ExternalHeatTracker:
             primary_profile_basis=basis_best,
             source_profile_basis=basis_map,
             source_activity=activity,
-            heat_curves=tuple(sorted(gains.values())),
             control_guard=control_guard,
             uncertain_heat=uncertain_heat,
             cost_kind=cost_kind,

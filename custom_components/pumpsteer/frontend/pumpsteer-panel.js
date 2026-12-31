@@ -48,8 +48,8 @@ const TEXT = {
     zone: "Zon", monitored: "Endast övervakning",
     primary: "Ordinarie", backup: "Reserv", used: "Används", standby: "Används inte", unconfirmed: "Urval okänt",
     weightedIndoor: "Viktad inomhustemperatur",
-    heroHeat: {idle: "Inaktiv", fire: "Eldning detekterad", observe: "Endast observation", pending: "Ingen värmeersättning just nu",
-      applied: "Minskad värmebegäran", rounding: "Styrtemperatur före avrundning"},
+    heroHeat: {idle: "Inaktiv", fire: "Eldning detekterad", observe: "Endast observation", pending: "PI reglerar värmen automatiskt · förvärmning pausad · inlärning skyddad",
+      applied: "PI reglerar värmen automatiskt · förvärmning pausad · inlärning skyddad", rounding: "Styrtemperatur före avrundning"},
     usedIndoor: "innegivare används", noSources: "Uppgifter om valda källor saknas.", weight: "Vikt", weightHelp: "Rumstemperaturen är ett viktat medelvärde av de innegivare som används. Om en givare faller bort fördelas vikten mellan de övriga.",
     pumpInputs: "Signaler från värmepumpen", thermalModel: "Husets avsvalning", confidence: "Modellens interna kvalitetsmått",
     sessions: "Avsvalningsperioder",
@@ -243,8 +243,8 @@ const TEXT = {
     zone: "Zone", monitored: "Monitoring only",
     primary: "Primary", backup: "Backup", used: "In use", standby: "Not in use", unconfirmed: "Selection unknown",
     weightedIndoor: "Weighted indoor temperature",
-    heroHeat: {idle: "Inactive", fire: "Fire detected", observe: "Observation only", pending: "No heat replacement right now",
-      applied: "Reduced heating request", rounding: "Control temperature before rounding"},
+    heroHeat: {idle: "Inactive", fire: "Fire detected", observe: "Observation only", pending: "PI regulates heat automatically · preheating paused · learning protected",
+      applied: "PI regulates heat automatically · preheating paused · learning protected", rounding: "Control temperature before rounding"},
     usedIndoor: "indoor sensors in use", noSources: "No source selection details available.", weight: "Weight", weightHelp: "Indoor temperature is the weighted average of the sensors in use. If one drops out, the remaining sensors share its weight.",
     pumpInputs: "Heat pump signals", thermalModel: "House cooling", confidence: "Model quality score",
     sessions: "Cooling periods",
@@ -1738,11 +1738,10 @@ class PumpSteerPanel extends HTMLElement {
     if (!rows) {
       return `<div class="hero-heat idle">${this._icon("fire")}<span>${t.optExtHeat} · ${t.heroHeat.idle}</span></div>`;
     }
-    const relief = enabled ? num(a.external_heat_relief_c) : null;
-    const impact = relief > 0
-      ? `<strong>${t.heroHeat.applied} · ${this._replacementTemperature(relief)}</strong>`
-      : `<span>${enabled && present.some(s => !s.kind || s.kind === "fireplace") ? t.heroHeat.pending : t.heroHeat.observe}</span>`;
-    return `<div class="hero-heat${present.length ? " has-heat" : ""}${relief > 0 ? " is-applied" : ""}">
+    const impact = enabled && present.some(s => !s.kind || s.kind === "fireplace")
+      ? `<span>${t.heroHeat.pending}</span>`
+      : `<span>${t.heroHeat.observe}</span>`;
+    return `<div class="hero-heat${present.length ? " has-heat" : ""}">
       ${this._icon("fire")}
       <div>
         <h3>${t.optExtHeat}</h3>
@@ -1899,8 +1898,23 @@ class PumpSteerPanel extends HTMLElement {
     const types = [pi, cooling, restart, r];
     const verified = types.reduce((n,q) => n + count(q.verified),0);
     const skills = types.filter(q => q.qualified).length;
-    const preview = (verified ? verified + (verified === 1 ? tr(" prognos"," forecast") : tr(" prognoser"," forecasts")) : label(pi))
-      + " · " + skills + (skills === 1 ? tr(" kvalificerat område"," qualified area") : tr(" kvalificerade områden", " qualified areas")) + tr(" · Passiv", " · Passive");
+    const pauseLabels = {
+      external_heat: tr("Aktiv externvärme / eldning", "Active external heat / fire"),
+      external_afterheat: tr("Eftervärme efter eldning", "Afterheat following fire"),
+      external_heat_pending: tr("Inväntar ny externvärmeavläsning", "Waiting for fresh external heat reading"),
+      solar_gain: tr("Stark solinstrålning", "Strong solar gain"),
+      incomplete_indoor: tr("Ofullständigt innegivarunderlag", "Incomplete indoor sensor coverage"),
+      control_mode: tr("Tillfälligt driftläge", "Temporary control mode"),
+      sensor_invalid: tr("Ogiltig eller gammal givarsignal", "Invalid or stale sensor signal"),
+      observer_error: tr("Observationsavbrott", "Observer interruption"),
+      paused: tr("Känd störning", "Known disturbance"),
+    };
+    const samplingPaused = r.sampling_paused === true;
+    const pauseReasonText = samplingPaused ? (pauseLabels[r.pause_reason] || pauseLabels.paused) : "";
+    const preview = (verified ? verified + (verified === 1 ? tr(" prognos"," forecast") : tr(" prognoser"," forecasts")) : (samplingPaused ? tr("Pausad","Paused") : label(pi)))
+      + " · " + skills + (skills === 1 ? tr(" kvalificerat område"," qualified area") : tr(" kvalificerade områden", " qualified areas"))
+      + (samplingPaused ? tr(" · Insamling pausad", " · Sampling paused") : "")
+      + tr(" · Passiv", " · Passive");
     const errors = q => celsius("Genomsnittligt absolut fel","Mean absolute error",q.mae)
       + celsius("Bästa enkla jämförelse, fel","Best simple baseline error",q.reference_mae);
     const track = (id,title,q,n,measured,help) => {
@@ -1924,6 +1938,9 @@ class PumpSteerPanel extends HTMLElement {
     const checked = count(r.evaluated);
     let body = note(tr("PumpSteer följer temperaturerna utan att ändra värmen. Ett lägre prognosfel är bättre. Kvalificering visar träffsäkerhet, inte besparing.",
       "PumpSteer observes temperatures without adjusting heating. Lower errors are better. Qualification measures accuracy, not savings."));
+    if (samplingPaused) {
+      body += note(`<strong>${tr("Insamling pausad","Sampling paused")}:</strong> ${esc(pauseReasonText)}. ${tr("Tidigare verifierad kvalificering behålls.","Previously verified qualification is preserved.")}`);
+    }
     body += track("pi",tr("Vanlig drift","Normal operation"),pi,r.pi_hours,change(r.pi_change),
       tr("Jämför hela timmar utan prisbroms. Även en enda innegivare räcker.", "Compares full hours without price braking. A single room sensor is enough."));
     const entries = Object.entries(r.rooms || {});
@@ -1941,6 +1958,19 @@ class PumpSteerPanel extends HTMLElement {
             + stat("Rummets tidskonstant (τ)","Room time constant (τ)",room.inertia.tau_hours," h",1)
             + stat("Rena avkylningar","Clean cooling sessions",room.inertia.sessions)
             + stat("Säkerhet","Confidence",room.inertia.confidence_percent," %",0);
+        }
+        const spreadEntries = Object.entries(room.fire_spread || {});
+        if (spreadEntries.length) {
+          detail += "<h3>" + tr("Värmespridning vid eldning","Fire heat spread") + "</h3>";
+          spreadEntries.forEach(([sid, sp]) => {
+            const labelSrc = esc(sp.source_name || sid);
+            const parts = [];
+            if (num(sp.typical_rise_c) !== null) parts.push("+" + this._fmt(sp.typical_rise_c, 1) + " °C");
+            if (num(sp.onset_lag_min) !== null) parts.push(tr("fördröjning ", "lag ") + this._fmt(sp.onset_lag_min, 0) + " min");
+            if (num(sp.afterheat_half_life_min) !== null) parts.push(tr("eftervärme ½ ", "afterheat ½ ") + this._fmt(sp.afterheat_half_life_min, 0) + " min");
+            if (count(sp.episodes)) parts.push(count(sp.episodes) + (count(sp.episodes) === 1 ? tr(" eldning", " fire") : tr(" eldningar", " fires")));
+            detail += this._stat(labelSrc, parts.join(" · ") || "–");
+          });
         }
         detail += area(tr("Vanlig drift","Normal operation"),room.count,
           change(room.change) + celsius("Avvikelse från dåvarande mål","Difference from target at the time",room.offset),room.pi_eval);
@@ -1965,6 +1995,7 @@ class PumpSteerPanel extends HTMLElement {
     }
     const bi = r.building_inertia;
     if (bi && num(bi.tau_learned_hours) !== null) {
+      const biSessions = count(bi.sessions);
       const basisLabel = {
         verified_idle: tr("Verifierad vila","Verified idle"),
         commanded_brake: tr("Beordrad broms (utan pumptelemetri)","Commanded brake (no pump telemetry)"),
@@ -1974,13 +2005,14 @@ class PumpSteerPanel extends HTMLElement {
       const covNote = bi.full_coverage === false
         ? tr(" Otillräcklig rumstäckning – byggnadens sammanfattning speglar bara rummen med egna sessioner.", " Incomplete room coverage – building summary reflects only rooms with sessions.")
         : "";
+      const tauSuffix = bi.valid ? " ✓" : (biSessions === 0 ? tr(" (startvärde)"," (default prior)") : (bi.basis === "legacy_weighted" ? tr(" (ärvd, 0 nya)"," (inherited, 0 new)") : tr(" (preliminär)"," (preliminary)")));
       body += group("inertia", tr("Byggnadens tröghet","Building inertia"),
-        "τ " + this._fmt(bi.tau_learned_hours,1) + " h",
+        "τ " + this._fmt(bi.tau_learned_hours,1) + " h" + tauSuffix,
         stat("Tidskonstant (τ)","Time constant (τ)",bi.tau_learned_hours," h",1)
         + this._stat(tr("Underlag","Basis"), basisLabel)
         + this._stat(tr("Viktoberoende","Weight-independent"), bi.weight_independent ? tr("Ja","Yes") : tr("Nej (äldre import)","No (legacy import)"))
         + (cov ? this._stat(tr("Täckta rum","Rooms covered"), cov) : "")
-        + stat("Sessioner (max per rum)","Sessions (max per room)",bi.sessions)
+        + stat("Sessioner (max per rum)","Sessions (max per room)",biSessions)
         + this._stat(tr("Kvalificerad tröghetsmodell","Qualified inertia model"), bi.valid ? tr("Ja","Yes") : tr("Nej","No"))
         + note(tr("Byggs av aktiva rums rena avkylningsperioder.", "Built from active rooms' clean cooling periods.") + covNote));
     }
@@ -2075,8 +2107,18 @@ class PumpSteerPanel extends HTMLElement {
           `${esc(a.external_heat_source_name || a.external_heat_source || "–")}${num(a.external_heat_gain_c) > 0 ? ` (+${this._fmt(a.external_heat_gain_c, 1)} °C)` : ""}${extBasisTxt ? ` · ${esc(extBasisTxt)}` : ""}`
         )
       : (extBasisTxt ? this._stat(t.extBasisLabel, esc(extBasisTxt)) : "");
+    const sessionsNum = num(a.thermal_clean_sessions);
+    const tauSource = a.thermal_tau_source
+      || (a.thermal_tau_valid ? "verified" : (sessionsNum === 0 ? "prior" : (sessionsNum > 0 ? "preliminary" : "prior")));
+    const tauTag = (src) => ({
+      verified: " ✓",
+      preliminary: sv ? " (preliminär)" : " (preliminary)",
+      legacy: sv ? " (ärvd, 0 nya perioder)" : " (inherited, 0 new sessions)",
+      prior: sv ? " (startvärde)" : " (default prior)",
+    }[src] || "");
+    const tauSummaryVal = num(a.thermal_tau_hours ?? a.heps_tau_active_hours);
     const hepsBlock = isHeps
-      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${couplingTxt}</p>${comfortBand}${this._stat(t.thermalStageLabel, esc(stageTxt))}${this._stat(t.optExtHeat, extOn ? t.optEnabled : t.optPassive)}${extActiveTxt}`
+      ? `<h3>${t.hepsLabel}</h3><p class="small muted">${preheatText}</p><p class="small muted">${couplingTxt}</p>${comfortBand}${this._stat(t.thermalStageLabel, esc(stageTxt))}${tauSummaryVal !== null ? this._stat(t.thermalTau, `${this._fmt(tauSummaryVal, 1)} h${tauTag(tauSource)}`) : ""}${this._stat(t.optExtHeat, extOn ? t.optEnabled : t.optPassive)}${extActiveTxt}`
       : "";
     const strategy = isHeps ? t.hepsLabel : "Base";
     const quality = confidence === null ? t.waitingEvidence : `${t.confidence} ${this._fmt(confidence, 0)} %`;
@@ -2098,7 +2140,17 @@ class PumpSteerPanel extends HTMLElement {
     const isHeps = a.control_strategy === "heps" || !!a.heps_reason;
     const preheatEnabled = a.heps_preheat_enabled ?? a.preheat_enabled ?? (this._state("preheat")?.state === "on");
     const preheatActive = a.heps_preheat_active === true || mode === "preheating";
+    const sv = this._lang.startsWith("sv");
     const tauVal = num(a.thermal_tau_hours ?? a.heps_tau_active_hours);
+    const sessionsNum = num(a.thermal_clean_sessions);
+    const tauSource = a.thermal_tau_source
+      || (a.thermal_tau_valid ? "verified" : (sessionsNum === 0 ? "prior" : (sessionsNum > 0 ? "preliminary" : "prior")));
+    const tauBadge = {
+      verified: " ✓",
+      preliminary: sv ? " (preliminär)" : " (preliminary)",
+      legacy: sv ? " (ärvd, 0 nya perioder)" : " (inherited, 0 new sessions)",
+      prior: sv ? " (startvärde)" : " (default prior)",
+    }[tauSource] || "";
     const hepsStats = isHeps
       ? (num(a.heps_desired_strength) !== null ? this._stat(t.economicIntent, esc(this._hepsSignedStrength(a.heps_desired_strength))) : "")
         + (num(a.heps_applied_strength) !== null ? this._stat(t.appliedStrength, esc(this._hepsSignedStrength(a.heps_applied_strength))) : "")
@@ -2106,7 +2158,7 @@ class PumpSteerPanel extends HTMLElement {
       : "";
     const body = this._stat(t.recentDecision, esc(updated)) + this._stat(t.status, esc(this._statusText(a) || "–"))
       + (outdoor !== null && signal !== null ? this._stat(t.temperatureDiff, delta(signal - outdoor)) : "")
-      + (isHeps && tauVal !== null ? this._stat(t.thermalTau, `${this._fmt(tauVal, 1)} h${a.thermal_tau_valid ? " ✓" : ""}`) : "") + hepsStats;
+      + (isHeps && tauVal !== null ? this._stat(t.thermalTau, `${this._fmt(tauVal, 1)} h${tauBadge}`) : "") + hepsStats;
     return this._details("technical", t.tech, "", body, "pulse");
   }
 

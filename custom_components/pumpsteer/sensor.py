@@ -951,6 +951,7 @@ class PumpSteerSensor(RestoreEntity):
             "thermal_tau_hours": round(model.tau_hours, 2),
             "thermal_tau_prior_hours": round(model.tau_prior_hours, 2),
             "thermal_tau_valid": model.tau_valid,
+            "thermal_tau_source": model.tau_source,
             "thermal_clean_sessions": model.clean_session_count,
             "thermal_confidence_percent": round(model.confidence * 100, 1),
             "thermal_learning_active": self._thermal_learning_active,
@@ -1045,12 +1046,10 @@ class PumpSteerSensor(RestoreEntity):
             if self._get_external_heat_sources(cfg):
                 observed = self._read_external_heat_state(cfg, now, indoor)
                 external_heat_observed = (
-                    observed.learning_inhibited
+                    observed.learning_blocked
                     or self._external_heat.awaiting_observations
                 )
-                external_afterheat_observed = (
-                    observed.afterheat and observed.control_guard
-                )
+                external_afterheat_observed = observed.afterheat
         self._thermal_model.observe(
             active=active,
             now=now,
@@ -1825,6 +1824,16 @@ class PumpSteerSensor(RestoreEntity):
         resolved = (
             sources if sources is not None else self._get_external_heat_sources(cfg)
         )
+        cycle = self._temperature_cycle
+        room_temps: Optional[Dict[str, float]] = None
+        if cycle is not None and cycle.rows:
+            room_ids, _ = room_identities(self.hass, cycle)
+            mapped = {
+                room_ids[eid]: float(temp)
+                for eid, _, temp in cycle.rows
+                if temp is not None and eid in room_ids
+            }
+            room_temps = mapped or None
         return telemetry.read_external_heat_state(
             self.hass,
             now,
@@ -1833,10 +1842,9 @@ class PumpSteerSensor(RestoreEntity):
             sources=resolved,
             reported_after=self._temperature_reported_after,
             indoor_report=(
-                self._temperature_cycle.indoor_report_time
-                if self._temperature_cycle and self._temperature_cycle.complete_indoor
-                else None
+                cycle.indoor_report_time if cycle and cycle.complete_indoor else None
             ),
+            room_temps=room_temps,
         )
 
     def _current_solar_wm2(
@@ -1977,11 +1985,6 @@ class PumpSteerSensor(RestoreEntity):
                 return ohmigo_setpoint(a, tenths) - ohmigo_setpoint(b, tenths)
             return round(a, 1) - round(b, 1)
 
-        # Show relief after the signal cap and the same rounding as the output.
-        if extra.get("external_heat_relief_c") and reference is not None:
-            extra["external_heat_relief_c"] = round(
-                max(0.0, _grid_diff(fake_temp, reference)), 2
-            )
         # Compare braking on the receiver grid even without a price floor.
         # Preserve uncapped preheat requests for the existing budget logic.
         if (
@@ -2046,7 +2049,7 @@ class PumpSteerSensor(RestoreEntity):
         """Use only the current cycle's observations. Never advance the detector here."""
         cfg = self._entry_options()
         if not inputs.complete_indoor:
-            self._response.interrupt()
+            self._response.interrupt("incomplete_indoor")
             return
         if (
             self._get_external_heat_sources(cfg)
@@ -2056,15 +2059,23 @@ class PumpSteerSensor(RestoreEntity):
             if (
                 "external_heat_active" not in extra
                 or ext is None
-                or ext.learning_inhibited
-                or ext.afterheat
+                or ext.learning_blocked
                 or self._external_heat.awaiting_observations
             ):
-                self._response.interrupt()
+                pause_reason = (
+                    "external_afterheat"
+                    if ext is not None and ext.afterheat and not ext.active
+                    else (
+                        "external_heat"
+                        if ext is not None and ext.learning_blocked
+                        else "external_heat_pending"
+                    )
+                )
+                self._response.interrupt(pause_reason)
                 return
         _, solar = self._current_solar_wm2(cfg, now)
         if solar is not None and solar >= SOLAR_DOWNWEIGHT_WM2:
-            self._response.interrupt()
+            self._response.interrupt("solar_gain")
             return
         plant = self._assess_plant(cfg, now)
         load, disturbed, power_kw = plant.load, plant.disturbed, plant.power_kw
@@ -2239,18 +2250,6 @@ class PumpSteerSensor(RestoreEntity):
             mem = self._memory
             if (
                 basis
-                and extra.get("heps_external_heat_control_enabled")
-                and self._last_external_heat_state is not None
-            ):
-                self._external_heat.observe_recovery(
-                    self._last_external_heat_state,
-                    now,
-                    inputs.indoor,
-                    extra["target_temperature"],
-                    extra.get("external_heat_relief_c", 0),
-                )
-            if (
-                basis
                 and mem.resume_from is None
                 and self._control_strategy == STRATEGY_HEPS
                 and mode == MODE_PI
@@ -2300,7 +2299,11 @@ class PumpSteerSensor(RestoreEntity):
                 or self._attributes.get("status") != "ok"
                 or mode not in (MODE_PI, MODE_BRAKING, MODE_BRAKE_HOLD, MODE_PREBRAKE)
             ):
-                self._response.interrupt()
+                self._response.interrupt(
+                    "sensor_invalid"
+                    if not validated or self._attributes.get("status") != "ok"
+                    else "control_mode"
+                )
             else:
                 self._observe_response(now, inputs, extra)
             if validated and mode != MODE_SAFE:
@@ -2324,13 +2327,33 @@ class PumpSteerSensor(RestoreEntity):
                     rooms_detail = detail.setdefault("rooms", {})
                     for eid, info in room_inertia.items():
                         rooms_detail.setdefault(eid, {})["inertia"] = info
+                spread_by_src = self._external_heat.room_spread_summary()
+                if spread_by_src:
+                    src_names = {
+                        row["id"]: row.get("name") or row["id"]
+                        for row in self._get_external_heat_sources(cfg)
+                        if isinstance(row, dict) and row.get("id")
+                    }
+                    rev_room_ids = {rid: eid for eid, rid in room_ids.items()}
+                    rooms_detail = detail.setdefault("rooms", {})
+                    compact_spread: Dict[str, Any] = {}
+                    for sid, by_room in spread_by_src.items():
+                        sname = src_names.get(sid, sid)
+                        compact_spread[sid] = {"name": sname, "rooms": by_room}
+                        for rid, info in by_room.items():
+                            eid = rev_room_ids.get(rid)
+                            if eid is not None:
+                                rooms_detail.setdefault(eid, {}).setdefault(
+                                    "fire_spread", {}
+                                )[sid] = {"source_name": sname, **info}
+                    detail["external_heat_room_spread"] = compact_spread
                 bi = self._thermal_model.building_summary(room_ids)
                 if bi["sessions"] > 0:
                     detail["building_inertia"] = bi
                 self._attributes["response_detail"] = detail
                 self._attributes["thermal_response"] = summary
         except Exception:
-            self._response.interrupt()
+            self._response.interrupt("observer_error")
             _LOGGER.debug("Skipped passive response observation", exc_info=True)
 
 

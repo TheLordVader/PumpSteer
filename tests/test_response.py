@@ -507,8 +507,11 @@ def test_summary_is_not_mutated_by_a_later_interruption():
     r = ResponseHistory()
     cycle(r, 0)
     snapshot = r.summary()
-    r.interrupt()
+    r.interrupt("external_afterheat")
+    after = r.summary()
     assert (
-        snapshot["restart"]["reason"] == "evidence"
-        and r.summary()["restart"]["reason"] == "paused"
+        snapshot["sampling_paused"] is False
+        and after["sampling_paused"] is True
+        and after["pause_reason"] == "external_afterheat"
+        and after["restart"]["reason"] == snapshot["restart"]["reason"] == "evidence"
     )
