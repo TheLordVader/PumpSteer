@@ -15,6 +15,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.7.0-beta.11] — Unified room readings with actual report timestamps, gap-safe fireplace spread, and zero-approved-rooms guard
+
+- Carry each validated indoor room's physical ID, temperature, weight, and actual report timestamp together in `TemperatureInputs.room_observations` via `room_readings()` in `temperature_inputs.py`, eliminating repeated `hass.states.get()` and SHA256 passes in `sensor.py` (`room_identities()`, `_read_external_heat_state()`) and `observation_reports()`. Keep PI freshness limits (`temperature_report_max_age_minutes`) unchanged.
+- Track actual report timestamps (`room_last_ts`) instead of cycle wall clock in `ExternalHeatTracker._record_room_spread_step()`, treating fresh unchanged reports (new `last_reported`, unchanged `last_updated`) as valid evidence while rejecting duplicate or backward timestamps. Separate the 30 min amplitude continuity bound (`_ROOM_AMPLITUDE_GAP_MAX_SECONDS`) from the 15 min timing precision bound (`_ROOM_TIMING_GAP_MAX_SECONDS`) so sparse sensors keep valid amplitude without fabricating `onset_lag_min` or `afterheat_half_life_min`, and wide silence gaps never pollute `room_spread` or shared `spread_ratio`.
+- Fix `_finalize_room_episode()` when per-room tracking was active yet zero rooms passed quality gates (`clean_rids == []`): never fall back to dirty `peak_indoor - start_indoor`, preserving the prior trusted `spread_ratio` untouched (and tracking `spread_samples` when needed so fresh profiles initialize cleanly on the next valid fire). Preserve legacy scalar-only callers when `room_temps` and `room_report_times` are both `None`.
+- Track `onset_samples` alongside `afterheat_samples` in `RoomSpreadProfile` and update the sidebar panel (SV & EN) to label insufficient timing data honestly for both onset lag and afterheat half-life, showing `(samples/episodes)` when timing coverage is partial. Keep all new learning strictly passive and compatible with `3.7.0-beta.9` rollback.
+
+---
+
 ## [3.7.0-beta.10] — Simplified fireplace control, per-physical-sensor learning, passive room heat spread, and clearer panel status
 
 - Remove extra direct fireplace relief (`external_heat_relief_c` / `ext_relief_cap`), the legacy `1.4` multiplier, redundant price-planner decay math (`HeatCurves`, `_gain_at`, `_decaying_external_gain`), and dead/write-only symbols (`observe_recovery`, `recovery_shortfall_c`, `typical_peak_kw`, `_replacement_recovery`) while preserving fireplace detection, profile learning, afterheat tracking, preheat-suppression guard, `neg_integral_clamp=-1.5` during external heat guard, and dynamic PI recovery.

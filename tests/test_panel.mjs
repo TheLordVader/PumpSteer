@@ -1145,3 +1145,38 @@ test("beta.10 fire_spread labels missing afterheat half-life honestly in sv and 
     assert.doesNotMatch(body, /135[.,]1|90 min|undefined|NaN/);
   }
 });
+
+test("beta.11 fire_spread shows insufficient lag and partial timing counts in sv and en", () => {
+  for (const language of ["sv", "en"]) {
+    const {p} = panel(language);
+    const {body} = p._responseLearning({
+      pi: {verified: 4, qualified: false, reason: "evidence"},
+      rooms: {
+        "sensor.kontor": {
+          count: 10,
+          fire_spread: {
+            kitchen: {source_name: "Kökskamin", typical_rise_c: 0.7, episodes: 2},
+          },
+        },
+        "sensor.hall": {
+          count: 10,
+          fire_spread: {
+            kitchen: {
+              source_name: "Kökskamin",
+              typical_rise_c: 0.9,
+              onset_lag_min: 24,
+              onset_samples: 1,
+              afterheat_half_life_min: 48,
+              afterheat_samples: 2,
+              episodes: 3,
+            },
+          },
+        },
+      },
+    }, true, [{entity_id: "sensor.kontor", name: "Kontor"}, {entity_id: "sensor.hall", name: "Hall"}]);
+    assert.match(body, language === "sv" ? /fördröjning: otillräckligt underlag/ : /lag: insufficient data/);
+    assert.match(body, language === "sv" ? /eftervärme: otillräckligt underlag/ : /afterheat: insufficient data/);
+    assert.match(body, language === "sv" ? /fördröjning 24 min \(1\/3\)/ : /lag 24 min \(1\/3\)/);
+    assert.match(body, language === "sv" ? /eftervärme ½ 48 min \(2\/3\)/ : /afterheat ½ 48 min \(2\/3\)/);
+  }
+});

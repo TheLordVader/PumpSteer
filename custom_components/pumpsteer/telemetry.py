@@ -362,6 +362,7 @@ def read_external_heat_state(
     reported_after: Optional[datetime],
     indoor_report: Optional[float],
     room_temps: Optional[Dict[str, float]] = None,
+    room_report_times: Optional[Dict[str, float]] = None,
 ) -> ExternalHeatState:
     """Read configured complementary heat sources passively (never fails control)."""
     if not sources:
@@ -490,6 +491,7 @@ def read_external_heat_state(
         room_sources=room_readings,
         aux_sources=aux_readings,
         room_temps=room_temps,
+        room_report_times=room_report_times,
     )
 
 

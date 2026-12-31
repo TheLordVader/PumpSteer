@@ -30,6 +30,7 @@ from .temperature_inputs import (
     observation_reports,
     read_inputs,
     report_cutoff,
+    room_readings,
 )
 from .response import ResponseHistory
 from .thermal_model import SOLAR_DOWNWEIGHT_WM2, ThermalModel
@@ -115,7 +116,7 @@ from .settings import (
     RAMP_SCALE,
     resolve_comfort_band,
 )
-from .utils import safe_float, temperature_reading, temperature_report_time
+from .utils import safe_float, temperature_reading
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -141,19 +142,11 @@ def _load_json_str(primary: Any, legacy: Any = None) -> Any:
 
 def room_identities(hass: Any, inputs: Any) -> tuple[Dict[str, str], Dict[str, float]]:
     """Map each indoor sensor onto a weight-independent physical room id."""
-    room_ids: Dict[str, str] = {}
-    room_weights: Dict[str, float] = {}
-    for entity, weight, _ in inputs.rows:
-        st = hass.states.get(entity)
-        attrs = getattr(st, "attributes", None) or {}
-        members = attrs.get("source_weights") or sorted(
-            attrs.get("source_temperatures_used") or {}
-        )
-        room_ids[entity] = hashlib.sha256(
-            json.dumps((entity, members), sort_keys=True).encode()
-        ).hexdigest()[:16]
-        room_weights[entity] = float(weight)
-    return room_ids, room_weights
+    readings = room_readings(hass, inputs)
+    return (
+        {r.entity_id: r.room_id for r in readings},
+        {r.entity_id: r.weight for r in readings},
+    )
 
 
 class PumpSteerSensor(RestoreEntity):
@@ -1826,8 +1819,8 @@ class PumpSteerSensor(RestoreEntity):
         )
         cycle = self._temperature_cycle
         room_temps: Optional[Dict[str, float]] = None
+        room_report_times: Optional[Dict[str, float]] = None
         if cycle is not None and cycle.rows:
-            room_ids, _ = room_identities(self.hass, cycle)
             cutoff = report_cutoff(
                 cfg,
                 now,
@@ -1835,21 +1828,13 @@ class PumpSteerSensor(RestoreEntity):
                 outdoor=False,
                 require_age=True,
             )
-            mapped: Dict[str, float] = {}
-            for eid, _, temp in cycle.rows:
-                if temp is None or eid not in room_ids:
-                    continue
-                state = self.hass.states.get(eid)
-                stamp = temperature_report_time(state) if state is not None else None
-                if (
-                    cutoff is not None
-                    and isinstance(stamp, datetime)
-                    and stamp.utcoffset() is not None
-                    and stamp <= cutoff
-                ):
-                    continue
-                mapped[room_ids[eid]] = float(temp)
-            room_temps = mapped or None
+            readings = room_readings(self.hass, cycle, cutoff)
+            room_temps = {
+                r.room_id: r.temp_c for r in readings if r.reported_at is not None
+            }
+            room_report_times = {
+                r.room_id: r.reported_at for r in readings if r.reported_at is not None
+            }
         return telemetry.read_external_heat_state(
             self.hass,
             now,
@@ -1861,6 +1846,7 @@ class PumpSteerSensor(RestoreEntity):
                 cycle.indoor_report_time if cycle and cycle.complete_indoor else None
             ),
             room_temps=room_temps,
+            room_report_times=room_report_times,
         )
 
     def _current_solar_wm2(

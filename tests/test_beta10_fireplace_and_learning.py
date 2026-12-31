@@ -545,7 +545,7 @@ def test_finding2_constant_rooms_never_fabricate_half_life_and_preserve_prior():
 
 
 def test_finding4_dropout_returning_sensor_and_healthy_peers():
-    # Room "kontor" drops out >15 min mid-fire; "hall" and "vardagsrum" stay healthy.
+    # Room "kontor" drops out >30 min mid-fire; "hall" and "vardagsrum" stay healthy.
     tracker = ExternalHeatTracker()
     tracker.observe_composition(("hall", "kontor", "vardagsrum"))
     for m in range(0, 480, 2):
@@ -568,7 +568,7 @@ def test_finding4_dropout_returning_sensor_and_healthy_peers():
                 "kontor": 18.0 + 0.50 * decay,
                 "hall": 17.6 + 1.15 * decay,
             }
-        if 56 <= m <= 80:
+        if 56 <= m <= 90:
             rooms.pop("kontor")
         if m < 70:
             # Sensor absent at episode start, returns well after firing began ("extra")

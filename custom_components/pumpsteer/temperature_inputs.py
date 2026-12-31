@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+import hashlib
+import json
 from math import isfinite
 
 from .const import HEPS_EXTERNAL_HEAT_CONTROL_OPTION
@@ -58,6 +60,26 @@ def report_cutoff(cfg, now, started, *, outdoor, require_age=False):
 
 
 @dataclass(frozen=True)
+class RoomReading:
+    """One validated indoor reading carrying physical id and actual report time."""
+
+    entity_id: str
+    room_id: str
+    temp_c: float
+    weight: float
+    reported_at: float | None
+
+
+def _room_id_for_attrs(entity: str, attrs: dict) -> str:
+    members = attrs.get("source_weights") or sorted(
+        attrs.get("source_temperatures_used") or {}
+    )
+    return hashlib.sha256(
+        json.dumps((entity, members), sort_keys=True).encode()
+    ).hexdigest()[:16]
+
+
+@dataclass(frozen=True)
 class TemperatureInputs:
     indoor: float | None
     outdoor: float | None
@@ -73,6 +95,7 @@ class TemperatureInputs:
     indoor_composition: tuple = ()
     issues: tuple = ()
     physical_identity: tuple = ()
+    room_observations: tuple[RoomReading, ...] = ()
 
     @property
     def complete_indoor(self):
@@ -172,8 +195,65 @@ def _indoor_report_time(hass, entity, contributors, cutoff):
     return oldest
 
 
+def room_readings(hass, inputs, cutoff=None) -> tuple[RoomReading, ...]:
+    """Reuse cached validated room readings, falling back for manual test fixtures."""
+    cached = getattr(inputs, "room_observations", ())
+    if cached:
+        if cutoff is None:
+            return cached
+        limit = cutoff.timestamp()
+        return tuple(
+            RoomReading(
+                o.entity_id,
+                o.room_id,
+                o.temp_c,
+                o.weight,
+                o.reported_at
+                if (o.reported_at is not None and o.reported_at > limit)
+                else None,
+            )
+            for o in cached
+        )
+    readings = []
+    limit = cutoff.timestamp() if cutoff is not None else None
+    for entity, weight, temp in inputs.rows:
+        state = hass.states.get(entity)
+        attrs = getattr(state, "attributes", None) or {}
+        contributors = (
+            attrs.get("source_weights") or attrs.get("source_temperatures_used") or {}
+        )
+        stamp = (
+            _indoor_report_time(hass, entity, contributors, cutoff)
+            if state is not None
+            else None
+        )
+        if limit is not None and (stamp is None or stamp <= limit):
+            stamp = None
+        readings.append(
+            RoomReading(
+                entity_id=entity,
+                room_id=_room_id_for_attrs(entity, attrs),
+                temp_c=float(temp),
+                weight=float(weight),
+                reported_at=stamp,
+            )
+        )
+    return tuple(readings)
+
+
 def observation_reports(hass, inputs, cutoff, *, per_room=False):
     """Reuse the oldest represented report, also for composite room sensors."""
+    cached = getattr(inputs, "room_observations", ())
+    if cached:
+        stamps = {}
+        for reading in room_readings(hass, inputs, cutoff):
+            if reading.reported_at is None:
+                if per_room:
+                    stamps[reading.entity_id] = None
+                    continue
+                return {}
+            stamps[reading.entity_id] = reading.reported_at
+        return stamps
     stamps = {}
     for entity, _, _ in inputs.rows:
         state = hass.states.get(entity)
@@ -279,8 +359,10 @@ def read_inputs(
     )
     indoor_composition = components
     physical_indoor = []
-    for entity, _, _ in rows:
-        attrs = hass.states.get(entity).attributes
+    room_observations = []
+    for entity, weight, temp in rows:
+        state = hass.states.get(entity)
+        attrs = getattr(state, "attributes", None) or {}
         weights = attrs.get("source_weights")
         sources = weights or attrs.get("source_temperatures_used") or {}
         if not isinstance(sources, dict) or not all(
@@ -296,8 +378,18 @@ def read_inputs(
             )
             if control_tracks_composition and weights:
                 indoor_contributors.extend(sources)
+        rep_ts = _indoor_report_time(hass, entity, sources, indoor_cutoff)
+        room_observations.append(
+            RoomReading(
+                entity_id=entity,
+                room_id=_room_id_for_attrs(entity, attrs),
+                temp_c=float(temp),
+                weight=float(weight),
+                reported_at=rep_ts,
+            )
+        )
         if resume_observations:
-            evidence.append(_indoor_report_time(hass, entity, sources, indoor_cutoff))
+            evidence.append(rep_ts)
     if control_tracks_composition:
         components = indoor_composition
     identity = (components, selected, outdoor_attrs.get("selected_source"))
@@ -322,4 +414,5 @@ def read_inputs(
         indoor_composition,
         tuple(issues.items()),
         physical_identity,
+        tuple(room_observations),
     )

@@ -62,7 +62,8 @@ _LLVP_ACTIVE_POWER_W_HEAT = 150.0
 _LLVP_ACTIVE_POWER_W_GENERAL = 250.0
 _LLVP_DEFAULT_TAIL_MINUTES = 0.0
 _ROOM_DEFAULT_HALF_LIFE_MINUTES = 90.0
-_ROOM_GAP_MAX_SECONDS = 900.0
+_ROOM_TIMING_GAP_MAX_SECONDS = 900.0
+_ROOM_AMPLITUDE_GAP_MAX_SECONDS = 1800.0
 
 _HVAC_ACTIVE_HEATING = frozenset({"heating", "preheating"})
 _HVAC_EXPLICIT_NON_HEATING = frozenset(
@@ -226,6 +227,7 @@ class RoomSpreadProfile:
     typical_rise_c: float = 0.0
     spread_ratio: float = 0.0
     onset_lag_min: Optional[float] = None
+    onset_samples: int = 0
     afterheat_half_life_min: Optional[float] = None
     afterheat_samples: int = 0
 
@@ -241,6 +243,8 @@ class RoomSpreadProfile:
             out["afterheat_samples"] = int(self.afterheat_samples)
         if self.onset_lag_min is not None:
             out["onset_lag_min"] = round(self.onset_lag_min, 1)
+        if self.onset_samples > 0:
+            out["onset_samples"] = int(self.onset_samples)
         return out
 
     @classmethod
@@ -251,6 +255,13 @@ class RoomSpreadProfile:
                 return None
             lag_raw = data.get("onset_lag_min")
             lag = _clamp(float(lag_raw), 0.0, 480.0) if lag_raw is not None else None
+            onset_raw = data.get("onset_samples")
+            if onset_raw is not None:
+                onset_samples = max(0, int(onset_raw))
+            else:
+                onset_samples = 1 if lag is not None else 0
+            if lag is None:
+                onset_samples = 0
             hl_raw = data.get("afterheat_half_life_min")
             hl = _clamp(float(hl_raw), 10.0, 480.0) if hl_raw is not None else None
             samples_raw = data.get("afterheat_samples")
@@ -267,6 +278,7 @@ class RoomSpreadProfile:
                     float(data.get("spread_ratio", 0.0) or 0.0), 0.0, 1.5
                 ),
                 onset_lag_min=lag,
+                onset_samples=onset_samples,
                 afterheat_half_life_min=hl,
                 afterheat_samples=samples,
             )
@@ -296,6 +308,7 @@ class ExternalSourceProfile:
     afterheat_half_life_min: float = 90.0
     profile_basis: str = "heuristic_default"
     room_spread: dict[str, RoomSpreadProfile] = field(default_factory=dict)
+    spread_samples: Optional[int] = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -308,6 +321,8 @@ class ExternalSourceProfile:
             "afterheat_half_life_min": round(self.afterheat_half_life_min, 1),
             "profile_basis": self.profile_basis,
         }
+        if self.spread_samples is not None and self.spread_samples != self.episodes:
+            out["spread_samples"] = int(self.spread_samples)
         if self.room_spread:
             out["room_spread"] = {
                 rid: rs.to_dict() for rid, rs in sorted(self.room_spread.items())
@@ -349,6 +364,12 @@ class ExternalSourceProfile:
                         parsed_rs = RoomSpreadProfile.from_dict(rdata)
                         if parsed_rs is not None:
                             room_spread[rid] = parsed_rs
+            raw_spread_n = data.get("spread_samples")
+            spread_samples = (
+                max(0, min(episodes, int(raw_spread_n)))
+                if raw_spread_n is not None
+                else None
+            )
             # Silently ignore legacy recovery_shortfall_c / typical_peak_kw for clean upgrades.
             profile = cls(
                 source_id=sid,
@@ -366,6 +387,7 @@ class ExternalSourceProfile:
                 ),
                 profile_basis=basis,
                 room_spread=room_spread,
+                spread_samples=spread_samples,
             )
             return (
                 profile
@@ -449,6 +471,10 @@ class _RoomEpisode:
     room_half_decayed_min: dict[str, float] = field(default_factory=dict)
     room_last_ts: dict[str, float] = field(default_factory=dict)
     room_dirty: set[str] = field(default_factory=set)
+    has_room_tracking: bool = False
+    room_peak_precise: dict[str, bool] = field(default_factory=dict)
+    room_onset_seen: set[str] = field(default_factory=set)
+    room_half_decayed_seen: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -812,30 +838,40 @@ class ExternalHeatTracker:
         if ep.interrupted or dur_min < 20.0 or ep.peak_excess < 0.8:
             return
         firing_dur_min = max(15.0, (ep.peak_ts - ep.start_ts) / 60.0 + 10.0)
+        had_room_tracking = bool(ep.has_room_tracking or ep.room_start or ep.room_dirty)
         clean_rids = [
             rid
             for rid in ep.room_start
             if rid not in ep.room_dirty
-            and end_ts - ep.room_last_ts.get(rid, 0.0) <= _ROOM_GAP_MAX_SECONDS
+            and end_ts - ep.room_last_ts.get(rid, 0.0)
+            <= _ROOM_AMPLITUDE_GAP_MAX_SECONDS
         ]
+        obs_spread: Optional[float]
         if clean_rids:
             indoor_rise = math.fsum(
                 max(0.0, ep.room_peak.get(rid, ep.room_start[rid]) - ep.room_start[rid])
                 for rid in clean_rids
             ) / len(clean_rids)
+            obs_spread = _clamp(indoor_rise / max(0.8, ep.peak_excess), 0.15, 1.0)
+        elif had_room_tracking:
+            # Per-room tracking was active, yet zero rooms passed quality gates:
+            # never fall back to dirty/unverified peak_indoor - start_indoor.
+            obs_spread = None
         else:
             indoor_rise = max(0.0, ep.peak_indoor - ep.start_indoor)
-        obs_spread = _clamp(indoor_rise / max(0.8, ep.peak_excess), 0.15, 1.0)
+            obs_spread = _clamp(indoor_rise / max(0.8, ep.peak_excess), 0.15, 1.0)
         hl_min = (
             _clamp(ep.half_decayed_min, 10.0, 480.0)
             if ep.half_decayed_min is not None
             else _clamp((end_ts - ep.peak_ts) / 60.0 * 0.7, 15.0, 480.0)
         )
         alpha = 0.5 if prof.episodes == 0 else 0.35
+        prior_spread_n = (
+            prof.episodes if prof.spread_samples is None else prof.spread_samples
+        )
         if prof.episodes == 0:
             prof.typical_peak_c = ep.peak_excess
             prof.typical_duration_min = firing_dur_min
-            prof.spread_ratio = obs_spread
             prof.afterheat_half_life_min = hl_min
         else:
             prof.typical_peak_c = (
@@ -844,14 +880,23 @@ class ExternalHeatTracker:
             prof.typical_duration_min = (
                 1.0 - alpha
             ) * prof.typical_duration_min + alpha * firing_dur_min
-            prof.spread_ratio = _clamp(
-                (1.0 - alpha) * prof.spread_ratio + alpha * obs_spread, 0.15, 1.0
-            )
             prof.afterheat_half_life_min = _clamp(
                 (1.0 - alpha) * prof.afterheat_half_life_min + alpha * hl_min,
                 10.0,
                 480.0,
             )
+        if obs_spread is not None:
+            if prior_spread_n == 0:
+                prof.spread_ratio = obs_spread
+            else:
+                sa = 0.5 if prior_spread_n == 1 else 0.35
+                prof.spread_ratio = _clamp(
+                    (1.0 - sa) * prof.spread_ratio + sa * obs_spread, 0.15, 1.0
+                )
+            if prof.spread_samples is not None:
+                prof.spread_samples = prior_spread_n + 1
+        elif prof.spread_samples is None:
+            prof.spread_samples = prof.episodes
         prof.episodes += 1
         prof.profile_basis = "learned"
         # Passive per-room heat-spread learning (independent of comfort weights).
@@ -870,6 +915,7 @@ class ExternalHeatTracker:
                     typical_rise_c=peak_rise,
                     spread_ratio=r_ratio,
                     onset_lag_min=r_lag,
+                    onset_samples=1 if r_lag is not None else 0,
                     afterheat_half_life_min=r_hl,
                     afterheat_samples=1 if r_hl is not None else 0,
                 )
@@ -882,11 +928,14 @@ class ExternalHeatTracker:
                     (1.0 - ra) * existing.spread_ratio + ra * r_ratio, 0.0, 1.5
                 )
                 if r_lag is not None:
-                    existing.onset_lag_min = (
-                        r_lag
-                        if existing.onset_lag_min is None
-                        else (1.0 - ra) * existing.onset_lag_min + ra * r_lag
-                    )
+                    if existing.onset_samples == 0 or existing.onset_lag_min is None:
+                        existing.onset_lag_min = r_lag
+                    else:
+                        la = 0.5 if existing.onset_samples == 1 else 0.35
+                        existing.onset_lag_min = (
+                            1.0 - la
+                        ) * existing.onset_lag_min + la * r_lag
+                    existing.onset_samples += 1
                 if r_hl is not None:
                     if existing.afterheat_samples == 0 or (
                         existing.afterheat_half_life_min is None
@@ -908,61 +957,104 @@ class ExternalHeatTracker:
         room_temps: Optional[Mapping[str, float]],
         now_ts: float,
         *,
+        room_report_times: Optional[Mapping[str, float]] = None,
         is_start: bool = False,
     ) -> None:
-        if room_temps is None:
+        if room_temps is None and room_report_times is None:
             return
+        ep.has_room_tracking = True
         valid = {
             rid: float(temp)
-            for rid, temp in room_temps.items()
+            for rid, temp in (room_temps or {}).items()
             if temp is not None and math.isfinite(temp)
         }
+
+        def _report_ts(rid: str) -> Optional[float]:
+            if room_report_times is None:
+                return now_ts
+            raw = room_report_times.get(rid)
+            if (
+                raw is None
+                or type(raw) not in (int, float)
+                or not math.isfinite(raw)
+                or raw > now_ts
+            ):
+                return None
+            return float(raw)
+
         if is_start:
             for rid, temp in valid.items():
+                rep_ts = _report_ts(rid)
+                if rep_ts is None or now_ts - rep_ts > _ROOM_AMPLITUDE_GAP_MAX_SECONDS:
+                    ep.room_dirty.add(rid)
+                    continue
                 ep.room_start[rid] = temp
                 ep.room_peak[rid] = temp
-                ep.room_peak_ts[rid] = now_ts
-                ep.room_last_ts[rid] = now_ts
+                ep.room_peak_ts[rid] = rep_ts
+                ep.room_peak_precise[rid] = (
+                    now_ts - rep_ts <= _ROOM_TIMING_GAP_MAX_SECONDS
+                )
+                ep.room_last_ts[rid] = rep_ts
             return
         for rid in ep.room_start:
-            if (
-                rid not in valid
-                and now_ts - ep.room_last_ts.get(rid, ep.start_ts)
-                > _ROOM_GAP_MAX_SECONDS
-            ):
-                ep.room_dirty.add(rid)
-        for rid, temp in valid.items():
-            if rid not in ep.room_start:
-                ep.room_dirty.add(rid)
-                continue
             if rid in ep.room_dirty:
                 continue
-            if now_ts - ep.room_last_ts.get(rid, ep.start_ts) > _ROOM_GAP_MAX_SECONDS:
+            prev_ts = ep.room_last_ts.get(rid, ep.start_ts)
+            if rid not in valid:
+                if now_ts - prev_ts > _ROOM_AMPLITUDE_GAP_MAX_SECONDS:
+                    ep.room_dirty.add(rid)
+                continue
+            rep_ts = _report_ts(rid)
+            if rep_ts is None:
                 ep.room_dirty.add(rid)
                 continue
-            ep.room_last_ts[rid] = now_ts
+            # Repeated reads of the same report (or backward timestamps) add zero evidence.
+            if rep_ts <= prev_ts:
+                if now_ts - prev_ts > _ROOM_AMPLITUDE_GAP_MAX_SECONDS:
+                    ep.room_dirty.add(rid)
+                continue
+            gap_s = rep_ts - prev_ts
+            if (
+                gap_s > _ROOM_AMPLITUDE_GAP_MAX_SECONDS
+                or now_ts - rep_ts > _ROOM_AMPLITUDE_GAP_MAX_SECONDS
+            ):
+                ep.room_dirty.add(rid)
+                continue
+            temp = valid[rid]
+            ep.room_last_ts[rid] = rep_ts
+            precise_step = gap_s <= _ROOM_TIMING_GAP_MAX_SECONDS
             start_t = ep.room_start[rid]
             rise = temp - start_t
             prev_peak = ep.room_peak.get(rid, start_t)
             if temp > prev_peak:
                 ep.room_peak[rid] = temp
-                ep.room_peak_ts[rid] = now_ts
+                ep.room_peak_ts[rid] = rep_ts
+                ep.room_peak_precise[rid] = precise_step
                 ep.room_half_decayed_min.pop(rid, None)
+                ep.room_half_decayed_seen.discard(rid)
             elif rid not in ep.room_peak:
                 ep.room_peak[rid] = temp
-                ep.room_peak_ts[rid] = now_ts
-            if rid not in ep.room_onset_min and rise >= 0.15:
-                ep.room_onset_min[rid] = max(0.0, (now_ts - ep.start_ts) / 60.0)
+                ep.room_peak_ts[rid] = rep_ts
+                ep.room_peak_precise[rid] = precise_step
+            if rid not in ep.room_onset_seen and rise >= 0.15:
+                ep.room_onset_seen.add(rid)
+                if precise_step:
+                    ep.room_onset_min[rid] = max(0.0, (rep_ts - ep.start_ts) / 60.0)
             peak_rise = ep.room_peak[rid] - start_t
             if (
                 not ep.firing
                 and peak_rise >= 0.2
-                and rid not in ep.room_half_decayed_min
+                and rid not in ep.room_half_decayed_seen
                 and rise <= 0.5 * peak_rise
             ):
-                ep.room_half_decayed_min[rid] = max(
-                    10.0, (now_ts - ep.room_peak_ts.get(rid, ep.peak_ts)) / 60.0
-                )
+                ep.room_half_decayed_seen.add(rid)
+                if precise_step and ep.room_peak_precise.get(rid, True):
+                    ep.room_half_decayed_min[rid] = max(
+                        10.0, (rep_ts - ep.room_peak_ts.get(rid, ep.peak_ts)) / 60.0
+                    )
+        for rid in valid:
+            if rid not in ep.room_start:
+                ep.room_dirty.add(rid)
 
     def _update_room(
         self,
@@ -972,6 +1064,7 @@ class ExternalHeatTracker:
         competing_peak: float,
         completed: list[tuple[ExternalSourceProfile, _RoomEpisode]],
         room_temps: Optional[Mapping[str, float]] = None,
+        room_report_times: Optional[Mapping[str, float]] = None,
     ) -> tuple[str, bool, bool, float, float, float]:
         """Return (health, active, afterheat, gain_c, remaining_h, half_life_h)."""
         prof = self._get_profile(r.source_id, r.source_kind)
@@ -1204,6 +1297,7 @@ class ExternalHeatTracker:
                     ep,
                     valid_rooms if room_temps is not None else None,
                     now_ts,
+                    room_report_times=room_report_times,
                     is_start=True,
                 )
             else:
@@ -1287,7 +1381,10 @@ class ExternalHeatTracker:
                 ep.half_decayed_min = max(10.0, (now_ts - ep.peak_ts) / 60.0)
 
             self._record_room_spread_step(
-                ep, valid_rooms if room_temps is not None else None, now_ts
+                ep,
+                valid_rooms if room_temps is not None else None,
+                now_ts,
+                room_report_times=room_report_times,
             )
 
             hl_h = prof.afterheat_half_life_min / 60.0
@@ -1459,6 +1556,7 @@ class ExternalHeatTracker:
         aux_sources: Sequence[AuxApplianceReading] = (),
         indoor_report: Optional[float] = None,
         room_temps: Optional[Mapping[str, float]] = None,
+        room_report_times: Optional[Mapping[str, float]] = None,
     ) -> ExternalHeatState:
         """Observe all configured complementary sources and return aggregate external heat state."""
         if self._pending_rooms:
@@ -1562,7 +1660,13 @@ class ExternalHeatTracker:
                     room.competing_until_ts = 0.0
                     room.tail_min_local = None
             st_h, act, ah, gain, rem, hl = self._update_room(
-                r, now_ts, indoor_temp, competing, completed, room_temps=room_temps
+                r,
+                now_ts,
+                indoor_temp,
+                competing,
+                completed,
+                room_temps=room_temps,
+                room_report_times=room_report_times,
             )
             room = self._rooms[r.source_id]
             comp_excess = None
