@@ -1,6 +1,6 @@
 """Control temperatures, based on PumpSteer 81632a4's HA-report selection rules."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
@@ -203,15 +203,9 @@ def room_readings(hass, inputs, cutoff=None) -> tuple[RoomReading, ...]:
             return cached
         limit = cutoff.timestamp()
         return tuple(
-            RoomReading(
-                o.entity_id,
-                o.room_id,
-                o.temp_c,
-                o.weight,
-                o.reported_at
-                if (o.reported_at is not None and o.reported_at > limit)
-                else None,
-            )
+            replace(o, reported_at=None)
+            if o.reported_at is not None and o.reported_at <= limit
+            else o
             for o in cached
         )
     readings = []
@@ -243,34 +237,8 @@ def room_readings(hass, inputs, cutoff=None) -> tuple[RoomReading, ...]:
 
 def observation_reports(hass, inputs, cutoff, *, per_room=False):
     """Reuse the oldest represented report, also for composite room sensors."""
-    cached = getattr(inputs, "room_observations", ())
-    if cached:
-        stamps = {}
-        for reading in room_readings(hass, inputs, cutoff):
-            if reading.reported_at is None:
-                if per_room:
-                    stamps[reading.entity_id] = None
-                    continue
-                return {}
-            stamps[reading.entity_id] = reading.reported_at
-        return stamps
-    stamps = {}
-    for entity, _, _ in inputs.rows:
-        state = hass.states.get(entity)
-        if state is None:
-            return {}
-        attrs = getattr(state, "attributes", None) or {}
-        contributors = (
-            attrs.get("source_weights") or attrs.get("source_temperatures_used") or {}
-        )
-        stamp = _indoor_report_time(hass, entity, contributors, cutoff)
-        if stamp is None or stamp <= cutoff.timestamp():
-            if per_room:
-                stamps[entity] = None
-                continue
-            return {}
-        stamps[entity] = stamp
-    return stamps
+    stamps = {r.entity_id: r.reported_at for r in room_readings(hass, inputs, cutoff)}
+    return stamps if per_room or None not in stamps.values() else {}
 
 
 def indoor_slots(cfg, multiple):

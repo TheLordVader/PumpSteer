@@ -172,6 +172,7 @@ class PumpSteerSensor(RestoreEntity):
         {
             "price_plan",
             "response_detail",
+            "heps_comparison_price",
             "extra_temperature_zones",
             "external_heat_sensor_health",
             "external_heat_source_activity",
@@ -2309,7 +2310,8 @@ class PumpSteerSensor(RestoreEntity):
             else:
                 self._observe_response(now, inputs, extra)
             if validated and mode != MODE_SAFE:
-                summary = self._response.summary(now.timestamp())
+                room_ids, _ = room_identities(self.hass, inputs)
+                summary = self._response.summary(now.timestamp(), room_ids=room_ids)
                 detail = {
                     k: summary.pop(k)
                     for k in (
@@ -2323,7 +2325,6 @@ class PumpSteerSensor(RestoreEntity):
                     )
                     if k in summary
                 }
-                room_ids, _ = room_identities(self.hass, inputs)
                 room_inertia = self._thermal_model.room_summary(room_ids)
                 if room_inertia:
                     rooms_detail = detail.setdefault("rooms", {})
@@ -2338,17 +2339,14 @@ class PumpSteerSensor(RestoreEntity):
                     }
                     rev_room_ids = {rid: eid for eid, rid in room_ids.items()}
                     rooms_detail = detail.setdefault("rooms", {})
-                    compact_spread: Dict[str, Any] = {}
                     for sid, by_room in spread_by_src.items():
                         sname = src_names.get(sid, sid)
-                        compact_spread[sid] = {"name": sname, "rooms": by_room}
                         for rid, info in by_room.items():
                             eid = rev_room_ids.get(rid)
                             if eid is not None:
                                 rooms_detail.setdefault(eid, {}).setdefault(
                                     "fire_spread", {}
                                 )[sid] = {"source_name": sname, **info}
-                    detail["external_heat_room_spread"] = compact_spread
                 bi = self._thermal_model.building_summary(room_ids)
                 if bi["sessions"] > 0:
                     detail["building_inertia"] = bi

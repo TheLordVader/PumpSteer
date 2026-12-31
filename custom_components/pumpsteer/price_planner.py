@@ -146,6 +146,11 @@ class RecoveryWindow:
     effective_price: float
     duration_minutes: float
 
+    @property
+    def comparison_price(self) -> float:
+        """Planning threshold, not a forecast of the actual bill."""
+        return shifted_cost(self.effective_price, HEPS_ETA_COP)
+
 
 @dataclass(frozen=True)
 class HEPSDecision:
@@ -245,80 +250,41 @@ def _find_recovery_window(
         return None
     horizon_end = now + timedelta(minutes=horizon_minutes)
     now_ts = now.timestamp()
-    # Extract candidate primitives once; zero datetime/timedelta allocs inside inner O(N^2) loop
-    cand_starts: list[datetime] = []
-    cand_starts_ts: list[float] = []
-    cand_durs: list[float] = []
-    cand_prices: list[float] = []
+    # Only complete, contiguous windows count. An overlapping tariff must
+    # never buy the same minute twice. Tolerate one second of rounding.
+    slots = []
     for iv in future_intervals:
         if iv.start >= horizon_end:
             break
-        end = iv.end if iv.end <= horizon_end else horizon_end
-        if end > iv.start:
-            cand_starts.append(iv.start)
-            cand_starts_ts.append(iv.start.timestamp())
-            cand_durs.append((end - iv.start).total_seconds() / 60.0)
-            cand_prices.append(iv.price)
-    n = len(cand_starts)
-    if n == 0:
-        return None
+        duration = (min(iv.end, horizon_end) - iv.start).total_seconds() / 60
+        if duration > 0:
+            slots.append((iv.start, iv.start.timestamp(), duration, iv.price))
 
-    win_delta = timedelta(minutes=window_minutes)
-    best_eff: Optional[float] = None
-    best_meta: Optional[tuple[int, int, float, float, float, float]] = None
-    for start_idx in range(n):
-        win_start = cand_starts[start_idx]
-        if win_start + win_delta > horizon_end:
+    best = None
+    latest_start = horizon_end - timedelta(minutes=window_minutes)
+    for i, (start, stamp, _, _) in enumerate(slots):
+        if start > latest_start:
             break
-
-        acc_min = 0.0
-        weighted_price = 0.0
-        prev_end_ts = cand_starts_ts[start_idx]
-        valid = True
-        last_j = start_idx
-        last_take = 0.0
-        for j in range(start_idx, n):
-            s_ts = cand_starts_ts[j]
-            # Require contiguous intervals (allow <= 1s rounding)
-            if s_ts - prev_end_ts > 1.0:
-                valid = False
+        minutes = total = 0.0
+        expected = stamp
+        for j in range(i, len(slots)):
+            last, ts, duration, price = slots[j]
+            if abs(ts - expected) > 1.0:
                 break
-            need = window_minutes - acc_min
-            d_j = cand_durs[j]
-            take = d_j if d_j < need else need
-            weighted_price += cand_prices[j] * take
-            acc_min += take
-            prev_end_ts = s_ts + take * 60.0
-            last_j = j
-            last_take = take
-            if acc_min >= window_minutes - 1e-6:
+            take = min(duration, window_minutes - minutes)
+            total += price * take
+            minutes += take
+            expected = ts + take * 60
+            if minutes >= window_minutes - 1e-6:
+                mean = total / minutes
+                delay = max(0.0, (stamp - now_ts) / 3600 + minutes / 120)
+                effective = mean * math.exp(delay / tau_hours) if mean > 0 else mean
+                if best is None or effective < best.effective_price:
+                    best = RecoveryWindow(
+                        start, last + timedelta(minutes=take), mean, effective, minutes
+                    )
                 break
-        if not valid or acc_min < window_minutes - 1e-6:
-            continue
-
-        mean_price = weighted_price / acc_min
-        mid_dt_hours = max(
-            0.0, ((cand_starts_ts[start_idx] - now_ts) / 3600.0) + (acc_min / 120.0)
-        )
-        eff_price = (
-            mean_price * math.exp(mid_dt_hours / tau_hours)
-            if mean_price > 0.0
-            else mean_price
-        )
-        if best_eff is None or eff_price < best_eff:
-            best_eff = eff_price
-            best_meta = (start_idx, last_j, last_take, mean_price, eff_price, acc_min)
-
-    if best_meta is None:
-        return None
-    s_i, l_j, l_take, m_p, e_p, a_m = best_meta
-    return RecoveryWindow(
-        start=cand_starts[s_i],
-        end=cand_starts[l_j] + timedelta(minutes=l_take),
-        mean_price=m_p,
-        effective_price=e_p,
-        duration_minutes=a_m,
-    )
+    return best
 
 
 def _effective_outdoor(
@@ -521,8 +487,7 @@ def _evaluate_preheat(
         if later:
             arb = min(
                 arb,
-                shifted_cost(later.effective_price, HEPS_ETA_COP)
-                - shifted_cost(c0, eff),
+                later.comparison_price - shifted_cost(c0, eff),
             )
             if arb <= 0.0:
                 continue
@@ -662,7 +627,7 @@ def plan_heps_step(
     # but every economic horizon is a duration in elapsed minutes.
     now = now.astimezone(timezone.utc)
     clipped = clip_intervals_from_now(intervals, now)
-    if not clipped:
+    if not clipped or clipped[0].start > now:
         return HEPSDecision("normal", 0.0, "no_prices", 0.0, None, 0.0)
 
     agg = max(0, min(5, int(aggressiveness)))
@@ -704,7 +669,7 @@ def plan_heps_step(
     elif recovery is None:
         reason_if_normal = "no_recovery_window"
     else:
-        rec_cost = shifted_cost(recovery.effective_price, HEPS_ETA_COP)
+        rec_cost = recovery.comparison_price
         brake_save = c0 - rec_cost
         if brake_save > 0.0:
             horizon_end = now + timedelta(minutes=HEPS_REFERENCE_HORIZON_MINUTES)
@@ -852,29 +817,51 @@ def plan_economic_step(
     )
 
 
+def price_plan_row(
+    start: str, end: str, price: float, decision: HEPSDecision
+) -> dict[str, Any]:
+    """Describe an economic intent. The current row always uses the live decision."""
+    # Visual price category derived relative to future reference
+    ref = decision.reference_price
+    if price <= 0.0 or (ref > 0.0 and price < ref * HEPS_ETA_COP):
+        category = PRICE_CHEAP
+    elif decision.action == "braking" and decision.reason == "economic_brake":
+        category = PRICE_EXPENSIVE
+    else:
+        category = PRICE_NORMAL
+
+    return {
+        "start": start,
+        "end": end,
+        "price": round(price, 4),
+        "category": category,
+        "planned_action": (
+            "recovery_hold" if decision.reason == "recovery_hold" else decision.action
+        ),
+        "planned_strength": round(abs(decision.desired_strength), 3),
+        "reason": decision.reason,
+        "reference_price": round(decision.reference_price, 4),
+        "recovery_price": (
+            round(decision.recovery_window.mean_price, 4)
+            if decision.recovery_window is not None
+            else None
+        ),
+    }
+
+
 def build_heps_price_plan(
     intervals: list[PriceInterval],
     now: datetime,
     *,
-    target_temp: float,
     outdoor_now: float,
-    summer_threshold: float,
-    house_inertia: float,
-    aggressiveness: int,
-    min_brake_price: Optional[float] = None,
-    price_scale: float = 1.0,
-    preheat_enabled: bool = False,
-    weather_available: bool = True,
-    preheat_on_missing_forecast: bool = False,
     preheat_used: Optional[tuple[datetime, datetime, float]] = None,
     hours: int = 24,
-    tau_hours_override: Optional[float] = None,
     currently_braking: bool = False,
-    solar_gain_c_per_100wm2: float = HEPS_DEFAULT_SOLAR_GAIN_C_PER_100WM2,
     external_heat_active: bool = False,
-    supplied_now: bool = False,
+    current: Optional[HEPSDecision] = None,
+    **planning: Any,
 ) -> list[dict[str, Any]]:
-    """Build the 24h planned price/heat schedule directly from ``plan_heps_step``."""
+    """Project later slots with the same planner, using only available forecasts."""
     now = now.astimezone(timezone.utc)
     future_all = [iv for iv in intervals if iv.end > now]
     clipped = clip_intervals_from_now(future_all, now, max_horizon_minutes=hours * 60.0)
@@ -888,77 +875,34 @@ def build_heps_price_plan(
         step_now = iv.start
         if tracked is not None and step_now >= tracked[1]:
             tracked = None
-        step_outdoor = iv.outdoor_temp if iv.outdoor_temp is not None else outdoor_now
-        decision = plan_heps_step(
-            future_all[idx:],
-            step_now,
-            target_temp=target_temp,
-            outdoor_now=step_outdoor,
-            summer_threshold=summer_threshold,
-            house_inertia=house_inertia,
-            aggressiveness=aggressiveness,
-            price_scale=price_scale,
-            preheat_enabled=preheat_enabled,
-            weather_available=weather_available,
-            preheat_on_missing_forecast=preheat_on_missing_forecast,
-            preheat_used=tracked,
-            currently_braking=prev_braking,
-            min_brake_price=min_brake_price,
-            tau_hours_override=tau_hours_override,
-            solar_gain_c_per_100wm2=solar_gain_c_per_100wm2,
-            external_heat_active=(idx == 0 and (external_heat_active or supplied_now)),
-        )
+        if step_now == now and current is not None:
+            decision = current
+        else:
+            decision = plan_heps_step(
+                future_all[idx:],
+                step_now,
+                outdoor_now=iv.outdoor_temp
+                if idx and iv.outdoor_temp is not None
+                else outdoor_now,
+                preheat_used=tracked,
+                currently_braking=prev_braking,
+                external_heat_active=idx == 0 and external_heat_active,
+                **planning,
+            )
         prev_braking = decision.action == "braking"
         if (
             decision.action == "preheating"
             and decision.preheat_block_start is not None
             and decision.preheat_block_end is not None
         ):
-            if tracked is not None and blocks_overlap(
-                tracked[0],
-                tracked[1],
-                decision.preheat_block_start,
-                decision.preheat_block_end,
-            ):
-                tracked = (
-                    decision.preheat_block_start,
-                    decision.preheat_block_end,
-                    tracked[2] + iv.duration_minutes,
-                )
-            else:
-                tracked = (
-                    decision.preheat_block_start,
-                    decision.preheat_block_end,
-                    iv.duration_minutes,
-                )
-        # Visual price category derived relative to future reference
-        ref = decision.reference_price
-        if iv.price <= 0.0 or (ref > 0.0 and iv.price < ref * 0.88):
-            category = PRICE_CHEAP
-        elif decision.action == "braking" and decision.reason == "economic_brake":
-            category = PRICE_EXPENSIVE
-        else:
-            category = PRICE_NORMAL
-
+            start, end = decision.preheat_block_start, decision.preheat_block_end
+            used = (
+                tracked[2]
+                if tracked and blocks_overlap(*tracked[:2], start, end)
+                else 0
+            )
+            tracked = (start, end, used + iv.duration_minutes)
         plan.append(
-            {
-                "start": iv.start.isoformat(),
-                "end": iv.end.isoformat(),
-                "price": round(iv.price, 4),
-                "category": category,
-                "planned_action": (
-                    "recovery_hold"
-                    if decision.reason == "recovery_hold"
-                    else decision.action
-                ),
-                "planned_strength": round(abs(decision.desired_strength), 3),
-                "reason": decision.reason,
-                "reference_price": round(decision.reference_price, 4),
-                "recovery_price": (
-                    round(decision.recovery_window.mean_price, 4)
-                    if decision.recovery_window is not None
-                    else None
-                ),
-            }
+            price_plan_row(iv.start.isoformat(), iv.end.isoformat(), iv.price, decision)
         )
     return plan

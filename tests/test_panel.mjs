@@ -1180,3 +1180,17 @@ test("beta.11 fire_spread shows insufficient lag and partial timing counts in sv
     assert.match(body, language === "sv" ? /eftervärme ½ 48 min \(2\/3\)/ : /afterheat ½ 48 min \(2\/3\)/);
   }
 });
+
+test("HEPS identifies the adjusted recovery comparison as an estimate", () => {
+  for (const language of ["sv","en"]) {
+    const {p} = panel(language);
+    const data = {current_price: 1.25, heps_recovery_price: 1.2, heps_comparison_price: 1.46,
+      heps_reason:"below_margin", heps_recovery_start:"2026-01-01T10:00:00Z",
+      heps_recovery_end:"2026-01-01T12:00:00Z", current_price_unit:"SEK/kWh"};
+    const msg = p._hepsExplanation("normal", data);
+    assert.match(msg, /1[.,]46/);
+    assert.match(msg, language==="sv" ? /Faktisk kostnad/ : /Actual cost/);
+    delete data.heps_comparison_price;
+    assert.doesNotMatch(p._hepsExplanation("normal",data), /1[.,]46|undefined|NaN/);
+  }
+});

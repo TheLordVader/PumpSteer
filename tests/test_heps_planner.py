@@ -640,3 +640,58 @@ def test_reference_price_consistent_on_partial_weather_and_solar_horizons():
         ivs_warm, 18.0, use_weather=True, fallback_outdoor=18.0
     )
     assert abs(ref_warm - 1.5) < 1e-9
+
+
+def test_recovery_requires_elapsed_time_and_a_current_price():
+    from custom_components.pumpsteer.price_planner import _find_recovery_window
+
+    future = _intervals([1.0] * 8, start=T0 + timedelta(minutes=15))
+    assert _find_recovery_window(future[:3] + future[2:7], T0, 60) is None
+    window = _find_recovery_window(future, T0, 60)
+    assert window.duration_minutes == 120
+    assert window.comparison_price > window.mean_price
+    d = plan_heps_step(
+        _intervals([6.0] * 4 + [1.0] * 16, start=T0 + timedelta(minutes=15)),
+        T0,
+        target_temp=18,
+        outdoor_now=2,
+        summer_threshold=15,
+        house_inertia=2,
+        aggressiveness=3,
+    )
+    assert d.reason == "no_prices" and d.action == "normal"
+
+
+def test_display_cache_uses_live_intent_as_spike_gets_shorter():
+    from types import SimpleNamespace
+    from custom_components.pumpsteer.strategy import _plan_and_cache_heps
+
+    host = SimpleNamespace(
+        _heps_intervals=_intervals([1.36] * 2 + [1.0] * 32), _heps_plan_cache=None
+    )
+    ctx = SimpleNamespace(
+        now=T0,
+        target=18.0,
+        outdoor=2.0,
+        summer_threshold=15.0,
+        house_inertia=2.0,
+        aggressiveness=3,
+        min_brake_price=None,
+        preheat_enabled=False,
+        weather_available=True,
+    )
+    hc = SimpleNamespace(
+        price_scale=1.0,
+        preheat_used=None,
+        continuing=False,
+        heps_thermal_active=False,
+        solar_gain_coeff=0.8,
+        supplied=False,
+    )
+    first = _plan_and_cache_heps(host, ctx, hc)
+    assert first.action == "braking"
+    ctx.now += timedelta(minutes=10)
+    latest = _plan_and_cache_heps(host, ctx, hc)
+    assert host._heps_plan_cached and latest.reason == "short_spike"
+    assert host._price_plan[0]["reason"] == latest.reason
+    assert host._price_plan[0]["planned_strength"] == 0

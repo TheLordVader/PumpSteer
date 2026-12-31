@@ -871,8 +871,13 @@ class PumpSteerPanel extends HTMLElement {
     const recWindow = a.heps_recovery_start && a.heps_recovery_end
       ? `${this._time(a.heps_recovery_start)}–${this._time(a.heps_recovery_end)}`
       : null;
+    const comparison = num(a.heps_comparison_price);
+    const adjusted = comparison === null ? "" : `${this._fmt(comparison, 2)} ${unit}`.trim();
     const recInfo = recPrice && recWindow
-      ? (sv ? ` Återhämtningsfönster: ${recWindow} (${recPrice}).` : ` Recovery window: ${recWindow} (${recPrice}).`)
+      ? (sv ? ` Återhämtningsfönster ${recWindow}, snitt ${recPrice}.` : ` Recovery window ${recWindow}, average ${recPrice}.`)
+        + (adjusted ? (sv
+          ? ` Med väntetid och antagen verkningsgrad jämförs priset nu med ${adjusted}. Faktisk kostnad kan avvika.`
+          : ` Allowing for delay and assumed efficiency, the comparison price is ${adjusted}. Actual cost may differ.`) : "")
       : "";
     const strengthInfo = (Math.abs(desired) > 0.005 || Math.abs(applied) > 0.005)
       ? ` ${this._t.economicIntent}: ${this._hepsSignedStrength(desired)}, ${this._t.appliedStrength.toLowerCase()}: ${this._hepsSignedStrength(applied)}.`
@@ -888,11 +893,11 @@ class PumpSteerPanel extends HTMLElement {
         ? `Elpriset (${price}) är tillräckligt billigt mot kommande högprisblock (${refPrice} referens) för ekonomisk förvärmning.`
         : `Price (${price}) is low enough vs upcoming peak (${refPrice} reference) for economic preheating.`,
       below_margin: sv
-        ? `Elpriset (${price}) avviker inte tillräckligt från återhämtningsfönstret för att bära verkningsgradsförlusten.`
-        : `Price (${price}) margin against the recovery window does not cover efficiency losses.`,
+        ? `Priset nu (${price}) ger för liten marginal för att bromsa.${recInfo}`
+        : `At ${price}, the margin is too small to brake.${recInfo}`,
       no_recovery_window: sv
-        ? `Inget komplett billigare 2-timmars återhämtningsfönster ryms inom 8 timmar – broms avstår.`
-        : `No complete cheaper 2-hour recovery window fits within 8 hours – holding off braking.`,
+        ? `Prisunderlaget saknar två sammanhängande timmar för återtag inom åtta timmar. Ingen prisbroms.`
+        : `No two continuous hours of recovery prices within eight hours. No price braking.`,
       non_positive_price: sv
         ? `Elpriset (${price}) är noll eller negativt – ingen bromsning.`
         : `Price (${price}) is zero or negative – no braking.`,
@@ -2821,7 +2826,7 @@ class PumpSteerPanel extends HTMLElement {
       .stepper button { width: 44px; height: 44px; border: none; border-radius: 10px; background: var(--ps-track); color: var(--primary-text-color); font-size: 20px; cursor: pointer; }
       .stepper span { min-width: 48px; text-align: center; font-weight: 600; }
       .stat-row { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid var(--divider-color); font-size: 14px; }
-      .stat-row b { font-weight:550; color: var(--secondary-text-color); text-align: right; overflow-wrap: anywhere; }
+      .stat-row b { flex: 0 0 auto; max-width: 48%; font-weight:550; color: var(--secondary-text-color); text-align: right; overflow-wrap: anywhere; }
       .chart .bar.now { opacity: 1; animation: ps-pulse 1.6s ease-in-out infinite; box-shadow: 0 0 0 2px var(--primary-text-color); }
       @keyframes ps-pulse { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(1.6); } }
       @media (prefers-reduced-motion: reduce) { .chart .bar.now { animation: none; } }

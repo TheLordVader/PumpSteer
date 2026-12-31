@@ -25,6 +25,7 @@ from .price_planner import (
     HEPS_ETA_COP,
     build_heps_price_plan,
     plan_economic_step,
+    price_plan_row,
     tau_from_inertia,
 )
 from .savings import price_scale_to_currency
@@ -109,12 +110,8 @@ class _HepsContext:
 
     ext_sources: List[Dict[str, Any]]
     ext_state: Any
-    has_ext_sources: bool
     ext_heat_control_enabled: bool
     solar_gain_coeff: float
-    eff_ext_active: bool
-    eff_ext_gain: float
-    eff_ext_rem: float
     supplied: bool
     continuing: bool
     progress: float
@@ -972,7 +969,6 @@ def _build_heps_context(host: Any, ctx: CycleContext, resumed: Any) -> _HepsCont
     )
     eff_active = ext_state.controllable_heat if ext_enabled else False
     eff_gain = ext_state.estimated_gain_c if ext_enabled else 0.0
-    eff_rem = ext_state.estimated_remaining_hours if ext_enabled else 0.0
     preview_demand = host._pi_preview(
         ctx.target, ctx.indoor, ctx.outdoor, ctx.now, ctx.cfg
     )
@@ -991,12 +987,8 @@ def _build_heps_context(host: Any, ctx: CycleContext, resumed: Any) -> _HepsCont
     return _HepsContext(
         ext_sources=ext_sources,
         ext_state=ext_state,
-        has_ext_sources=has_ext,
         ext_heat_control_enabled=ext_enabled,
         solar_gain_coeff=solar_coeff,
-        eff_ext_active=eff_active,
-        eff_ext_gain=eff_gain,
-        eff_ext_rem=eff_rem,
         supplied=supplied,
         continuing=continuing,
         progress=(resumed[0] if resumed else 0.0),
@@ -1063,23 +1055,30 @@ def _plan_and_cache_heps(host: Any, ctx: CycleContext, hc: _HepsContext) -> Any:
             else None
         ),
         hc.continuing,
-        hc.ext_heat_control_enabled,
         round(hc.tau_active, 2) if hc.heps_thermal_active else None,
         round(hc.solar_gain_coeff, 2),
-        hc.eff_ext_active,
         hc.supplied,
     )
     if host._heps_plan_cache is not None and host._heps_plan_cache[0] == cache_key:
         host._price_plan = [
             row for end_dt, row in host._heps_plan_cache[1] if end_dt > ctx.now
         ]
+        # Cached future slots are advisory. A price spike can become too
+        # short inside a slot, so never reuse its original current intent.
+        if (
+            host._price_plan
+            and datetime.fromisoformat(host._price_plan[0]["start"]) <= ctx.now
+        ):
+            row = host._price_plan[0]
+            host._price_plan[0] = price_plan_row(
+                row["start"], row["end"], row["price"], decision
+            )
         host._heps_plan_cached = True
     else:
         built_plan = build_heps_price_plan(
             host._heps_intervals,
             ctx.now,
-            external_heat_active=hc.eff_ext_active,
-            supplied_now=hc.supplied,
+            current=decision,
             **planning,
         )
         host._price_plan = built_plan
@@ -1113,12 +1112,6 @@ def _record_heps_learning(
         if ctx.indoor <= ctx.comfort_floor
         else "heps_inactive"
     )
-    temp_cycle = host._temperature_cycle
-    sensor_temps = (
-        {eid: float(temp) for eid, _, temp in temp_cycle.rows if temp is not None}
-        if temp_cycle is not None
-        else None
-    )
     solar_now_wm2, solar_guard = host._current_solar_wm2(ctx.cfg, ctx.now)
     solar_gain_now_c = (
         round(min(8.0, max(0.0, hc.solar_gain_coeff) * (solar_now_wm2 / 100.0)), 2)
@@ -1131,7 +1124,6 @@ def _record_heps_learning(
         now=ctx.now,
         indoor=ctx.indoor,
         outdoor=ctx.outdoor,
-        sensor_temps=sensor_temps,
         target_temp=ctx.target,
         fake_temp=fake_temp,
         solar_wm2=solar_guard,
@@ -1179,6 +1171,7 @@ def _build_heps_extra(
         heps_comfort_factor=round(out["comfort_factor"], 3),
         heps_applied_strength=round(out["effective"], 3),
         heps_recovery_price=round(rec.mean_price, 4) if rec is not None else None,
+        heps_comparison_price=round(rec.comparison_price, 4) if rec else None,
         heps_recovery_start=rec.start.isoformat() if rec is not None else None,
         heps_recovery_end=rec.end.isoformat() if rec is not None else None,
         heps_preheat_enabled=ctx.preheat_enabled,
@@ -1202,7 +1195,7 @@ def _build_heps_extra(
         external_heat_source=ext.primary_source,
         external_heat_sources_count=len(hc.ext_sources),
     )
-    if hc.has_ext_sources:
+    if hc.ext_sources:
         extra.update(
             external_heat_source_name=ext.primary_source_name,
             external_heat_sensor_health=ext.sensor_health,

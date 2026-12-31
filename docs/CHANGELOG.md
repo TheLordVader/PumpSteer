@@ -15,6 +15,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.8.0-beta.1] — One HEPS price comparison and independent room evidence
+
+- Share the current HEPS decision with the price schedule even on cache hits. Explain the estimated recovery price separately from the tariff and actual cost.
+- Reject missing current prices and prevent overlapping intervals from counting twice towards a recovery window. Retain the validated economic policy for regular price series.
+- Share validated report times across learning paths. Require endpoint evidence from each room without losing other rooms' observations. Keep room evidence visible while sampling is paused after a restart.
+- Keep direct fireplace relief retired. PI, independent safety checks and passive learning retain their roles. No new settings or storage migration.
+
+---
+
 ## [3.7.0-beta.11] — Unified room readings with actual report timestamps, gap-safe fireplace spread, and zero-approved-rooms guard
 
 - Carry each validated indoor room's physical ID, temperature, weight, and actual report timestamp together in `TemperatureInputs.room_observations` via `room_readings()` in `temperature_inputs.py`, eliminating repeated `hass.states.get()` and SHA256 passes in `sensor.py` (`room_identities()`, `_read_external_heat_state()`) and `observation_reports()`. Keep PI freshness limits (`temperature_report_max_age_minutes`) unchanged.

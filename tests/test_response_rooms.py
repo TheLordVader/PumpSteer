@@ -264,3 +264,42 @@ def test_repeated_pauses_do_not_recompute_history_or_retain_qualification(monkey
         assert after["pause_reason"] == "external_heat"
         assert after["pi"]["reason"] == before["pi"]["reason"] == "evidence"
     assert before["sampling_paused"] is False
+
+
+@pytest.mark.parametrize("late,confirmed", [(18.0, True), (18.1, False)])
+def test_early_report_cannot_verify_last_segment_or_block_peer(late, confirmed):
+    r = ResponseHistory()
+    for m in range(0, 66, 5):
+        ts = START + 60 * m
+        r.observe(
+            ts,
+            key="physical",
+            indoor=18.0,
+            outdoor=0.0,
+            target=18.0,
+            load="low",
+            braking=False,
+            floor=17.5,
+            clean=True,
+            rooms={"a": 18.0 if m < 65 else late, "b": 18.0},
+            reports={"a": START + min(m, 5) * 60 if m < 65 else ts, "b": ts},
+        )
+        if m == 60:
+            rooms = r.summary()["rooms"]
+            assert "cooling_1h" not in rooms.get("a", {})
+            assert rooms["b"]["cooling_1h"] == 0.0
+    assert ("cooling_1h" in r.summary()["rooms"].get("a", {})) == confirmed
+
+
+def test_paused_room_display_uses_physical_identity_without_polluting_history():
+    r = ResponseHistory()
+    for m in range(0, 65, 5):
+        point(r, m, [18, 18, 18 - 0.1 * (m >= 55)], load="low")
+    r = restored(r)
+    r.interrupt("dhw")
+    ids = {"hall": "c"}
+    s = r.summary(room_ids=ids)
+    assert s["rooms"]["hall"]["cooling_1h"] == -0.1
+    s["rooms"]["hall"]["fire_spread"] = {"x": 1}
+    assert "fire_spread" not in r.summary(room_ids=ids)["rooms"]["hall"]
+    assert "hall" not in r.summary(room_ids={"office": "b"})["rooms"]

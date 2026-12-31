@@ -500,8 +500,8 @@ class ResponseHistory:
         # of receipt. A changed value cannot reconstruct an earlier endpoint.
         for token, waiting in list(self.pending.items()):
             for k, item in list(waiting.items()):
-                value, track, rt, allow_watch = item
-                if reports.get(k, 0) <= token[1] and rooms[k] == value:
+                value, track, rt, allow_watch, stamp = item
+                if reports.get(k, 0) <= stamp and rooms[k] == value:
                     continue
                 del waiting[k]
                 if rooms[k] != value:
@@ -551,14 +551,14 @@ class ResponseHistory:
 
     def _cancel_pending_watches(self):
         for waiting in self.pending.values():
-            for k, (value, track, rt, _) in list(waiting.items()):
-                waiting[k] = (value, track, rt, False)
+            for k, (value, track, rt, _, stamp) in list(waiting.items()):
+                waiting[k] = (value, track, rt, False, stamp)
 
     def _has_pending_target_watch(self, k):
         for token, waiting in self.pending.items():
             if token[0] not in ("release", "high") or k not in waiting:
                 continue
-            _, track, rt, allow_watch = waiting[k]
+            _, track, rt, allow_watch, _ = waiting[k]
             if not allow_watch or rt is None or "rt" in track:
                 continue
             if not any(
@@ -738,19 +738,31 @@ class ResponseHistory:
             del self.active[e.kind]
             return
         waiting = {}
+        # A report just after the start is not evidence for the last segment.
+        # Keep a shorter checkpoint while waiting for an unchanged late report.
+        previous = e.end
         for k, r in e._tracks.items():
-            r["c"].append(round(rooms[k] - e._rooms[k], 4))
-            if reports is not None and reports[k] <= e.start:
+            rid = self.room_ids[k]
+            if check and reports is not None and reports[k] <= previous:
+                if rid in e.rooms:
+                    e.rooms[rid] = dict(r, c=r["c"].copy())
                 waiting[k] = (
                     rooms[k],
                     r,
                     e._room_targets.get(k, e._room_target),
                     True,
+                    previous,
                 )
+            r["c"].append(round(rooms[k] - e._rooms[k], 4))
+            if reports is not None and (
+                reports[k] <= e.start
+                or k in waiting
+                or k in self.pending.get((e.kind, e.start), {})
+            ):
                 continue
             if e.target is not None:
                 r["o"] = round(rooms[k] - e.target, 4)
-            e.rooms[self.room_ids[k]] = r
+            e.rooms[rid] = r
         if check:
             if waiting:
                 self.pending[e.kind, e.start] = waiting
@@ -1200,9 +1212,13 @@ class ResponseHistory:
         ):
             self._start("pi", t, indoor, outdoor, target, rooms)
 
-    def summary(self, now=None):
-        if self._summary is None:
-            self._summary = self._history_summary()
+    def summary(self, now=None, *, room_ids=None):
+        # A cold start can be followed by a pause before the first clean cycle.
+        # Display saved evidence by physical identity without starting an observation.
+        ids = self.room_ids if room_ids is None else room_ids
+        if self._summary is None or self._display_ids != ids:
+            self._summary = self._history_summary(ids)
+            self._display_ids = dict(ids)
         shadow = [
             seconds
             for key, end, seconds in self.shadow
@@ -1222,6 +1238,8 @@ class ResponseHistory:
         )
         result = dict(self._summary, **self.quality)
         result.update(
+            # Panel enrichment must never mutate the cached evidence.
+            rooms={k: dict(v) for k, v in self._summary["rooms"].items()},
             sampling_paused=self.sampling_paused,
             pause_reason=self.pause_reason,
             control_benefit=control_benefit,
@@ -1241,7 +1259,7 @@ class ResponseHistory:
         )
         return result
 
-    def _history_summary(self):
+    def _history_summary(self, ids):
         low, high, release, pi = (self._rows(k) for k in _KINDS)
         pi_ok, low_ok, high_ok, rel_ok = (
             [e for e in group if e.checked] for group in (pi, low, high, release)
@@ -1286,7 +1304,7 @@ class ResponseHistory:
             else {},
             pi_hours=len(pi_ok),
             pi_change=middle([e.changes[2] for e in pi_ok]),
-            rooms=summarize_room_tracks(self.events, self.room_ids),
+            rooms=summarize_room_tracks(self.events, ids),
             return_min=middle([e.return_min for e in full if e.return_min is not None]),
             last_minimum_min=middle([e.late_min or e.bottom for e in rel_ok if e.drop]),
             last_drop=middle([e.late_drop or e.drop for e in full]),
