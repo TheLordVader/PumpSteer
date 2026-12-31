@@ -303,3 +303,29 @@ def test_paused_room_display_uses_physical_identity_without_polluting_history():
     s["rooms"]["hall"]["fire_spread"] = {"x": 1}
     assert "fire_spread" not in r.summary(room_ids=ids)["rooms"]["hall"]
     assert "hall" not in r.summary(room_ids={"office": "b"})["rooms"]
+
+
+@pytest.mark.parametrize(
+    "age,end,expected", [(60, 17.8, False), (60, 18.0, True), (1, 17.9, True)]
+)
+def test_two_hour_delta_is_not_an_hourly_change(age, end, expected):
+    r = ResponseHistory()
+    for m in range(0, 61, 5):
+        ts = START + 60 * m
+        r.observe(
+            ts,
+            key="same",
+            indoor=18.0,
+            outdoor=0.0,
+            target=18.0,
+            load=None,
+            braking=False,
+            requested=False,
+            floor=17.5,
+            clean=True,
+            rooms={"slow": 18.0 if m < 60 else end, "fast": 18.0},
+            reports={"slow": START - age * 60 if m < 60 else ts, "fast": ts},
+        )
+    rooms = r.summary()["rooms"]
+    assert rooms["fast"]["count"] == 1
+    assert bool(rooms.get("slow", {}).get("count")) == expected

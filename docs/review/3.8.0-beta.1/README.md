@@ -10,7 +10,7 @@ The development base is 3.7.0-beta.11 (c1c986f). Also compare the upgrade path f
 
 ## Evidence and compatibility
 
-- Replay a report five minutes into an hour followed by silence. A room needs evidence after the preceding checkpoint to verify the last segment. A late unchanged report can corroborate an endpoint when received. A changed value cannot reconstruct it. Check peer rooms, repeated equal reports, different weights and interrupted sessions.
+- Replay a report five minutes into an hour followed by silence. A room needs evidence after the preceding checkpoint to verify the last segment. A late unchanged report can corroborate an endpoint when received. A changed value cannot reconstruct it. Also test a changed reading spanning two hours at the end of one hour. Retain the usual sample tolerance for schedule jitter. Check peer rooms, repeated equal reports, different weights and interrupted sessions.
 - Restore saved events while sampling is paused. Match by physical identity. Display-only room metadata must not change the stored observations. Learning and shadow evaluation remain passive.
 - No new settings, dependencies or restore keys. Preserve pre-upgrade state before downgrade. Older readers cannot preserve every field added in later versions.
 

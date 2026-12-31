@@ -570,7 +570,7 @@ class ResponseHistory:
                 return True
         return False
 
-    def _start(self, kind, t, indoor, outdoor, target, rooms):
+    def _start(self, kind, t, indoor, outdoor, target, rooms, reports):
         rows = self._pred_rows(kind)
         trend = None
         if kind == "pi" and rows and rows[-1].end == t:
@@ -614,6 +614,7 @@ class ResponseHistory:
                 e.prior = round(median(prior) * e.gradient, 4)
         self.active[kind] = e
         e._rooms = dict(rooms)
+        e._origins = {k: stamp for k, stamp in (reports or {}).items() if stamp < t}
         e._room_target = target
         e._room_targets = {
             k: (
@@ -690,6 +691,15 @@ class ResponseHistory:
             e.recovered = e.return_min = None
         for k, r in list(e._tracks.items()):
             val = rooms[k]
+            # Do not assign a multi-hour change to a one-hour experiment.
+            # Allow the same timing tolerance as for an hourly endpoint.
+            # An equal first report corroborates the held start value.
+            if reports and k in e._origins and reports[k] > e.start:
+                span = reports[k] - e._origins.pop(k)
+                if span > 3600 + MAX_SAMPLE_GAP_SECONDS and val != e._rooms[k]:
+                    del e._tracks[k]
+                    e.rooms.pop(self.room_ids[k], None)
+                    continue
             drop = round(r["s"] - val, 4)
             if e.kind == "low" and (
                 r.get("d", 0) - drop > MAX_INTRA_WARMING_C + 1e-6
@@ -927,7 +937,7 @@ class ResponseHistory:
             self.pending_start = None
             self.restart_origin = None
             self.restart_long_idle = False
-            self._start("low", t, indoor, outdoor, target, rooms)
+            self._start("low", t, indoor, outdoor, target, rooms, reports)
         elif load == "starting":
             # Brine-pump pre-start, brief bounce, or post-run tail.
             # Close idle without borrowing the uncertain reading; preserve verified
@@ -982,13 +992,13 @@ class ResponseHistory:
                         self.low_since is not None and t - self.low_since >= 45 * 60
                     )
                     self.restart_origin = t
-                    self._start("high", t, indoor, outdoor, target, rooms)
+                    self._start("high", t, indoor, outdoor, target, rooms, reports)
                 elif (
                     previous_load == "starting"
                     and self.pending_start is not None
                     and 0 < t - self.pending_start <= _MAX_PRESTART_SECONDS
                 ):
-                    self._start("high", t, indoor, outdoor, target, rooms)
+                    self._start("high", t, indoor, outdoor, target, rooms, reports)
                 else:
                     self.restart_origin = None
                     self.restart_long_idle = False
@@ -1085,11 +1095,11 @@ class ResponseHistory:
                 self.low_since = t
                 # A continuous low reading can start observation after a boot.
                 # This does not claim to know when the compressor stopped.
-                self._start("low", t, indoor, outdoor, target, rooms)
+                self._start("low", t, indoor, outdoor, target, rooms, reports)
             self.partial_taper = braking and not requested
             self.left = braking
             if not braking and rooms and reports is not None:
-                self._start("pi", t, indoor, outdoor, target, rooms)
+                self._start("pi", t, indoor, outdoor, target, rooms, reports)
             return
         was_braking, previous_load = prev
         if braking and not was_braking:
@@ -1158,12 +1168,12 @@ class ResponseHistory:
                 return
             self.covered = self.covered and self.quality["qualified"]
             if "release" not in self.active:
-                e = self._start("release", t, indoor, outdoor, target, rooms)
+                e = self._start("release", t, indoor, outdoor, target, rooms, reports)
                 e.ramp = -1
         elif was_braking:
             e = self.active.get("release")
             if e is None:
-                e = self._start("release", t, indoor, outdoor, target, rooms)
+                e = self._start("release", t, indoor, outdoor, target, rooms, reports)
             e.ramp = t - e.start
             if self.covered and self.quality["qualified"] and floor is not None:
                 self.shadow.append(
@@ -1210,7 +1220,7 @@ class ResponseHistory:
             and "release" not in self.active
             and "pi" not in self.active
         ):
-            self._start("pi", t, indoor, outdoor, target, rooms)
+            self._start("pi", t, indoor, outdoor, target, rooms, reports)
 
     def summary(self, now=None, *, room_ids=None):
         # A cold start can be followed by a pause before the first clean cycle.

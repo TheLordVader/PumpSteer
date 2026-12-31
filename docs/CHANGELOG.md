@@ -19,7 +19,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 - Share the current HEPS decision with the price schedule even on cache hits. Explain the estimated recovery price separately from the tariff and actual cost.
 - Reject missing current prices and prevent overlapping intervals from counting twice towards a recovery window. Retain the validated economic policy for regular price series.
-- Share validated report times across learning paths. Require endpoint evidence from each room without losing other rooms' observations. Keep room evidence visible while sampling is paused after a restart.
+- Share validated report times across learning paths. Exclude multi-hour changes attributed to a single hour. Require endpoint evidence from each room without losing other rooms' observations. Keep room evidence visible while sampling is paused after a restart.
 - Keep direct fireplace relief retired. PI, independent safety checks and passive learning retain their roles. No new settings or storage migration.
 
 ---
