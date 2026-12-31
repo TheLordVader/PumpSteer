@@ -62,6 +62,7 @@ _LLVP_ACTIVE_POWER_W_HEAT = 150.0
 _LLVP_ACTIVE_POWER_W_GENERAL = 250.0
 _LLVP_DEFAULT_TAIL_MINUTES = 0.0
 _ROOM_DEFAULT_HALF_LIFE_MINUTES = 90.0
+_ROOM_GAP_MAX_SECONDS = 900.0
 
 _HVAC_ACTIVE_HEATING = frozenset({"heating", "preheating"})
 _HVAC_EXPLICIT_NON_HEATING = frozenset(
@@ -225,15 +226,19 @@ class RoomSpreadProfile:
     typical_rise_c: float = 0.0
     spread_ratio: float = 0.0
     onset_lag_min: Optional[float] = None
-    afterheat_half_life_min: float = _ROOM_DEFAULT_HALF_LIFE_MINUTES
+    afterheat_half_life_min: Optional[float] = None
+    afterheat_samples: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
             "episodes": int(self.episodes),
             "typical_rise_c": round(self.typical_rise_c, 3),
             "spread_ratio": round(self.spread_ratio, 3),
-            "afterheat_half_life_min": round(self.afterheat_half_life_min, 1),
         }
+        if self.afterheat_half_life_min is not None:
+            out["afterheat_half_life_min"] = round(self.afterheat_half_life_min, 1)
+        if self.afterheat_samples > 0:
+            out["afterheat_samples"] = int(self.afterheat_samples)
         if self.onset_lag_min is not None:
             out["onset_lag_min"] = round(self.onset_lag_min, 1)
         return out
@@ -246,6 +251,15 @@ class RoomSpreadProfile:
                 return None
             lag_raw = data.get("onset_lag_min")
             lag = _clamp(float(lag_raw), 0.0, 480.0) if lag_raw is not None else None
+            hl_raw = data.get("afterheat_half_life_min")
+            hl = _clamp(float(hl_raw), 10.0, 480.0) if hl_raw is not None else None
+            samples_raw = data.get("afterheat_samples")
+            if samples_raw is not None:
+                samples = max(0, int(samples_raw))
+            else:
+                samples = 1 if hl is not None else 0
+            if hl is None:
+                samples = 0
             prof = cls(
                 episodes=episodes,
                 typical_rise_c=max(0.0, float(data.get("typical_rise_c", 0.0) or 0.0)),
@@ -253,16 +267,8 @@ class RoomSpreadProfile:
                     float(data.get("spread_ratio", 0.0) or 0.0), 0.0, 1.5
                 ),
                 onset_lag_min=lag,
-                afterheat_half_life_min=_clamp(
-                    float(
-                        data.get(
-                            "afterheat_half_life_min", _ROOM_DEFAULT_HALF_LIFE_MINUTES
-                        )
-                        or _ROOM_DEFAULT_HALF_LIFE_MINUTES
-                    ),
-                    10.0,
-                    480.0,
-                ),
+                afterheat_half_life_min=hl,
+                afterheat_samples=samples,
             )
             return (
                 prof
@@ -441,6 +447,8 @@ class _RoomEpisode:
     room_peak_ts: dict[str, float] = field(default_factory=dict)
     room_onset_min: dict[str, float] = field(default_factory=dict)
     room_half_decayed_min: dict[str, float] = field(default_factory=dict)
+    room_last_ts: dict[str, float] = field(default_factory=dict)
+    room_dirty: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -543,10 +551,63 @@ class ExternalHeatTracker:
             else source_id
         )
 
+    @staticmethod
+    def _clean_room_temps(
+        room_temps: Optional[Mapping[str, float]],
+    ) -> dict[str, float]:
+        if not room_temps:
+            return {}
+        return {
+            rid: float(t)
+            for rid, t in room_temps.items()
+            if t is not None and math.isfinite(t)
+        }
+
+    @staticmethod
+    def _aggregate_signed(
+        temp_c: float,
+        valid_rooms: Mapping[str, float],
+        room_baselines: dict[str, float],
+        *,
+        create_missing: bool = True,
+    ) -> Optional[float]:
+        signed_excesses = []
+        for rid, t_r in valid_rooms.items():
+            raw_r = temp_c - t_r
+            if rid not in room_baselines:
+                if not create_missing:
+                    continue
+                room_baselines[rid] = _clamp(
+                    raw_r, -_INITIAL_BASELINE_CLAMP_C, _INITIAL_BASELINE_CLAMP_C
+                )
+            signed_excesses.append(raw_r - room_baselines[rid])
+        if not signed_excesses:
+            return None
+        if len(signed_excesses) >= 3:
+            s_ord = sorted(signed_excesses)
+            mid = len(s_ord) // 2
+            return (
+                s_ord[mid]
+                if len(s_ord) % 2 == 1
+                else 0.5 * (s_ord[mid - 1] + s_ord[mid])
+            )
+        return math.fsum(signed_excesses) / len(signed_excesses)
+
     def observe_composition(self, identity):
-        """Reset baselines only when physical sensor identity changes (never on weight edits)."""
+        """Reset baselines only on complete physical swap, never on weights or 1-room dropout."""
+        if identity is None:
+            self._rooms.clear()
+            self._indoor_identity = None
+            return
         if identity != self._indoor_identity:
-            if self._indoor_identity is not None:
+            keep_healthy_peers = (
+                self._indoor_identity is not None
+                and any(st.room_baselines for st in self._rooms.values())
+                and isinstance(identity, tuple)
+                and isinstance(self._indoor_identity, tuple)
+                and bool(set(identity) & set(self._indoor_identity))
+            )
+            if self._indoor_identity is not None and not keep_healthy_peers:
                 self._rooms.clear()
             self._indoor_identity = identity
 
@@ -588,7 +649,7 @@ class ExternalHeatTracker:
     def awaiting_observations(self):
         return bool(self._pending_rooms)
 
-    def _resume_room(self, r, st, now, indoor, indoor_report):
+    def _resume_room(self, r, st, now, indoor, indoor_report, room_temps=None):
         """Reclassify from live evidence. Never fit a duration or spread across downtime."""
         row = self._pending_rooms[r.source_id]
         last, baseline, peak, peak_ts = (
@@ -657,15 +718,27 @@ class ExternalHeatTracker:
                 st.competing_peak = float(competing)
                 st.competing_until_ts = float(last + _COMPETING_TAIL_SECONDS)
                 st.tail_min_local = r.temp_c
-        excess = r.temp_c - indoor - baseline
+        valid_rooms = self._clean_room_temps(room_temps)
+        ref_indoor = (
+            math.fsum(valid_rooms.values()) / len(valid_rooms)
+            if valid_rooms
+            else indoor
+        )
+        if valid_rooms:
+            agg = self._aggregate_signed(
+                r.temp_c, valid_rooms, st.room_baselines, create_missing=False
+            )
+            excess = agg if agg is not None else (r.temp_c - ref_indoor - baseline)
+        else:
+            excess = r.temp_c - indoor - baseline
         if peak > 0 and excess >= _AFTERHEAT_MIN_EXCESS_C:
             is_firing = row["firing"] and excess >= _ACTIVE_EXCESS_STRONG_C
             st.episode = _RoomEpisode(
                 now,
-                indoor,
+                ref_indoor,
                 peak,
                 peak_ts,
-                indoor,
+                ref_indoor,
                 firing=is_firing,
                 phase_peak=excess if is_firing else None,
                 interrupted=True,
@@ -739,7 +812,19 @@ class ExternalHeatTracker:
         if ep.interrupted or dur_min < 20.0 or ep.peak_excess < 0.8:
             return
         firing_dur_min = max(15.0, (ep.peak_ts - ep.start_ts) / 60.0 + 10.0)
-        indoor_rise = max(0.0, ep.peak_indoor - ep.start_indoor)
+        clean_rids = [
+            rid
+            for rid in ep.room_start
+            if rid not in ep.room_dirty
+            and end_ts - ep.room_last_ts.get(rid, 0.0) <= _ROOM_GAP_MAX_SECONDS
+        ]
+        if clean_rids:
+            indoor_rise = math.fsum(
+                max(0.0, ep.room_peak.get(rid, ep.room_start[rid]) - ep.room_start[rid])
+                for rid in clean_rids
+            ) / len(clean_rids)
+        else:
+            indoor_rise = max(0.0, ep.peak_indoor - ep.start_indoor)
         obs_spread = _clamp(indoor_rise / max(0.8, ep.peak_excess), 0.15, 1.0)
         hl_min = (
             _clamp(ep.half_decayed_min, 10.0, 480.0)
@@ -770,17 +855,14 @@ class ExternalHeatTracker:
         prof.episodes += 1
         prof.profile_basis = "learned"
         # Passive per-room heat-spread learning (independent of comfort weights).
-        for rid, start_t in ep.room_start.items():
+        # Skip dirty/dropped rooms so healthy peers continue learning while prior data stays intact.
+        for rid in clean_rids:
+            start_t = ep.room_start[rid]
             peak_rise = max(0.0, ep.room_peak.get(rid, start_t) - start_t)
             r_ratio = _clamp(peak_rise / max(0.8, ep.peak_excess), 0.0, 1.5)
             r_lag = ep.room_onset_min.get(rid)
-            r_pk_ts = ep.room_peak_ts.get(rid, ep.peak_ts)
             r_hl_raw = ep.room_half_decayed_min.get(rid)
-            r_hl = (
-                _clamp(r_hl_raw, 10.0, 480.0)
-                if r_hl_raw is not None
-                else _clamp((end_ts - r_pk_ts) / 60.0 * 0.7, 15.0, 480.0)
-            )
+            r_hl = _clamp(r_hl_raw, 10.0, 480.0) if r_hl_raw is not None else None
             existing = prof.room_spread.get(rid)
             if existing is None or existing.episodes == 0:
                 prof.room_spread[rid] = RoomSpreadProfile(
@@ -789,6 +871,7 @@ class ExternalHeatTracker:
                     spread_ratio=r_ratio,
                     onset_lag_min=r_lag,
                     afterheat_half_life_min=r_hl,
+                    afterheat_samples=1 if r_hl is not None else 0,
                 )
             else:
                 ra = 0.5 if existing.episodes == 1 else 0.35
@@ -804,11 +887,19 @@ class ExternalHeatTracker:
                         if existing.onset_lag_min is None
                         else (1.0 - ra) * existing.onset_lag_min + ra * r_lag
                     )
-                existing.afterheat_half_life_min = _clamp(
-                    (1.0 - ra) * existing.afterheat_half_life_min + ra * r_hl,
-                    10.0,
-                    480.0,
-                )
+                if r_hl is not None:
+                    if existing.afterheat_samples == 0 or (
+                        existing.afterheat_half_life_min is None
+                    ):
+                        existing.afterheat_half_life_min = r_hl
+                    else:
+                        ha = 0.5 if existing.afterheat_samples == 1 else 0.35
+                        existing.afterheat_half_life_min = _clamp(
+                            (1.0 - ha) * existing.afterheat_half_life_min + ha * r_hl,
+                            10.0,
+                            480.0,
+                        )
+                    existing.afterheat_samples += 1
                 existing.episodes += 1
 
     @staticmethod
@@ -816,13 +907,41 @@ class ExternalHeatTracker:
         ep: _RoomEpisode,
         room_temps: Optional[Mapping[str, float]],
         now_ts: float,
+        *,
+        is_start: bool = False,
     ) -> None:
-        if not room_temps:
+        if room_temps is None:
             return
-        for rid, temp in room_temps.items():
-            if temp is None or not math.isfinite(temp):
+        valid = {
+            rid: float(temp)
+            for rid, temp in room_temps.items()
+            if temp is not None and math.isfinite(temp)
+        }
+        if is_start:
+            for rid, temp in valid.items():
+                ep.room_start[rid] = temp
+                ep.room_peak[rid] = temp
+                ep.room_peak_ts[rid] = now_ts
+                ep.room_last_ts[rid] = now_ts
+            return
+        for rid in ep.room_start:
+            if (
+                rid not in valid
+                and now_ts - ep.room_last_ts.get(rid, ep.start_ts)
+                > _ROOM_GAP_MAX_SECONDS
+            ):
+                ep.room_dirty.add(rid)
+        for rid, temp in valid.items():
+            if rid not in ep.room_start:
+                ep.room_dirty.add(rid)
                 continue
-            start_t = ep.room_start.setdefault(rid, temp)
+            if rid in ep.room_dirty:
+                continue
+            if now_ts - ep.room_last_ts.get(rid, ep.start_ts) > _ROOM_GAP_MAX_SECONDS:
+                ep.room_dirty.add(rid)
+                continue
+            ep.room_last_ts[rid] = now_ts
+            start_t = ep.room_start[rid]
             rise = temp - start_t
             prev_peak = ep.room_peak.get(rid, start_t)
             if temp > prev_peak:
@@ -864,15 +983,7 @@ class ExternalHeatTracker:
 
         # Keep episode identity across a short outage without crediting gain or
         # fitting duration/spread across missing samples.
-        valid_rooms: dict[str, float] = (
-            {
-                rid: float(t)
-                for rid, t in room_temps.items()
-                if t is not None and math.isfinite(t)
-            }
-            if room_temps
-            else {}
-        )
+        valid_rooms = self._clean_room_temps(room_temps)
         ref_indoor = (
             math.fsum(valid_rooms.values()) / len(valid_rooms)
             if valid_rooms
@@ -920,30 +1031,21 @@ class ExternalHeatTracker:
         )
 
         # Per-physical-room baselines make detection & episode life invariant to comfort weights
-        # and avoid step jumps when one room sensor drops out.
-        def _room_agg_signed() -> float:
-            signed_excesses = []
-            for rid, t_r in valid_rooms.items():
-                raw_r = r.temp_c - t_r
-                if rid not in st.room_baselines:
-                    st.room_baselines[rid] = _clamp(
-                        raw_r, -_INITIAL_BASELINE_CLAMP_C, _INITIAL_BASELINE_CLAMP_C
-                    )
-                signed_excesses.append(raw_r - st.room_baselines[rid])
-            if len(signed_excesses) >= 3:
-                s_ord = sorted(signed_excesses)
-                mid = len(s_ord) // 2
-                return (
-                    s_ord[mid]
-                    if len(s_ord) % 2 == 1
-                    else 0.5 * (s_ord[mid - 1] + s_ord[mid])
-                )
-            return math.fsum(signed_excesses) / len(signed_excesses)
-
+        # and avoid step jumps when one room sensor drops out or returns mid-fire.
         if valid_rooms:
             if st.baseline is None:
                 st.baseline = 0.0
-            raw_delta = st.baseline + _room_agg_signed()
+            agg_signed = self._aggregate_signed(
+                r.temp_c,
+                valid_rooms,
+                st.room_baselines,
+                create_missing=(st.episode is None),
+            )
+            raw_delta = (
+                st.baseline + agg_signed
+                if agg_signed is not None
+                else r.temp_c - ref_indoor
+            )
         else:
             raw_delta = r.temp_c - indoor_temp
             if st.baseline is None:
@@ -979,7 +1081,11 @@ class ExternalHeatTracker:
                             _BASELINE_CLAMP_C,
                         )
                         st.room_quiet_samples[rid] = qs + 1
-                prov_excess = _room_agg_signed()
+                updated_agg = self._aggregate_signed(
+                    r.temp_c, valid_rooms, st.room_baselines, create_missing=False
+                )
+                if updated_agg is not None:
+                    prov_excess = updated_agg
             excess = max(0.0, prov_excess)
         else:
             if (
@@ -1094,7 +1200,12 @@ class ExternalHeatTracker:
                     interrupted=len(st.history) < 2 or started_from_competing,
                 )
                 ep = st.episode
-                self._record_room_spread_step(ep, valid_rooms or None, now_ts)
+                self._record_room_spread_step(
+                    ep,
+                    valid_rooms if room_temps is not None else None,
+                    now_ts,
+                    is_start=True,
+                )
             else:
                 return "ok", False, False, 0.0, 0.0, prof.afterheat_half_life_min / 60.0
         else:
@@ -1175,7 +1286,9 @@ class ExternalHeatTracker:
             ):
                 ep.half_decayed_min = max(10.0, (now_ts - ep.peak_ts) / 60.0)
 
-            self._record_room_spread_step(ep, valid_rooms or None, now_ts)
+            self._record_room_spread_step(
+                ep, valid_rooms if room_temps is not None else None, now_ts
+            )
 
             hl_h = prof.afterheat_half_life_min / 60.0
             gain_c = min(6.0, max(0.0, excess * prof.spread_ratio))
@@ -1396,12 +1509,20 @@ class ExternalHeatTracker:
             elif active:
                 inhibit = True
                 observed = observed or a
+        valid_rooms = self._clean_room_temps(room_temps)
+        ref_indoor = (
+            math.fsum(valid_rooms.values()) / len(valid_rooms)
+            if valid_rooms
+            else indoor_temp
+        )
         # Snapshot peaks before updating rooms. Passive channels must not suppress a fire.
         peaks: dict[str, float] = {}
         for r in room_sources:
             room = self._rooms.setdefault(r.source_id, _RoomTrackerState())
             if r.source_id in self._pending_rooms:
-                self._resume_room(r, room, now_ts, indoor_temp, indoor_report)
+                self._resume_room(
+                    r, room, now_ts, indoor_temp, indoor_report, room_temps=room_temps
+                )
             if room.episode is not None:
                 peak = room.episode.peak_excess
             else:
@@ -1444,16 +1565,24 @@ class ExternalHeatTracker:
                 r, now_ts, indoor_temp, competing, completed, room_temps=room_temps
             )
             room = self._rooms[r.source_id]
+            comp_excess = None
+            if r.temp_c is not None and room.baseline is not None:
+                if valid_rooms:
+                    comp_excess = self._aggregate_signed(
+                        r.temp_c, valid_rooms, room.room_baselines, create_missing=False
+                    )
+                if comp_excess is None:
+                    comp_excess = r.temp_c - ref_indoor - room.baseline
             uncertain = (
                 st_h == "ok"
                 and not act
                 and not ah
                 and r.temp_c is not None
-                and r.temp_c > indoor_temp
+                and r.temp_c > ref_indoor
                 and room.competing_peak > 0.0
                 and now_ts < room.competing_until_ts
-                and room.baseline is not None
-                and r.temp_c - indoor_temp - room.baseline >= _AFTERHEAT_MIN_EXCESS_C
+                and comp_excess is not None
+                and comp_excess >= _AFTERHEAT_MIN_EXCESS_C
             )
             if st_h == "uncertain":
                 inhibit = True

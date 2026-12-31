@@ -1968,6 +1968,8 @@ class PumpSteerPanel extends HTMLElement {
             if (num(sp.typical_rise_c) !== null) parts.push("+" + this._fmt(sp.typical_rise_c, 1) + " °C");
             if (num(sp.onset_lag_min) !== null) parts.push(tr("fördröjning ", "lag ") + this._fmt(sp.onset_lag_min, 0) + " min");
             if (num(sp.afterheat_half_life_min) !== null) parts.push(tr("eftervärme ½ ", "afterheat ½ ") + this._fmt(sp.afterheat_half_life_min, 0) + " min");
+            else if (num(sp.typical_rise_c) !== null && num(sp.typical_rise_c) < 0.15 && num(sp.onset_lag_min) === null) parts.push(tr("ingen mätbar påverkan", "no measurable impact"));
+            else parts.push(tr("eftervärme: otillräckligt underlag", "afterheat: insufficient data"));
             if (count(sp.episodes)) parts.push(count(sp.episodes) + (count(sp.episodes) === 1 ? tr(" eldning", " fire") : tr(" eldningar", " fires")));
             detail += this._stat(labelSrc, parts.join(" · ") || "–");
           });

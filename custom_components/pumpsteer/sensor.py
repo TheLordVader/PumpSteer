@@ -115,7 +115,7 @@ from .settings import (
     RAMP_SCALE,
     resolve_comfort_band,
 )
-from .utils import safe_float, temperature_reading
+from .utils import safe_float, temperature_reading, temperature_report_time
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1828,11 +1828,27 @@ class PumpSteerSensor(RestoreEntity):
         room_temps: Optional[Dict[str, float]] = None
         if cycle is not None and cycle.rows:
             room_ids, _ = room_identities(self.hass, cycle)
-            mapped = {
-                room_ids[eid]: float(temp)
-                for eid, _, temp in cycle.rows
-                if temp is not None and eid in room_ids
-            }
+            cutoff = report_cutoff(
+                cfg,
+                now,
+                self._temperature_reported_after,
+                outdoor=False,
+                require_age=True,
+            )
+            mapped: Dict[str, float] = {}
+            for eid, _, temp in cycle.rows:
+                if temp is None or eid not in room_ids:
+                    continue
+                state = self.hass.states.get(eid)
+                stamp = temperature_report_time(state) if state is not None else None
+                if (
+                    cutoff is not None
+                    and isinstance(stamp, datetime)
+                    and stamp.utcoffset() is not None
+                    and stamp <= cutoff
+                ):
+                    continue
+                mapped[room_ids[eid]] = float(temp)
             room_temps = mapped or None
         return telemetry.read_external_heat_state(
             self.hass,

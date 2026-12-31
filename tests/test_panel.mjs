@@ -1119,3 +1119,29 @@ test("beta.10 honest thermal_tau_source labels never present priors as verified"
     assert.match(verifiedHtml, /52[.,]3 h ✓/);
   }
 });
+
+test("beta.10 fire_spread labels missing afterheat half-life honestly in sv and en", () => {
+  for (const language of ["sv", "en"]) {
+    const {p} = panel(language);
+    const {body} = p._responseLearning({
+      pi: {verified: 4, qualified: false, reason: "evidence"},
+      rooms: {
+        "sensor.vr": {
+          count: 8,
+          fire_spread: {
+            kitchen: {source_name: "Kökskamin", typical_rise_c: 0.0, episodes: 2},
+          },
+        },
+        "sensor.hall": {
+          count: 8,
+          fire_spread: {
+            kitchen: {source_name: "Kökskamin", typical_rise_c: 0.6, onset_lag_min: 25, episodes: 1},
+          },
+        },
+      },
+    }, true, [{entity_id: "sensor.vr", name: "Vardagsrum"}, {entity_id: "sensor.hall", name: "Hall"}]);
+    assert.match(body, language === "sv" ? /ingen mätbar påverkan/ : /no measurable impact/);
+    assert.match(body, language === "sv" ? /eftervärme: otillräckligt underlag/ : /afterheat: insufficient data/);
+    assert.doesNotMatch(body, /135[.,]1|90 min|undefined|NaN/);
+  }
+});

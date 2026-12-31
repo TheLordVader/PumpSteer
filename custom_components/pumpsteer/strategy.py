@@ -508,8 +508,9 @@ def _evaluate_plain_pi_mode(host: Any, ctx: CycleContext) -> StepResult:
         ):
             if host._temperature_cycle is not None:
                 host._external_heat.observe_composition(
-                    host._temperature_cycle.physical_identity
-                    or host._temperature_cycle.source_identity
+                    host._temperature_cycle.physical_identity[0]
+                    if host._temperature_cycle.physical_identity
+                    else host._temperature_cycle.source_identity
                 )
             ext = host._read_external_heat_state(ctx.cfg, ctx.now, ctx.indoor)
             host._last_external_heat_state = ext
@@ -958,8 +959,9 @@ def _build_heps_context(host: Any, ctx: CycleContext, resumed: Any) -> _HepsCont
         solar_coeff = 0.0
     if has_ext and host._temperature_cycle is not None:
         host._external_heat.observe_composition(
-            host._temperature_cycle.physical_identity
-            or host._temperature_cycle.source_identity
+            host._temperature_cycle.physical_identity[0]
+            if host._temperature_cycle.physical_identity
+            else host._temperature_cycle.source_identity
         )
     ext_state = (
         host._read_external_heat_state(

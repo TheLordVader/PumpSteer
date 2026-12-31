@@ -24,12 +24,12 @@ from custom_components.pumpsteer.sensor import PumpSteerSensor  # noqa: E402
 
 
 def previous_run():
-    """End a synthetic fire with pending room observations."""
+    """End a synthetic fire in afterheat with pending room observations."""
     tracker = ExternalHeatTracker()
-    tracker.observe_composition(("sensor.room_a", "sensor.room_b"))
+    tracker.observe_composition((("sensor.room_a", ()), ("sensor.room_b", ())))
     start = dt_util.now() - timedelta(minutes=21)
     for step, (indoor, stove) in enumerate(
-        [(21, 21), (21, 24), (21.3, 25), (21.3, 21.3)]
+        [(21, 21), (21, 24), (21.3, 25), (21.3, 22.8)]
     ):
         now = start + timedelta(minutes=5 * step)
         reading = RoomSourceReading(
@@ -42,7 +42,8 @@ def previous_run():
             room_temps={"sensor.room_a": indoor, "sensor.room_b": indoor},
         )
     rooms = tracker.export_observations()
-    assert rooms["stove"]["peak"] == 0
+    assert rooms["stove"]["peak"] > 0
+    assert "room_baselines" in rooms["stove"]
     return {
         "thermal_model": {
             "external_heat_profiles_json": json.dumps(tracker.export_profiles()),
