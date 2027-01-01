@@ -15,6 +15,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.8.0-beta.2] — Passive recovery price and operating evidence
+
+- Freeze an alternative recovery price at the first applied HEPS brake. Compare it and the planned window with subsequent energy-weighted prices where supported.
+- Show observed cycles, short runs and total command steps since startup. Distinguish compressor telemetry from power indications and exclude known water-heating interruptions.
+- Relate observed post-release minima to each room’s normal offset, with explicit return counts. Keep individual histories across weight changes.
+- No active control, price calculation, device settings or storage schema changes.
+
+---
+
 ## [3.8.0-beta.1] — One HEPS price comparison and independent room evidence
 
 - Share the current HEPS decision with the price schedule even on cache hits. Explain the estimated recovery price separately from the tariff and actual cost.

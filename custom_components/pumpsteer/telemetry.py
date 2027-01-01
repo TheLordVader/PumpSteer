@@ -344,14 +344,6 @@ def assess_plant_state(hass: Any, cfg: Dict[str, Any], now: datetime) -> PlantSt
     )
 
 
-def classify_load(
-    hass: Any, cfg: Dict[str, Any], now: datetime
-) -> Tuple[Optional[str], bool, Optional[float]]:
-    """Classify heat-pump load via shared assess_plant_state()."""
-    ps = assess_plant_state(hass, cfg, now)
-    return ps.load, ps.disturbed, ps.power_kw
-
-
 def read_external_heat_state(
     hass: Any,
     now: datetime,
@@ -594,3 +586,61 @@ def enrich_heps_intervals_with_weather(
             )
         )
     return enriched
+
+
+@dataclass
+class RunStats:
+    """Completed, uninterrupted runs since load. Never infer a start across a gap."""
+
+    last: float | None = None
+    signal: float | None = None
+    maximum_step: float = 0
+    running: bool | None = None
+    start: float | None = None
+    starts: int = 0
+    runs: int = 0
+    minutes: float = 0
+    short: int = 0
+
+    def sample(self, now, command, plant):
+        # A missing 30 s cycle plus scheduling jitter is tolerable, not a long outage.
+        continuous = self.last is not None and 0 < now - self.last <= 90
+        self.last = now
+        if continuous and self.signal is not None and command is not None:
+            self.maximum_step = max(self.maximum_step, abs(command - self.signal))
+        self.signal = command
+        known = (
+            plant
+            and not plant.disturbed
+            and (
+                plant.load in ("low", "high")
+                or (plant.load == "starting" and self.running is False)
+            )
+        )
+        if not continuous or not known:
+            self.running = self.start = None
+        if not known:
+            return
+        high = plant.load == "high"
+        if high and self.running is False:
+            self.start = now
+            self.starts += 1
+        if not high and self.start is not None:
+            minutes = (now - self.start) / 60
+            self.runs += 1
+            self.minutes += minutes
+            self.short += minutes < 30
+            self.start = None
+        self.running = high
+
+    def report(self, cfg):
+        obs = cfg.get("heatpump_observations") or {}
+        return dict(
+            starts=self.starts,
+            runs=self.runs,
+            short=self.short,
+            mean_min=round(self.minutes / self.runs, 1) if self.runs else None,
+            max_step=round(self.maximum_step, 1),
+            compressor=bool(compressor_entity(cfg)),
+            valve=bool(obs.get("valve") and obs.get("valve_heat_state")),
+        )

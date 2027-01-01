@@ -304,6 +304,7 @@ class ResponseHistory:
     """One bounded journal. Physical k and economic control never consume it."""
 
     def __init__(self):
+        self.audit = None
         self.events = []
         self.partial = []
         self.shadow = []
@@ -820,8 +821,7 @@ class ResponseHistory:
             and self.ledger
             and (not e.below or e.recovered is not None)
         ):
-            e.bill = self.ledger.finish()
-            self.ledger = None
+            self._finish_period(e)
         if e.kind != "pi" or terminal:
             self._record(e)
         if terminal:
@@ -844,6 +844,23 @@ class ResponseHistory:
                 if e.below and e.recovered is None and self.watch is None:
                     self.watch = saved
                     self.watch_low = e.indoor - e.drop
+
+    def _finish_period(self, event):
+        event.bill = self.ledger.finish()
+        review = self.ledger.audit() if event.checked else None
+        if review:
+            previous = self.audit or {}
+            if previous.get("unit") != review["unit"]:
+                previous = {}
+            review["evaluated"] = previous.get("evaluated", 0) + 1
+            review["prefer_pi"] = previous.get("prefer_pi", 0) + (
+                review["verdict"] == "pi"
+            )
+            review["uncertain"] = previous.get("uncertain", 0) + (
+                review["verdict"] == "load"
+            )
+            self.audit = review
+        self.ledger = None
 
     def _follow_return(self, t, indoor, rooms, reports):
         # Room clocks are tracked per physical room and never extend the cost period.
@@ -897,8 +914,7 @@ class ResponseHistory:
             self.watch.confirmed_at = t
             self.watch.returned(minutes)
             if self.watch.kind == "release" and self.ledger:
-                self.watch.bill = self.ledger.finish()
-                self.ledger = None
+                self._finish_period(self.watch)
             self.watch = None
 
     def _transition(
@@ -1028,6 +1044,7 @@ class ResponseHistory:
         room_weights=None,
         tariff=None,
         power_kw=None,
+        plan=None,
     ):
         """One sample per validated cycle. Gaps do not imply load transitions."""
         rooms = rooms or {}
@@ -1044,6 +1061,7 @@ class ResponseHistory:
         ):
             self.interrupt()
             if self.context != context:
+                self.audit = None
                 self._invalidate()
                 self.quality = {"verified": 0}
                 self.natural = {}
@@ -1106,6 +1124,19 @@ class ResponseHistory:
             self.ledger = (
                 _BrakePeriod(t, floor) if requested and floor is not None else None
             )
+            if self.ledger and plan and tariff:
+                # Match physical inputs AND the comfort definition in force at release.
+                prior = [
+                    max(0, e.return_min - e.ramp / 60)
+                    for e in self._mine("release")
+                    if e.checked
+                    and e.wkey == self._wkey
+                    and e.return_min is not None
+                    and e.last_evidence < t
+                    and e.target == target
+                    and e.bill
+                ]
+                self.ledger.freeze(plan[0], plan[1], prior, load, tariff[1], plan[2])
         if self.ledger:
             self.ledger.add(
                 t,
@@ -1113,6 +1144,7 @@ class ResponseHistory:
                 braking,
                 tariff,
                 None if load in ("unknown_meter", "starting") else power_kw,
+                load,
             )
         if self.partial_taper:
             # Boot or data gap inside a ramp: the decision time is unknown.

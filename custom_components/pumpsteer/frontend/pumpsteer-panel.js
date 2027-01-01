@@ -1998,6 +1998,11 @@ class PumpSteerPanel extends HTMLElement {
             + time("Tid till lägsta temperatur","Time to minimum",room.release_bottom_min)
             + time("Åter till rummets starttemp","Return to room start temp",room.release_recovery_start_min ?? room.release_recovery_min)
             + time("Åter till börvärde","Return to target",room.release_recovery_target_min),room.release_eval);
+        if (count(room.falls)) detail += this._stat(tr("Tillbaka till start efter fall","Back to start after a drop"),
+          count(room.returns) + " / " + count(room.falls));
+        if (num(room.bottom_vs_usual) !== null) detail += celsius("Minimum jämfört med rummets vanliga nivå","Minimum vs usual room level",room.bottom_vs_usual)
+          + note(tr("Median efter bromssläpp, jämförd med rummets vanliga avvikelse från börvärdet. Ingen egen larmgräns.",
+            "Median after release relative to the room’s usual offset from target. No separate alarm limit."));
         const inertiaHint = room.inertia && num(room.inertia.tau_hours) !== null
           ? " · τ " + this._fmt(room.inertia.tau_hours,1) + " h" : "";
         const summary = count(room.count) + tr(" hela timmar i vanlig drift"," full hours in normal operation") + inertiaHint;
@@ -2060,7 +2065,48 @@ class PumpSteerPanel extends HTMLElement {
         + stat("Avbrutna utan bekräftad återgång","Interrupted before confirmed return",Math.max(0,count(r.unresolved) - count(r.tracking)))
         + note(tr("Tiderna avser bekräftade återgångar. Långa avbrutna förlopp kan göra medianen för kort.", "Only confirmed returns are timed. Long interrupted periods can skew the median low.")));
     }
+    const op = r.operation;
+    if (op) {
+      const kind = op.compressor ? tr("Kompressorstatus","Compressor status") : tr("Effektindikering","Power indication");
+      body += group("runs",tr("Pumpdrift sedan start","Pump operation since startup"),"",
+        celsius("Största steg i styrvärdet","Largest command step",op.max_step)
+        + (count(op.starts) ? this._stat(kind,op.valve ? tr("Värmeläge","Heating mode") : tr("Varmvatten kan ingå","May include hot water"))
+          + stat("Observerade starter","Observed starts",op.starts)
+          + stat("Hela körningar","Complete runs",op.runs)
+          + stat("Därav under 30 min","Of which under 30 min",op.short)
+          + time("Genomsnittlig gångtid","Mean run time",op.mean_min)
+          : note(tr("Inga säkra startövergångar ännu.","No confirmed transitions yet.")))
+        + note(tr("Effektväxlingar är inte säkra kompressorstarter. Mätluckor bryter uppföljningen. Styrvärdet är inte en mottagarkvittens.",
+          "Load changes do not confirm compressor starts. Gaps interrupt tracking. Commands do not confirm delivery.")));
+    }
     if (heps) {
+      const v = r.review;
+      if (v) {
+        const price = (sv,en,value) => stat(sv,en,value," "+esc(v.unit),3);
+        const verdict = v.verdict === "pi" ? tr("Ordinarie reglering föreslagen","Standard control suggested")
+          : v.verdict === "load" ? tr("Osäker flyttbar last","Uncertain shiftable load") : tr("Möjlig prisskillnad","Potential price advantage");
+        body += group("review",tr("Passiv priskontroll","Passive price check"),verdict,
+          note(tr("Senaste jämförbara broms sedan start. Alternativet räknades vid bromsstart och påverkar inte värmen.",
+            "Last comparable brake since startup. The alternative was frozen at brake start and cannot affect heating."))
+          + stat("Jämförda perioder","Periods compared",v.evaluated)
+          + stat("Därav ordinarie reglering föreslagen","Standard control suggested",v.prefer_pi)
+          + stat("Därav osäker last","Uncertain load",v.uncertain)
+          + price("Planerat block, snitt","Planned block average",v.price)
+          + price("HEPS valda återhämtning","HEPS recovery window",v.planned)
+          + price("Direkt efter planerat slut","Immediately after scheduled end",v.expected)
+          + time("Jämförd tid","Comparison window",v.minutes)
+          + stat("Tidigare återhämtningar","Prior recoveries",v.prior)
+          + time("Hög last under broms","High load while braking",v.active_min)
+          + stat("Hög last efter broms","High load after braking",v.high_share," %")
+          + price("Efter faktisk broms, energiviktat","After actual braking, energy weighted",v.observed)
+          + price("Absolut avvikelse, HEPS","Absolute deviation, HEPS",v.plan_error)
+          + price("Absolut avvikelse, alternativ","Absolute deviation, alternative",v.error)
+          + stat("El efter bromsen","Electricity after braking",v.recovery_kwh," kWh",2)
+          + stat("Högsta eleffekt efteråt","Peak electrical input afterwards",v.peak_kw," kW",2)
+          + note(num(v.observed) === null ? tr("Inget energiviktat pris kan beräknas.","No energy-weighted price available.")
+            : tr("Uppskattat från effekt under uppföljningen. Inkluderar ordinarie behov. Lastandel visar tid, inte kapacitetsutnyttjande. Ingen uppmätt besparing.",
+              "Estimated from power during follow-up. Includes normal demand. Load share measures time, not capacity utilization. No measured savings.")));
+      }
       const p=r.period || {};
       let shadow = checked ? stat("Bedömda bromsperioder","Evaluated brake periods",checked)
         + stat("Samma beslut","Same decision", checked - count(r.earlier))

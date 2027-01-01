@@ -223,6 +223,7 @@ class PumpSteerSensor(RestoreEntity):
         self._legacy_shadow = None
         self._thermal_model = ThermalModel()
         self._response = ResponseHistory()
+        self._run_stats = telemetry.RunStats()
         self._external_heat = ExternalHeatTracker()
         self._last_external_heat_state: Optional[ExternalHeatState] = None
         self._external_heat_sources_cache: Optional[
@@ -2048,7 +2049,7 @@ class PumpSteerSensor(RestoreEntity):
             return True, "confirmed_output_estimate"
         return True, "dispatched_output_estimate"
 
-    def _observe_response(self, now, inputs, extra):
+    def _observe_response(self, now, inputs, extra, block=None):
         """Use only the current cycle's observations. Never advance the detector here."""
         cfg = self._entry_options()
         if not inputs.complete_indoor:
@@ -2130,6 +2131,9 @@ class PumpSteerSensor(RestoreEntity):
                 *self._response_price_slot,
             )
         self._response.observe(
+            plan=(block[0], self._heps_intervals, extra.get("heps_recovery_price"))
+            if heps and block
+            else None,
             tariff=tariff,
             power_kw=power_kw if load in ("low", "high") else None,
             room_ids=room_ids,
@@ -2297,10 +2301,22 @@ class PumpSteerSensor(RestoreEntity):
         )
 
         try:
-            if (
-                not validated
-                or self._attributes.get("status") != "ok"
-                or mode not in (MODE_PI, MODE_BRAKING, MODE_BRAKE_HOLD, MODE_PREBRAKE)
+            observation_cfg = self._entry_options()
+            ordinary = (
+                validated
+                and self._attributes.get("status") == "ok"
+                and mode != MODE_SAFE
+            )
+            self._run_stats.sample(
+                now.timestamp(),
+                self._state if ordinary else None,
+                self._assess_plant(observation_cfg, now) if ordinary else None,
+            )
+            if not ordinary or mode not in (
+                MODE_PI,
+                MODE_BRAKING,
+                MODE_BRAKE_HOLD,
+                MODE_PREBRAKE,
             ):
                 self._response.interrupt(
                     "sensor_invalid"
@@ -2308,7 +2324,7 @@ class PumpSteerSensor(RestoreEntity):
                     else "control_mode"
                 )
             else:
-                self._observe_response(now, inputs, extra)
+                self._observe_response(now, inputs, extra, block)
             if validated and mode != MODE_SAFE:
                 room_ids, _ = room_identities(self.hass, inputs)
                 summary = self._response.summary(now.timestamp(), room_ids=room_ids)
@@ -2325,6 +2341,9 @@ class PumpSteerSensor(RestoreEntity):
                     )
                     if k in summary
                 }
+                detail["operation"] = self._run_stats.report(observation_cfg)
+                if self._response.audit:
+                    detail["review"] = self._response.audit.copy()
                 room_inertia = self._thermal_model.room_summary(room_ids)
                 if room_inertia:
                     rooms_detail = detail.setdefault("rooms", {})

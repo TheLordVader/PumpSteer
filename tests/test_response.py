@@ -246,7 +246,7 @@ def test_no_complete_forecast_from_held_temperatures_and_no_future_training():
 def test_optional_telemetry_filters_observed_load(valve, aux, expected):
     from datetime import UTC, datetime
     from types import SimpleNamespace as NS
-    from custom_components.pumpsteer.telemetry import classify_load
+    from custom_components.pumpsteer.telemetry import assess_plant_state
 
     now = datetime.fromtimestamp(START, UTC)
     cfg = dict(
@@ -258,12 +258,12 @@ def test_optional_telemetry_filters_observed_load(valve, aux, expected):
         for k, v in [("meter", "450"), ("v", valve), ("a", aux)]
     }
     hass = NS(states=NS(get=states.get))
-    assert classify_load(hass, cfg, now)[0] == expected
+    assert assess_plant_state(hass, cfg, now).load == expected
     states["meter"].last_reported = now.replace(year=2025)
-    assert classify_load(hass, cfg, now)[0] == (
+    assert assess_plant_state(hass, cfg, now).load == (
         "unknown_meter" if expected == "high" else "unknown"
     )
-    assert classify_load(hass, {}, now)[0] is None
+    assert assess_plant_state(hass, {}, now).load is None
 
 
 def test_small_real_skill_without_impossible_one_sided_perfection():

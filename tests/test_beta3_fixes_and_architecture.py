@@ -281,7 +281,7 @@ def test_finding5_stale_aggregate_rejected_matching_aggregate_accepted():
         now = START + timedelta(minutes=m)
         for k, x in zip(members, (0, 200, 300)):
             states[k] = _st(x, now, {"unit_of_measurement": "W"})
-        load, disturbed, kw = telemetry.classify_load(hass, cfg, now)
+        plant = telemetry.assess_plant_state(hass, cfg, now)
         t = now.timestamp()
         slot = t - t % 900
         period.add(
@@ -289,9 +289,13 @@ def test_finding5_stale_aggregate_rejected_matching_aggregate_accepted():
             18.0,
             True,
             (2.0, "SEK/kWh", slot, slot + 900),
-            kw if load in ("low", "high") else None,
+            plant.power_kw if plant.load in ("low", "high") else None,
         )
-    assert load == "unknown_meter" and disturbed is False and kw is None
+    assert (
+        plant.load == "unknown_meter"
+        and plant.disturbed is False
+        and plant.power_kw is None
+    )
     assert "cost" not in period.finish() and "energy" not in period.finish()
 
     # Matching stale aggregate (110 W vs 110 + 0 W live) remains valid

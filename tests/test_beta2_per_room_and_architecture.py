@@ -19,7 +19,7 @@ from custom_components.pumpsteer.response_metrics import (
 )
 from custom_components.pumpsteer.savings import integrate_tariff_interval
 from custom_components.pumpsteer.strategy import CycleContext, _capacity_headroom_factor
-from custom_components.pumpsteer.telemetry import classify_load
+from custom_components.pumpsteer.telemetry import assess_plant_state
 from custom_components.pumpsteer.thermal_model import ThermalModel
 
 DAY = 86400
@@ -241,15 +241,15 @@ def test_silent_power_meter_preserves_temperature_learning_without_fake_transiti
             "auxiliary": "aux",
         },
     }
-    load, disturbed, power_kw = classify_load(hass, cfg, now)
-    assert load == "unknown_meter"
-    assert disturbed is False
-    assert power_kw is None
+    plant = assess_plant_state(hass, cfg, now)
+    assert plant.load == "unknown_meter"
+    assert plant.disturbed is False
+    assert plant.power_kw is None
 
     # Active DHW valve MUST still flag disturbed=True!
     states["valve"] = NS(state="on", attributes={}, last_reported=now)
-    load2, disturbed2, _ = classify_load(hass, cfg, now)
-    assert disturbed2 is True and load2 == "unknown"
+    water = assess_plant_state(hass, cfg, now)
+    assert water.disturbed is True and water.load == "unknown"
 
     # Inside ResponseHistory, unknown_meter keeps PI tracking alive & marks ledger unmetered
     r = ResponseHistory()

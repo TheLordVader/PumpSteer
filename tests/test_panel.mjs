@@ -1194,3 +1194,19 @@ test("HEPS identifies the adjusted recovery comparison as an estimate", () => {
     assert.doesNotMatch(p._hepsExplanation("normal",data), /1[.,]46|undefined|NaN/);
   }
 });
+
+test("passive prices and power indications are bilingual and disclose missing coverage", () => {
+  for(const lang of ["en","sv"]) {
+    const {p}=panel(lang);
+    const r={operation:{runs:2,short:1,starts:2,mean_min:30,max_step:3},
+      review:{verdict:"load",price:2,expected:1.75,minutes:120,unit:"<bogus>",evaluated:1,uncertain:1,prefer_pi:0}};
+    const {body}=p._responseLearning(r,true);
+    assert.ok(body.includes(lang==="sv"?"Effektindikering":"Power indication"));
+    assert.ok(body.includes(lang==="sv"?"Osäker flyttbar last":"Uncertain shiftable load"));
+    assert.ok(body.includes("&lt;bogus&gt;"));
+    assert.doesNotMatch(body,/undefined|NaN|<bogus>/);
+    assert.doesNotMatch(p._responseLearning(r,false).body,/Passiv priskontroll|Passive price check/);
+    r.review.observed=1.6;
+    assert.ok(p._responseLearning(r,true).body.includes(lang==="sv"?"Ingen uppmätt besparing":"No measured savings"));
+  }
+});

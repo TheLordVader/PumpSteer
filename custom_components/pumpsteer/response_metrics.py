@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, replace
-from math import comb
+from math import comb, isfinite
 from statistics import median
 from typing import Any
 
+from .price_planner import HEPS_ETA_COP, HEPS_RECOVERY_WINDOW_MINUTES, shifted_cost
 from .savings import integrate_tariff_interval
 from .thermal_model import MIN_DELTA_T_C
 
@@ -326,6 +327,19 @@ def summarize_room_tracks(events, room_ids):
                 continue
             info[kind + "_count"] = len(rows)
             if kind == "release":
+                # Include delayed minima without changing the frozen scoring horizon.
+                falls = [r for _, r, y in rows if r.get("ld", y) > 0]
+                info["returns"] = sum("r" in r for r in falls)
+                info["falls"] = len(falls)
+                if info["offset"] is not None:
+                    # Historical, relative to this room's usual PI offset. No new setpoint.
+                    info["bottom_vs_usual"] = middle(
+                        [
+                            r["s"] - r.get("ld", y) - e.target - info["offset"]
+                            for e, r, y in rows
+                            if e.target is not None and "s" in r
+                        ]
+                    )
                 info["release_drop"] = middle([y for _, _, y in rows])
                 info["release_bottom_min"] = middle(
                     [r["b"] for _, r, y in rows if y and "b" in r]
@@ -355,20 +369,100 @@ class _BrakePeriod:
     priced: bool = True
     metered: bool = True
 
-    def add(self, t, indoor, braking, tariff, kw):
+    forecast: dict | None = None
+    recovery_seconds: float = 0
+    high_seconds: float = 0
+    recovery_kwh: float = 0
+    recovery_cost: float = 0
+    peak_kw: float = 0
+    active_seconds: float = 0
+    load_known: bool = True
+
+    def freeze(self, end, intervals, prior, load, unit, planned=None):
+        """At the first applied brake only. Ignore prices after the published horizon."""
+        if end <= self.start:
+            return
+        # A conservative sensitivity case, not an estimate of thermal capacity.
+        duration = max(HEPS_RECOVERY_WINDOW_MINUTES, median(prior) if prior else 0)
+        until = end + duration * 60
+        cursor = self.start
+        before = after = 0.0
+        for iv in intervals:
+            left, right = iv.start.timestamp(), iv.end.timestamp()
+            if right <= self.start:
+                continue
+            if (
+                (cursor != self.start and left != cursor)
+                or not isfinite(iv.price)
+                or left > cursor
+                or right <= cursor
+            ):
+                return
+            right = min(right, until)
+            before += max(0, min(right, end) - cursor) * iv.price
+            after += max(0, right - max(cursor, end)) * iv.price
+            cursor = right
+            if cursor == until:
+                price = before / (end - self.start)
+                expected = after / (until - end)
+                margin = price - shifted_cost(expected, HEPS_ETA_COP)
+                self.forecast = dict(
+                    planned=planned,
+                    price=round(price, 4),
+                    expected=round(expected, 4),
+                    minutes=round(duration),
+                    prior=len(prior),
+                    unit=unit,
+                    margin=round(margin, 4),
+                    load=load,
+                    verdict="pi"
+                    if margin <= 0
+                    else "load"
+                    if load != "high"
+                    else "possible",
+                )
+                return
+
+    def audit(self):
+        if not self.forecast or not self.priced:
+            return None
+        result = self.forecast.copy()
+        if self.load_known and self.brake_time:
+            result["active_min"] = round(self.active_seconds / 60, 1)
+            if self.recovery_seconds:
+                result["high_share"] = round(
+                    100 * self.high_seconds / self.recovery_seconds
+                )
+        if self.metered and self.recovery_kwh > 0:
+            actual = self.recovery_cost / self.recovery_kwh
+            if result["planned"] is not None:
+                result["plan_error"] = round(abs(actual - result["planned"]), 4)
+            result.update(
+                observed=round(actual, 4),
+                error=round(abs(actual - result["expected"]), 4),
+                peak_kw=round(self.peak_kw, 2),
+                recovery_kwh=round(self.recovery_kwh, 3),
+            )
+        return result
+
+    def add(self, t, indoor, braking, tariff, kw, load=None):
         previous = self.previous
-        self.previous = (t, indoor, braking, tariff, kw)
+        self.previous = (t, indoor, braking, tariff, kw, load)
         if not previous:
             return
-        then, x, was, old, power = previous
+        then, x, was, old, power, was_high = previous
         dt = t - then
+        self.load_known &= was_high in ("low", "high", "starting")
+        if was:
+            self.active_seconds += dt if was_high == "high" else 0
+        else:
+            self.recovery_seconds += dt
+            self.high_seconds += dt if was_high == "high" else 0
         if self.floor is not None and x < self.floor:
             self.below += dt
         ok, parts = integrate_tariff_interval(then, t, old, tariff)
-        if not ok:
-            self.priced = False
-        if power is None or power < 0:
-            self.metered = False
+        self.priced &= ok
+        self.metered &= power is not None and isfinite(power) and power >= 0
         if not self.priced:
             return
         for seconds, price in parts:
@@ -378,11 +472,16 @@ class _BrakePeriod:
             elif self.brake_time and price < self.price_time / self.brake_time - 1e-9:
                 self.cheap += seconds
             if self.metered:
-                self.energy += power * seconds / 3600
-                self.cost += price * power * seconds / 3600
+                energy = power * seconds / 3600
+                self.energy += energy
+                self.cost += price * energy
+                if not was:
+                    self.peak_kw = max(self.peak_kw, power)
+                    self.recovery_kwh += energy
+                    self.recovery_cost += price * energy
 
     def finish(self):
-        end, _, _, tariff, _ = self.previous
+        end, _, _, tariff, _, _ = self.previous
         result = dict(
             minutes=round((end - self.start) / 60), below_min=round(self.below / 60)
         )
