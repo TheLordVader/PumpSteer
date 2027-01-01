@@ -376,7 +376,14 @@ class _BrakePeriod:
     recovery_cost: float = 0
     peak_kw: float = 0
     active_seconds: float = 0
-    load_known: bool = True
+    brake_known: bool = True
+    recovery_known: bool = True
+    recovery_metered: bool = True
+    recovery_priced: bool = True
+    window_start: float = 0
+    window_end: float = 0
+    window_seconds: float = 0
+    window_cost_time: float = 0
 
     def freeze(self, end, intervals, prior, load, unit, planned=None):
         """At the first applied brake only. Ignore prices after the published horizon."""
@@ -406,6 +413,7 @@ class _BrakePeriod:
                 price = before / (end - self.start)
                 expected = after / (until - end)
                 margin = price - shifted_cost(expected, HEPS_ETA_COP)
+                self.window_start, self.window_end = end, until
                 self.forecast = dict(
                     planned=planned,
                     price=round(price, 4),
@@ -424,22 +432,29 @@ class _BrakePeriod:
                 return
 
     def audit(self):
-        if not self.forecast or not self.priced:
+        if not self.forecast or not self.recovery_seconds:
             return None
         result = self.forecast.copy()
-        if self.load_known and self.brake_time:
+        result["follow_min"] = round(self.recovery_seconds / 60, 1)
+        result["release_shift_min"] = round(
+            (self.start + self.brake_time - self.window_start) / 60, 1
+        )
+        if self.brake_known and self.brake_time:
             result["active_min"] = round(self.active_seconds / 60, 1)
-            if self.recovery_seconds:
-                result["high_share"] = round(
-                    100 * self.high_seconds / self.recovery_seconds
-                )
-        if self.metered and self.recovery_kwh > 0:
-            actual = self.recovery_cost / self.recovery_kwh
-            if result["planned"] is not None:
-                result["plan_error"] = round(abs(actual - result["planned"]), 4)
+        if self.recovery_known:
+            result["high_share"] = round(
+                100 * self.high_seconds / self.recovery_seconds
+            )
+        # Compare calendar prices over exactly the frozen interval, irrespective
+        # of when heating resumed. A truncated horizon cannot score the forecast.
+        if abs(self.window_end - self.window_start - self.window_seconds) < 1e-6:
+            observed = self.window_cost_time / self.window_seconds
+            result["window_price"] = round(observed, 4)
+            result["window_error"] = round(abs(observed - result["expected"]), 4)
+        if self.recovery_metered:
+            if self.recovery_priced and self.recovery_kwh > 0:
+                result["observed"] = round(self.recovery_cost / self.recovery_kwh, 4)
             result.update(
-                observed=round(actual, 4),
-                error=round(abs(actual - result["expected"]), 4),
                 peak_kw=round(self.peak_kw, 2),
                 recovery_kwh=round(self.recovery_kwh, 3),
             )
@@ -452,32 +467,48 @@ class _BrakePeriod:
             return
         then, x, was, old, power, was_high = previous
         dt = t - then
-        self.load_known &= was_high in ("low", "high", "starting")
+        known = was_high in ("low", "high", "starting")
+        measured = power is not None and isfinite(power) and power >= 0
+        ok, parts = integrate_tariff_interval(then, t, old, tariff)
+        self.priced &= ok
+        self.metered &= measured
         if was:
+            self.brake_time += dt
+            self.brake_known &= known
             self.active_seconds += dt if was_high == "high" else 0
         else:
+            if measured:
+                self.peak_kw = max(self.peak_kw, power)
+                self.recovery_kwh += power * dt / 3600
             self.recovery_seconds += dt
+            self.recovery_known &= known
+            self.recovery_metered &= measured
+            self.recovery_priced &= ok and bool(
+                tariff and self.forecast and tariff[1] == self.forecast["unit"]
+            )
             self.high_seconds += dt if was_high == "high" else 0
         if self.floor is not None and x < self.floor:
             self.below += dt
-        ok, parts = integrate_tariff_interval(then, t, old, tariff)
-        self.priced &= ok
-        self.metered &= power is not None and isfinite(power) and power >= 0
-        if not self.priced:
+        if not ok:
             return
         for seconds, price in parts:
+            if self.forecast and tariff[1] == self.forecast["unit"]:
+                overlap = min(then + seconds, self.window_end) - max(
+                    then, self.window_start
+                )
+                if overlap > 0:
+                    self.window_seconds += overlap
+                    self.window_cost_time += price * overlap
+            then += seconds
             if was:
                 self.price_time += price * seconds
-                self.brake_time += seconds
             elif self.brake_time and price < self.price_time / self.brake_time - 1e-9:
                 self.cheap += seconds
-            if self.metered:
+            if measured:
                 energy = power * seconds / 3600
                 self.energy += energy
                 self.cost += price * energy
                 if not was:
-                    self.peak_kw = max(self.peak_kw, power)
-                    self.recovery_kwh += energy
                     self.recovery_cost += price * energy
 
     def finish(self):

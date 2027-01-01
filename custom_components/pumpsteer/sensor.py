@@ -2311,6 +2311,7 @@ class PumpSteerSensor(RestoreEntity):
                 now.timestamp(),
                 self._state if ordinary else None,
                 self._assess_plant(observation_cfg, now) if ordinary else None,
+                compressor=bool(telemetry.compressor_entity(observation_cfg)),
             )
             if not ordinary or mode not in (
                 MODE_PI,

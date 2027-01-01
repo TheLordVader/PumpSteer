@@ -595,43 +595,53 @@ class RunStats:
     last: float | None = None
     signal: float | None = None
     maximum_step: float = 0
-    running: bool | None = None
-    start: float | None = None
+    armed: bool = False
+    high_since: float | None = None
+    high_seconds: float = 0
+    confirmed: bool = False
     starts: int = 0
     runs: int = 0
     minutes: float = 0
     short: int = 0
 
-    def sample(self, now, command, plant):
+    def sample(self, now, command, plant, *, compressor=False):
         # A missing 30 s cycle plus scheduling jitter is tolerable, not a long outage.
         continuous = self.last is not None and 0 < now - self.last <= 90
         self.last = now
         if continuous and self.signal is not None and command is not None:
             self.maximum_step = max(self.maximum_step, abs(command - self.signal))
         self.signal = command
-        known = (
-            plant
-            and not plant.disturbed
-            and (
-                plant.load in ("low", "high")
-                or (plant.load == "starting" and self.running is False)
-            )
-        )
-        if not continuous or not known:
-            self.running = self.start = None
-        if not known:
+        load = plant.load if plant and not plant.disturbed else None
+        if not continuous or load not in ("low", "starting", "high"):
+            self.armed = False
+            self.high_since = None
+            self.high_seconds = 0
+            self.confirmed = False
+        if not self.armed:
+            self.armed = load == "low"
             return
-        high = plant.load == "high"
-        if high and self.running is False:
-            self.start = now
-            self.starts += 1
-        if not high and self.start is not None:
-            minutes = (now - self.start) / 60
+
+        # A single power spike is not a witnessed compressor start. Backdate
+        # to its first sample on confirmation. Direct compressor status suffices.
+        if load == "high":
+            if not self.confirmed and (compressor or self.high_since is not None):
+                self.starts += 1
+                self.confirmed = True
+            if self.high_since is None:
+                self.high_since = now
+            return
+
+        # Prerequisite-only can be lead-in, run-on or a dip while modulating.
+        # Count high segments only and close the cycle at observed idle.
+        if self.high_since is not None and self.confirmed:
+            self.high_seconds += now - self.high_since
+        self.high_since = None
+        if load == "low" and self.confirmed:
             self.runs += 1
-            self.minutes += minutes
-            self.short += minutes < 30
-            self.start = None
-        self.running = high
+            self.minutes += self.high_seconds / 60
+            self.short += self.high_seconds < 1800
+            self.confirmed = False
+            self.high_seconds = 0
 
     def report(self, cfg):
         obs = cfg.get("heatpump_observations") or {}

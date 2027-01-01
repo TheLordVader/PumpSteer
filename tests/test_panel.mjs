@@ -1206,7 +1206,12 @@ test("passive prices and power indications are bilingual and disclose missing co
     assert.ok(body.includes("&lt;bogus&gt;"));
     assert.doesNotMatch(body,/undefined|NaN|<bogus>/);
     assert.doesNotMatch(p._responseLearning(r,false).body,/Passiv priskontroll|Passive price check/);
-    r.review.observed=1.6;
+    assert.match(body,/Ofullständigt prisunderlag|Incomplete prices/);
+    assert.doesNotMatch(body,/Absolut avvikelse|Absolute deviation/);
+    Object.assign(r.review,{observed:1.6,window_error:0,window_price:1.75,release_shift_min:-10,follow_min:180});
+    const result=p._responseLearning(r,true).body;
+    assert.ok(result.includes(lang==="sv"?"Absolut prisfel":"Absolute price error"));
+    assert.doesNotMatch(result,/Ofullständigt prisunderlag|Incomplete prices/);
     assert.ok(p._responseLearning(r,true).body.includes(lang==="sv"?"Ingen uppmätt besparing":"No measured savings"));
   }
 });

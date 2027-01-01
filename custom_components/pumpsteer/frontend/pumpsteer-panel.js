@@ -2074,10 +2074,10 @@ class PumpSteerPanel extends HTMLElement {
           + stat("Observerade starter","Observed starts",op.starts)
           + stat("Hela körningar","Complete runs",op.runs)
           + stat("Därav under 30 min","Of which under 30 min",op.short)
-          + time("Genomsnittlig gångtid","Mean run time",op.mean_min)
+          + time("Genomsnittlig aktiv tid","Mean active time",op.mean_min)
           : note(tr("Inga säkra startövergångar ännu.","No confirmed transitions yet.")))
-        + note(tr("Effektväxlingar är inte säkra kompressorstarter. Mätluckor bryter uppföljningen. Styrvärdet är inte en mottagarkvittens.",
-          "Load changes do not confirm compressor starts. Gaps interrupt tracking. Commands do not confirm delivery.")));
+        + note(tr("Effektbaserade starter kräver två höga avläsningar. Endast tid med hög last ingår, inte förstart eller eftergång. Mätluckor bryter uppföljningen. Styrvärdet är inte en mottagarkvittens.",
+          "Power-based starts require two high readings. Active time excludes lead-in and run-on. Gaps interrupt tracking. Commands do not confirm delivery.")));
     }
     if (heps) {
       const v = r.review;
@@ -2094,13 +2094,19 @@ class PumpSteerPanel extends HTMLElement {
           + price("Planerat block, snitt","Planned block average",v.price)
           + price("HEPS valda återhämtning","HEPS recovery window",v.planned)
           + price("Direkt efter planerat slut","Immediately after scheduled end",v.expected)
-          + time("Jämförd tid","Comparison window",v.minutes)
+          + time("Planerad jämförelsetid","Planned comparison window",v.minutes)
           + stat("Tidigare återhämtningar","Prior recoveries",v.prior)
           + time("Hög last under broms","High load while braking",v.active_min)
           + stat("Hög last efter broms","High load after braking",v.high_share," %")
+          + time("Bromsslut mot plan (+ senare)","Brake end vs plan (+ later)",v.release_shift_min)
+          + time("Faktisk uppföljningstid","Actual follow-up duration",v.follow_min)
+          + (num(v.window_error) === null
+            ? note(tr("Ofullständigt prisunderlag för det planerade tidsfönstret.","Incomplete prices for the scheduled window."))
+            : price("Utfall samma tidsfönster, tidssnitt","Same window, time average",v.window_price)
+              + price("Absolut prisfel, samma tidsfönster","Absolute price error, same window",v.window_error))
+          + note(tr("Prisfelet gäller bara alternativets fasta period. Uppföljningstiden är inte en uppmätt återhämtningstid.",
+            "Price error covers only the fixed alternative window. Follow-up duration is not measured recovery time."))
           + price("Efter faktisk broms, energiviktat","After actual braking, energy weighted",v.observed)
-          + price("Absolut avvikelse, HEPS","Absolute deviation, HEPS",v.plan_error)
-          + price("Absolut avvikelse, alternativ","Absolute deviation, alternative",v.error)
           + stat("El efter bromsen","Electricity after braking",v.recovery_kwh," kWh",2)
           + stat("Högsta eleffekt efteråt","Peak electrical input afterwards",v.peak_kw," kW",2)
           + note(num(v.observed) === null ? tr("Inget energiviktat pris kan beräknas.","No energy-weighted price available.")

@@ -17,6 +17,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [3.8.0-beta.2] — Passive recovery price and operating evidence
 
+- Separate the scheduled time-average price check from actual energy weighting. Keep recovery measurements across incomplete braking data. Confirm power pulses and exclude prerequisite-only time from run duration.
 - Freeze an alternative recovery price at the first applied HEPS brake. Compare it and the planned window with subsequent energy-weighted prices where supported.
 - Show observed cycles, short runs and total command steps since startup. Distinguish compressor telemetry from power indications and exclude known water-heating interruptions.
 - Relate observed post-release minima to each room’s normal offset, with explicit return counts. Keep individual histories across weight changes.
